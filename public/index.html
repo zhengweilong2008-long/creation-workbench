@@ -679,20 +679,21 @@ const CV_STATUS_LABEL = { idle: '空闲', running: '运行中', success: '已完
 const CV_PLATFORMS = [['zhipu', '智谱'], ['deepseek', 'DeepSeek'], ['dreamina', '即梦国际版'], ['doubao', '豆包'], ['muse', 'Muse'], ['kaggle', 'Kaggle'], ['modelscope', '魔搭'], ['colab', 'Colab'], ['other', '其他']];
 const CV_PROVIDERS = [['deepseek', 'DeepSeek'], ['zhipu', '智谱'], ['openai', 'OpenAI'], ['anthropic', 'Anthropic'], ['muse', 'Muse'], ['dreamina', '即梦']];
 const CV_GENERATABLE = ['text', 'model', 'compress', 'image', 'video'];
-const CV_WISH_STATUS = { thinking: '思考中', awaitingPlan: '等 Muse 接单', awaitingConfirm: '待确认', executing: '执行中', completed: '已完成', failed: '失败', stopped: '已停止' };
-const CV_PLANNER_LABELS = { 'muse-bridge': 'Muse 直连', 'muse-api': 'Muse API', deepseek: 'DeepSeek', 'muse-chat': 'Muse（聊天直达）' };
-const CV_PLANNER_PRESETS = [
-  ['muse-bridge,muse-api,deepseek', 'Muse 优先（直连 → API → DeepSeek 兜底）'],
-  ['muse-api,muse-bridge,deepseek', 'Muse API 优先（API → 直连 → DeepSeek 兜底）'],
-  ['muse-bridge', '只等 Muse 直连（超时不兜底）'],
-  ['deepseek,muse-bridge', 'DeepSeek 优先（DeepSeek → Muse 直连）'],
-  ['deepseek', '只用 DeepSeek'],
+const CV_WISH_STATUS = { thinking: '思考中', awaitingPlan: '等大脑接单', awaitingConfirm: '待确认', executing: '执行中', completed: '已完成', failed: '失败', stopped: '已停止' };
+const CV_PLANNER_LABELS = { 'muse-bridge': 'Muse 直连', 'muse-api': 'Muse 账号 API', deepseek: 'DeepSeek', openai: 'OpenAI', claude: 'Claude', gemini: 'Gemini', 'zhipu-glm': '智谱 GLM', 'muse-chat': 'Muse（聊天直达）' };
+const CV_DEFAULT_PLANNERS = [
+  { id: 'muse-bridge', kind: 'bridge', label: 'Muse 直连', baseUrl: '', model: '', credentialRef: '', enabled: true, hasCredential: false },
+  { id: 'muse-api', kind: 'api', label: 'Muse 账号 API', baseUrl: '', model: 'muse-spark', credentialRef: 'MUSE_API_KEY', enabled: true, hasCredential: false },
+  { id: 'deepseek', kind: 'api', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', credentialRef: 'DEEPSEEK_API_KEY', enabled: true, hasCredential: false },
 ];
 
 let cvDoc = null;
 let cvAccounts = [];
 let cvModels = [];
 let cvSettings = null;
+let cvPlannersDraft = null;
+let cvPlannerEditingId = null;
+let cvPlannerTestResults = {};
 let cvRules = null;
 let cvLoaded = false;
 let cvTool = 'pointer';
@@ -1534,19 +1535,22 @@ function cvRenderWishes() {
     const time = w.createdAt ? new Date(w.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '';
     const planHtml = (w.plan || []).map((s, i) => '<div>' + i + '. ' + esc(s.description || s.type) + '</div>').join('');
     const resultHtml = (w.results || []).map(r => '<div>' + (r.outcome === 'success' ? '✓' : r.outcome === 'skipped' ? '↷' : '✗') + ' ' + esc(r.description || r.actionType) + (r.reason ? '（' + esc(r.reason) + '）' : '') + '</div>').join('');
-    const brainHtml = (w.plannerLog || []).map(l => '<div>🧠 ' + esc(CV_PLANNER_LABELS[l.planner] || l.planner) + '：' + esc(l.detail || l.event) + '</div>').join('');
+    const brainHtml = (w.plannerLog || []).map(l => '<div>' + esc(l.label || CV_PLANNER_LABELS[l.planner] || l.planner) + '：' + esc(l.detail || l.event) + '</div>').join('');
     let brainLine = '';
     if (w.status === 'awaitingPlan') {
       const dl = w.planDeadline ? new Date(w.planDeadline).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
-      brainLine = '等待 Muse 接单规划' + (dl ? '（' + dl + ' 前未接单自动兜底）' : '');
+      const stage = ((cvSettings && cvSettings.planners) || []).find(p => p.id === w.plannerStage);
+      brainLine = '等待 ' + (stage ? stage.label : (CV_PLANNER_LABELS[w.plannerStage] || 'Muse 直连')) + ' 接单规划' + (dl ? '（' + dl + ' 前未接单自动切换下一个大脑）' : '');
     } else if (w.plannerUsed) {
-      brainLine = '已由 ' + (CV_PLANNER_LABELS[w.plannerUsed] || w.plannerUsed) + ' 规划';
-      if ((w.plannerLog || []).some(l => l.event === 'timeout' || l.event === 'skipped' || l.event === 'failed')) brainLine += '（经兜底切换）';
+      const failedLabels = (w.plannerLog || []).filter(l => ['timeout', 'skipped', 'failed'].includes(l.event)).map(l => l.label || CV_PLANNER_LABELS[l.planner] || l.planner);
+      brainLine = failedLabels.length
+        ? failedLabels[failedLabels.length - 1] + ' 未成功，已切换 ' + w.plannerUsed + ' 规划'
+        : '已由 ' + w.plannerUsed + ' 规划';
     }
     return '<div class="cv-wish-card">'
       + '<p>' + esc(w.text) + '</p>'
       + '<p><span class="' + cvWishPillClass(w.status) + '">' + esc(CV_WISH_STATUS[w.status] || w.status) + '</span> <span class="cv-dim">' + esc(time) + ' · ' + (w.mode === 'auto' ? '自动执行' : '先确认') + (w.undoneAt ? ' · 已撤销' : '') + '</span></p>'
-      + (brainLine ? '<p class="cv-dim">🧠 ' + esc(brainLine) + '</p>' : '')
+      + (brainLine ? '<p class="cv-dim">大脑 · ' + esc(brainLine) + '</p>' : '')
       + (w.error ? '<p style="color:#f7768e">' + esc(w.error) + '</p>' : '')
       + ((w.plan || []).length ? '<details><summary>方案（' + w.plan.length + ' 个动作）</summary>' + planHtml + '</details>' : '')
       + ((w.plannerLog || []).length ? '<details><summary>大脑日志（' + w.plannerLog.length + ' 条）</summary>' + brainHtml + '</details>' : '')
@@ -1712,18 +1716,66 @@ async function cvModelAction(action, id) {
   }
 }
 
+function cvSyncPlannersDraft() {
+  if (!cvPlannersDraft) return;
+  for (const p of cvPlannersDraft) {
+    const on = cvEl('cvf-pl-on-' + p.id);
+    if (on) p.enabled = on.checked;
+    const labelEl = cvEl('cvf-pl-label-' + p.id);
+    if (labelEl) p.label = labelEl.value.trim() || p.label;
+    if (p.kind === 'api') {
+      const baseEl = cvEl('cvf-pl-base-' + p.id);
+      if (baseEl) p.baseUrl = baseEl.value.trim();
+      const modelEl = cvEl('cvf-pl-model-' + p.id);
+      if (modelEl) p.model = modelEl.value.trim();
+      const refEl = cvEl('cvf-pl-ref-' + p.id);
+      if (refEl) p.credentialRef = refEl.value.trim();
+    }
+  }
+}
+
+function cvPlannerRowHtml(p, idx, total) {
+  const test = cvPlannerTestResults[p.id];
+  let html = '<div class="cv-item">';
+  html += '<p><strong>' + esc(p.label) + '</strong> <span class="cv-pill">' + (p.kind === 'bridge' ? '直连' : 'API') + '</span>'
+    + (p.kind === 'api' ? ' <span class="cv-dim">' + esc(p.model || '未填模型') + ' · ' + (p.hasCredential ? '密钥已配置' : '密钥未配置') + '</span>' : ' <span class="cv-dim">Muse 本人接单</span>') + '</p>';
+  html += '<label class="cv-check"><input type="checkbox" id="cvf-pl-on-' + esc(p.id) + '"' + (p.enabled !== false ? ' checked' : '') + '> 启用（顺序即优先级，失败自动切下一个）</label>';
+  html += '<div class="cv-row">'
+    + '<button class="secondary" data-planner-action="up" data-planner-id="' + esc(p.id) + '"' + (idx === 0 ? ' disabled' : '') + '>上移</button>'
+    + '<button class="secondary" data-planner-action="down" data-planner-id="' + esc(p.id) + '"' + (idx === total - 1 ? ' disabled' : '') + '>下移</button>'
+    + '<button class="secondary" data-planner-action="edit" data-planner-id="' + esc(p.id) + '">' + (cvPlannerEditingId === p.id ? '收起' : '编辑') + '</button>'
+    + '<button class="secondary" data-planner-action="test" data-planner-id="' + esc(p.id) + '">测试</button>'
+    + '<button class="secondary" data-planner-action="delete" data-planner-id="' + esc(p.id) + '">删除</button>'
+    + '</div>';
+  if (test) {
+    html += '<p class="cv-dim" style="color:' + (test.ok ? '#9ece6a' : '#f7768e') + '">' + esc(test.text) + '</p>';
+  }
+  if (cvPlannerEditingId === p.id) {
+    html += '<label>名称</label><input type="text" id="cvf-pl-label-' + esc(p.id) + '" value="' + esc(p.label) + '">';
+    if (p.kind === 'api') {
+      html += '<label>接口地址 baseUrl（OpenAI 兼容）</label><input type="text" id="cvf-pl-base-' + esc(p.id) + '" value="' + esc(p.baseUrl || '') + '" placeholder="https://api.example.com/v1">';
+      html += '<label>模型 model</label><input type="text" id="cvf-pl-model-' + esc(p.id) + '" value="' + esc(p.model || '') + '">';
+      html += '<label>密钥环境变量名 credentialRef（只填变量名，密钥在服务端环境变量里）</label><input type="text" id="cvf-pl-ref-' + esc(p.id) + '" value="' + esc(p.credentialRef || '') + '" placeholder="如 OPENAI_API_KEY">';
+      html += '<p class="cv-dim">当前密钥状态：' + (p.hasCredential ? '服务端已配置' : '服务端未配置该变量，许愿时会跳过这个大脑') + '</p>';
+    } else {
+      html += '<p class="cv-dim">直连大脑不需要地址和密钥：许愿会挂起等 Muse 本人接单，超时自动切换下一个大脑。</p>';
+    }
+  }
+  html += '</div>';
+  return html;
+}
+
 function cvRenderSettingsPanel() {
-  const s = cvSettings || { modelId: null, defaultMode: 'confirm', defaultFrameCount: 6, systemPrompt: '', plannerPriority: ['muse-bridge', 'muse-api', 'deepseek'], bridgeTimeoutSec: 120 };
+  const s = cvSettings || { modelId: null, defaultMode: 'confirm', defaultFrameCount: 6, systemPrompt: '', planners: CV_DEFAULT_PLANNERS, bridgeTimeoutSec: 120 };
   const r = cvRules || { preferredAccountId: null, rotation: 'leastUsed' };
+  if (!cvPlannersDraft) cvPlannersDraft = JSON.parse(JSON.stringify(s.planners || CV_DEFAULT_PLANNERS));
   let html = '<h4 style="margin:4px 0">AI 代理设置</h4>';
-  const curPriority = (s.plannerPriority || ['muse-bridge', 'muse-api', 'deepseek']).join(',');
-  const presetOptions = CV_PLANNER_PRESETS.slice();
-  if (!presetOptions.some(([v]) => v === curPriority)) presetOptions.push([curPriority, '当前：' + curPriority.split(',').map(p => CV_PLANNER_LABELS[p] || p).join(' → ')]);
-  html += '<label>许愿大脑（规划器优先级）</label><select id="cvf-set-planner">'
-    + presetOptions.map(([v, l]) => '<option value="' + v + '"' + (curPriority === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>';
-  html += '<p class="cv-dim">大脑只出文本与动作规划，不走生成；图片/视频由账号池里的账号执行。Muse 直连 = Muse 本人接单；Muse API 需服务端配置 MUSE_API_BASE / MUSE_API_KEY。</p>';
-  html += '<label>Muse 直连等待超时（秒，超时自动兜底）</label><input type="number" min="5" max="3600" id="cvf-set-bridge-timeout" value="' + esc(s.bridgeTimeoutSec || 120) + '">';
-  html += '<label>规划模型（DeepSeek 兜底阶段用）</label><select id="cvf-set-model"><option value="">默认 DeepSeek</option>'
+  html += '<label>许愿大脑（可接任意 API，顺序即优先级）</label>';
+  html += cvPlannersDraft.map((p, i) => cvPlannerRowHtml(p, i, cvPlannersDraft.length)).join('');
+  html += '<div class="cv-row"><button class="secondary" data-planner-action="add">添加大脑</button></div>';
+  html += '<p class="cv-dim">大脑只出文本与动作规划，不走生成；图片/视频由账号池里的账号执行。API 大脑走 OpenAI 兼容接口，密钥只存服务端环境变量，这里只填变量名。改完点下面「保存代理设置」生效；「测试」会先保存再测连通。</p>';
+  html += '<label>直连大脑等待超时（秒，超时自动切换下一个大脑）</label><input type="number" min="5" max="3600" id="cvf-set-bridge-timeout" value="' + esc(s.bridgeTimeoutSec || 120) + '">';
+  html += '<label>规划模型（文本节点默认模型）</label><select id="cvf-set-model"><option value="">默认 DeepSeek</option>'
     + cvModels.filter(m => m.enabled).map(m => '<option value="' + esc(m.id) + '"' + (s.modelId === m.id ? ' selected' : '') + '>' + esc(m.displayName) + '</option>').join('') + '</select>';
   html += '<label>默认执行模式</label><select id="cvf-set-mode"><option value="confirm"' + (s.defaultMode === 'confirm' ? ' selected' : '') + '>先确认</option><option value="auto"' + (s.defaultMode === 'auto' ? ' selected' : '') + '>自动执行</option></select>';
   html += '<label>默认分镜帧数</label><input type="number" min="1" max="30" id="cvf-set-frames" value="' + esc(s.defaultFrameCount) + '">';
@@ -1739,24 +1791,68 @@ function cvRenderSettingsPanel() {
   cvEl('cv-panelBody').innerHTML = html;
 }
 
+async function cvSaveSettings(silent) {
+  cvSyncPlannersDraft();
+  const res = await cvFetch('/api/agent/settings', {
+    method: 'POST',
+    body: JSON.stringify({
+      modelId: cvEl('cvf-set-model').value || null,
+      defaultMode: cvEl('cvf-set-mode').value,
+      defaultFrameCount: parseInt(cvEl('cvf-set-frames').value, 10) || 6,
+      systemPrompt: cvEl('cvf-set-prompt').value,
+      planners: (cvPlannersDraft || []).map(p => ({ id: p.id, kind: p.kind, label: p.label, baseUrl: p.baseUrl || '', model: p.model || '', credentialRef: p.credentialRef || '', enabled: p.enabled !== false })),
+      bridgeTimeoutSec: parseInt(cvEl('cvf-set-bridge-timeout').value, 10) || 120,
+    }),
+  });
+  cvSettings = res.settings;
+  cvPlannersDraft = JSON.parse(JSON.stringify(cvSettings.planners || []));
+  cvWishMode = cvSettings.defaultMode;
+  cvRenderWishMode();
+  if (!silent) cvToast('代理设置已保存');
+  return res;
+}
+
+async function cvPlannerAction(action, id) {
+  try {
+    cvSyncPlannersDraft();
+    const list = cvPlannersDraft || [];
+    const idx = list.findIndex(p => p.id === id);
+    if (action === 'add') {
+      const nid = 'planner-' + Date.now().toString(36);
+      list.push({ id: nid, kind: 'api', label: '自定义大脑', baseUrl: '', model: '', credentialRef: '', enabled: true, hasCredential: false });
+      cvPlannerEditingId = nid;
+      cvRenderSettingsPanel();
+      return;
+    }
+    if (idx < 0) return;
+    if (action === 'up' && idx > 0) { const t = list[idx - 1]; list[idx - 1] = list[idx]; list[idx] = t; }
+    else if (action === 'down' && idx < list.length - 1) { const t = list[idx + 1]; list[idx + 1] = list[idx]; list[idx] = t; }
+    else if (action === 'edit') { cvPlannerEditingId = cvPlannerEditingId === id ? null : id; }
+    else if (action === 'delete') { list.splice(idx, 1); if (cvPlannerEditingId === id) cvPlannerEditingId = null; delete cvPlannerTestResults[id]; }
+    else if (action === 'test') {
+      cvPlannerTestResults[id] = { ok: true, text: '保存并测试中…' };
+      cvRenderSettingsPanel();
+      await cvSaveSettings(true);
+      const res = await cvFetch('/api/agent/planners/' + encodeURIComponent(id) + '/test', { method: 'POST', body: '{}' });
+      cvPlannerTestResults[id] = res.ok
+        ? { ok: true, text: res.kind === 'bridge' ? ('测试通过：' + (res.note || '等待 Muse 接单')) : ('测试通过 · ' + res.latencyMs + 'ms') }
+        : { ok: false, text: '测试失败：' + (res.error || '未知错误') };
+      cvRenderSettingsPanel();
+      return;
+    }
+    cvRenderSettingsPanel();
+  } catch (e) {
+    if (id) cvPlannerTestResults[id] = { ok: false, text: '测试失败：' + e.message };
+    cvRenderSettingsPanel();
+    cvToast('大脑操作失败：' + e.message, 4000);
+  }
+}
+
 async function cvSettingsAction(action) {
   try {
     if (action === 'saveSettings') {
-      const res = await cvFetch('/api/agent/settings', {
-        method: 'POST',
-        body: JSON.stringify({
-          modelId: cvEl('cvf-set-model').value || null,
-          defaultMode: cvEl('cvf-set-mode').value,
-          defaultFrameCount: parseInt(cvEl('cvf-set-frames').value, 10) || 6,
-          systemPrompt: cvEl('cvf-set-prompt').value,
-          plannerPriority: cvEl('cvf-set-planner').value.split(','),
-          bridgeTimeoutSec: parseInt(cvEl('cvf-set-bridge-timeout').value, 10) || 120,
-        }),
-      });
-      cvSettings = res.settings;
-      cvWishMode = cvSettings.defaultMode;
-      cvRenderWishMode();
-      cvToast('代理设置已保存');
+      await cvSaveSettings(false);
+      cvRenderSettingsPanel();
     } else if (action === 'saveRules') {
       const res = await cvFetch('/api/scheduler/rules', {
         method: 'POST',
@@ -1857,6 +1953,8 @@ async function cvSettingsAction(action) {
   });
 
   cvEl('cv-panelBody').addEventListener('click', (e) => {
+    const planner = e.target.closest('[data-planner-action]');
+    if (planner) { cvPlannerAction(planner.dataset.plannerAction, planner.dataset.plannerId); return; }
     const acct = e.target.closest('[data-acct-action]');
     if (acct) { cvAccountAction(acct.dataset.acctAction, acct.dataset.acctId); return; }
     const model = e.target.closest('[data-model-action]');
