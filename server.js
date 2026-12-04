@@ -185,7 +185,7 @@ function seedModels() {
       { id: 'm_seed_zhipu_video', provider: 'zhipu', displayName: '智谱 CogVideoX-Flash（生视频）', modelName: 'cogvideox-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
       { id: 'm_seed_zhipu_chat', provider: 'zhipu', displayName: '智谱 GLM-4-Flash（文本）', modelName: 'glm-4-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
     ],
-    agentSettings: { modelId: 'm_seed_deepseek', defaultMode: 'confirm', defaultFrameCount: 6, systemPrompt: '', plannerPriority: ['muse-bridge', 'muse-api', 'deepseek'], bridgeTimeoutSec: 120 },
+    agentSettings: { modelId: 'm_seed_deepseek', defaultMode: 'confirm', defaultFrameCount: 6, systemPrompt: '', planners: defaultPlanners(), bridgeTimeoutSec: 120 },
     counters: {},
   };
 }
@@ -452,11 +452,29 @@ function sanitizeModelInput(raw, existing) {
   return out;
 }
 
-// 许愿大脑（规划器）：muse-bridge=Muse 本人直连接单；muse-api=Muse 账号 API；deepseek=现有模型兜底
-const PLANNERS = ['muse-bridge', 'muse-api', 'deepseek'];
-const PLANNER_LABELS = { 'muse-bridge': 'Muse 直连', 'muse-api': 'Muse API', deepseek: 'DeepSeek', 'muse-chat': 'Muse（聊天直达）' };
+// 许愿大脑（规划器）列表：可配置，数组顺序即优先级，失败自动切下一个。
+// kind=bridge：Muse 本人直连接单；kind=api：任意 OpenAI 兼容 API（只出文本规划，不走生成）
+const PLANNER_KINDS = ['bridge', 'api'];
+const PLANNERS = ['muse-bridge', 'muse-api', 'deepseek']; // 旧三级链 id（迁移用）
+const PLANNER_LABELS = { 'muse-bridge': 'Muse 直连', 'muse-api': 'Muse 账号 API', deepseek: 'DeepSeek', openai: 'OpenAI', claude: 'Claude', gemini: 'Gemini', 'zhipu-glm': '智谱 GLM', 'muse-chat': 'Muse（聊天直达）' };
 const DEFAULT_PLANNER_PRIORITY = ['muse-bridge', 'muse-api', 'deepseek'];
 
+function presetPlanners(env) {
+  const e = env || process.env;
+  return [
+    { id: 'muse-bridge', kind: 'bridge', label: 'Muse 直连', baseUrl: '', model: '', credentialRef: '', enabled: true },
+    { id: 'muse-api', kind: 'api', label: 'Muse 账号 API', baseUrl: e.MUSE_API_BASE || '', model: 'muse-spark', credentialRef: 'MUSE_API_KEY', enabled: true },
+    { id: 'deepseek', kind: 'api', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', credentialRef: 'DEEPSEEK_API_KEY', enabled: true },
+    { id: 'openai', kind: 'api', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5-mini', credentialRef: 'OPENAI_API_KEY', enabled: false },
+    { id: 'claude', kind: 'api', label: 'Claude', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-5', credentialRef: 'ANTHROPIC_API_KEY', enabled: false },
+    { id: 'gemini', kind: 'api', label: 'Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash', credentialRef: 'GEMINI_API_KEY', enabled: false },
+    { id: 'zhipu-glm', kind: 'api', label: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', credentialRef: 'ZHIPU_API_KEY', enabled: false },
+  ];
+}
+
+function defaultPlanners(env) { return presetPlanners(env); }
+
+// 旧 plannerPriority 清洗（迁移用）：过滤未知项、去重、空则回默认
 function sanitizePlannerPriority(raw, existing) {
   const base = Array.isArray(existing) && existing.length ? existing : DEFAULT_PLANNER_PRIORITY;
   if (!Array.isArray(raw)) return base.slice();
@@ -468,16 +486,114 @@ function sanitizePlannerPriority(raw, existing) {
   return out.length ? out : base.slice();
 }
 
+// 旧设置迁移：按 plannerPriority 顺序生成 planners（链上项启用），其余预置补在后面 disabled
+function plannersFromPriority(priority, env) {
+  const presets = presetPlanners(env);
+  const byId = {};
+  for (const p of presets) byId[p.id] = p;
+  const seen = new Set();
+  const out = [];
+  for (const id of sanitizePlannerPriority(priority, DEFAULT_PLANNER_PRIORITY)) {
+    if (byId[id] && !seen.has(id)) { seen.add(id); out.push(Object.assign({}, byId[id], { enabled: true })); }
+  }
+  for (const p of presets) {
+    if (!seen.has(p.id)) { seen.add(p.id); out.push(Object.assign({}, p, { enabled: false })); }
+  }
+  return out;
+}
+
+// 严格校验 planners（保存时用）：kind 合法、id 唯一、api 项 model 非空、baseUrl 若填须为 http(s) URL、credentialRef 须为环境变量名
+function validatePlanners(raw) {
+  if (!Array.isArray(raw)) return { ok: false, error: 'planners 必须是数组' };
+  if (raw.length > 20) return { ok: false, error: '大脑数量不能超过 20 个' };
+  const seen = new Set();
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const r = raw[i] || {};
+    const id = asStr(r.id, 100).trim();
+    if (!id) return { ok: false, error: '第 ' + (i + 1) + ' 个大脑缺少 id' };
+    if (seen.has(id)) return { ok: false, error: '大脑 id 重复：' + id };
+    seen.add(id);
+    if (!PLANNER_KINDS.includes(r.kind)) return { ok: false, error: '大脑「' + id + '」kind 必须是 bridge 或 api' };
+    const label = asStr(r.label, 100).trim() || id;
+    if (r.kind === 'bridge') {
+      out.push({ id, kind: 'bridge', label, baseUrl: '', model: '', credentialRef: '', enabled: r.enabled !== false });
+      continue;
+    }
+    const baseUrl = asStr(r.baseUrl, 300).trim().replace(/\/$/, '');
+    if (baseUrl) {
+      let u = null;
+      try { u = new URL(baseUrl); } catch (e) { return { ok: false, error: '大脑「' + label + '」baseUrl 不是合法 URL' }; }
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return { ok: false, error: '大脑「' + label + '」baseUrl 必须是 http(s) 地址' };
+    }
+    const model = asStr(r.model, 200).trim();
+    if (!model) return { ok: false, error: '大脑「' + label + '」model 不能为空' };
+    const credentialRef = asStr(r.credentialRef, 100).trim();
+    if (credentialRef && !/^[A-Za-z][A-Za-z0-9_]*$/.test(credentialRef)) return { ok: false, error: '大脑「' + label + '」credentialRef 必须是环境变量名（字母开头，字母/数字/下划线）' };
+    out.push({ id, kind: 'api', label, baseUrl, model, credentialRef, enabled: r.enabled !== false });
+  }
+  return { ok: true, planners: out };
+}
+
+// 宽容清洗（读已存设置时用）：非法则回退到 existing 或默认种子，绝不抛错卡死读路径
+function sanitizePlanners(raw, existing, env) {
+  const v = validatePlanners(raw);
+  if (v.ok) return v.planners;
+  if (Array.isArray(existing)) {
+    const v2 = validatePlanners(existing);
+    if (v2.ok) return v2.planners;
+  }
+  return defaultPlanners(env);
+}
+
+function plannerIdOf(planner) { return typeof planner === 'string' ? planner : ((planner && planner.id) || ''); }
+function plannerLabelOf(planner) {
+  if (!planner) return '';
+  if (typeof planner === 'string') return PLANNER_LABELS[planner] || planner;
+  return planner.label || PLANNER_LABELS[planner.id] || planner.id || '';
+}
+function findPlanner(settings, id) { return ((settings && settings.planners) || []).find((p) => p.id === id) || null; }
+function enabledPlanners(settings) { return ((settings && settings.planners) || []).filter((p) => p.enabled !== false); }
+
+// 对外设置：planners 只回 env 名 + hasCredential，绝不回密钥值
+function publicPlanner(planner, env) {
+  const e = env || process.env;
+  return {
+    id: planner.id, kind: planner.kind, label: planner.label,
+    baseUrl: planner.baseUrl || '', model: planner.model || '',
+    credentialRef: planner.credentialRef || '', enabled: planner.enabled !== false,
+    hasCredential: !!(planner.credentialRef && e[planner.credentialRef]),
+  };
+}
+
+function publicAgentSettings(settings, env) {
+  const s = sanitizeAgentSettings(null, settings || {});
+  const out = Object.assign({}, s);
+  out.planners = (s.planners || []).map((p) => publicPlanner(p, env));
+  return out;
+}
+
 function sanitizeAgentSettings(raw, existing) {
-  const out = Object.assign({ modelId: null, defaultMode: 'confirm', defaultFrameCount: 6, systemPrompt: '', plannerPriority: DEFAULT_PLANNER_PRIORITY.slice(), bridgeTimeoutSec: 120 }, existing || {});
-  out.plannerPriority = sanitizePlannerPriority(out.plannerPriority, DEFAULT_PLANNER_PRIORITY);
+  const ex = existing || {};
+  const out = Object.assign({ modelId: null, defaultMode: 'confirm', defaultFrameCount: 6, systemPrompt: '', bridgeTimeoutSec: 120 }, ex);
+  delete out.plannerPriority;
+  // planners 基线：已有 planners 用之（用户删空也尊重）；只有旧 plannerPriority 则迁移；都没有用默认种子
+  if (Array.isArray(ex.planners)) out.planners = sanitizePlanners(ex.planners, null);
+  else if (ex.plannerPriority !== undefined) out.planners = plannersFromPriority(ex.plannerPriority);
+  else out.planners = defaultPlanners();
   out.bridgeTimeoutSec = Math.floor(clampNum(out.bridgeTimeoutSec, 5, 3600, 120));
   if (!raw || typeof raw !== 'object') return out;
   if (raw.modelId !== undefined) out.modelId = raw.modelId ? asStr(raw.modelId, 100) : null;
   if (raw.defaultMode !== undefined) out.defaultMode = raw.defaultMode === 'auto' ? 'auto' : 'confirm';
   if (raw.defaultFrameCount !== undefined) out.defaultFrameCount = Math.floor(clampNum(raw.defaultFrameCount, 1, 30, 6));
   if (raw.systemPrompt !== undefined) out.systemPrompt = asStr(raw.systemPrompt, 4000);
-  if (raw.plannerPriority !== undefined) out.plannerPriority = sanitizePlannerPriority(raw.plannerPriority, out.plannerPriority);
+  if (raw.planners !== undefined) {
+    const v = validatePlanners(raw.planners);
+    if (!v.ok) throw new ProviderError(v.error, 400, 'provider');
+    out.planners = v.planners;
+  } else if (raw.plannerPriority !== undefined) {
+    out.planners = plannersFromPriority(raw.plannerPriority);
+  }
   if (raw.bridgeTimeoutSec !== undefined) out.bridgeTimeoutSec = Math.floor(clampNum(raw.bridgeTimeoutSec, 5, 3600, 120));
   return out;
 }
@@ -669,14 +785,18 @@ function handleSchedulerRules(req, res) {
 
 function handleAgentSettings(req, res) {
   if (req.method === 'GET') {
-    return sendJson(res, 200, { ok: true, settings: loadModels().agentSettings });
+    return sendJson(res, 200, { ok: true, settings: publicAgentSettings(loadModels().agentSettings) });
   }
   if (req.method === 'POST') {
     return readBody(req, res, (body) => {
-      const fresh = loadModels();
-      fresh.agentSettings = sanitizeAgentSettings(body, fresh.agentSettings);
-      store.save('models', fresh);
-      sendJson(res, 200, { ok: true, settings: fresh.agentSettings });
+      try {
+        const fresh = loadModels();
+        fresh.agentSettings = sanitizeAgentSettings(body, fresh.agentSettings);
+        store.save('models', fresh);
+        sendJson(res, 200, { ok: true, settings: publicAgentSettings(fresh.agentSettings) });
+      } catch (e) {
+        sendJson(res, e.status || 400, { ok: false, error: e.message });
+      }
     });
   }
   return sendJson(res, 405, { ok: false, error: '方法不支持' });
@@ -1519,35 +1639,42 @@ function autoLayoutCanvas(canvas) {
   return nodes.length;
 }
 
-async function plannerChat(store, promptText, opts) {
-  const modelsData = store.load('models', seedModels());
-  const settings = modelsData.agentSettings;
-  const model = (settings.modelId && modelsData.models.find((m) => m.id === settings.modelId && m.enabled))
-    || pickModel(modelsData.models, (m) => m.provider === 'deepseek');
-  const provider = model ? model.provider : 'deepseek';
-  if (provider === 'muse' || provider === 'dreamina') {
-    throw new ProviderError('规划模型供应商未接入真实调用，请在代理设置里换 DeepSeek 或智谱模型', 0, 'provider');
-  }
-  const keyInfo = resolveKey(null, model, providerPlatform(provider), provider, opts && opts.env);
-  if (!keyInfo.key) throw new ProviderError('未配置密钥：请在服务端环境变量设置 ' + (keyInfo.ref || 'DEEPSEEK_API_KEY') + ' 后重试', 0, 'auth');
+// api 大脑的有效配置：baseUrl/model 取大脑项（muse-api 兼容旧 env MUSE_API_BASE / MUSE_API_MODEL 兜底），密钥只从 credentialRef 对应 env 读
+function plannerApiConfig(planner, env) {
+  const e = env || process.env;
+  let baseUrl = (planner.baseUrl || '').replace(/\/$/, '');
+  if (!baseUrl && planner.id === 'muse-api') baseUrl = (e.MUSE_API_BASE || '').replace(/\/$/, '');
+  let model = planner.model || '';
+  if (planner.id === 'muse-api' && e.MUSE_API_MODEL) model = e.MUSE_API_MODEL;
+  const credentialRef = planner.credentialRef || '';
+  return { baseUrl, model, credentialRef, key: credentialRef ? (e[credentialRef] || '') : '' };
+}
+
+// 通用 api 大脑规划：POST {baseUrl}/chat/completions（OpenAI 兼容），只出文本规划，不走生成
+async function apiPlannerChat(planner, promptText, opts) {
+  const cfg = plannerApiConfig(planner, (opts && opts.env) || process.env);
+  if (!cfg.baseUrl) throw new ProviderError('未配置 baseUrl', 0, 'auth');
+  if (!cfg.key) throw new ProviderError('未配置密钥：请在服务端环境变量设置 ' + (cfg.credentialRef || '（未填 credentialRef）') + ' 后重试', 0, 'auth');
   return chatCompletion({
-    fetchImpl: (opts && opts.fetchImpl) || fetch, provider,
-    baseUrl: model && model.baseUrl, modelName: model && model.modelName,
-    apiKey: keyInfo.key, prompt: promptText,
+    fetchImpl: (opts && opts.fetchImpl) || fetch, provider: 'openai',
+    baseUrl: cfg.baseUrl, modelName: cfg.model,
+    apiKey: cfg.key, prompt: promptText,
   });
 }
 
-// Muse 账号 API 规划：OpenAI 兼容接口（muse2api 一类），只出文本规划，不走生成
+// 兼容旧入口：DeepSeek 大脑即普通 api 项，走通用调用
+async function plannerChat(store, promptText, opts) {
+  const settings = sanitizeAgentSettings(null, store.load('models', seedModels()).agentSettings);
+  const planner = findPlanner(settings, 'deepseek')
+    || presetPlanners((opts && opts.env) || process.env).find((p) => p.id === 'deepseek');
+  return apiPlannerChat(planner, promptText, opts);
+}
+
+// 兼容旧入口：Muse 账号 API 大脑走通用调用
 async function museApiChat(promptText, opts) {
   const env = (opts && opts.env) || process.env;
-  const base = env.MUSE_API_BASE || '';
-  const key = env.MUSE_API_KEY || '';
-  if (!base || !key) throw new ProviderError('未配置 MUSE_API_BASE / MUSE_API_KEY', 0, 'auth');
-  return chatCompletion({
-    fetchImpl: (opts && opts.fetchImpl) || fetch, provider: 'openai',
-    baseUrl: base, modelName: env.MUSE_API_MODEL || 'muse-spark',
-    apiKey: key, prompt: promptText,
-  });
+  const planner = presetPlanners(env).find((p) => p.id === 'muse-api');
+  return apiPlannerChat(planner, promptText, opts);
 }
 
 function publicWish(wish) {
@@ -1582,13 +1709,13 @@ function createWish(store, text, mode) {
   return wish;
 }
 
-// 规划日志：哪个大脑接的单、是否兜底切换，都记在这里（前端许愿卡展示）
+// 规划日志：哪个大脑接的单、是否兜底切换，都记在这里（前端许愿卡展示）；planner 存 id、label 存显示名
 function plannerLog(store, wishId, planner, event, detail, nowMs) {
   const data = store.load('jobs', seedJobs());
   const wish = data.wishes.find((w) => w.id === wishId);
   if (!wish) return null;
   wish.plannerLog = wish.plannerLog || [];
-  wish.plannerLog.push({ at: nowIso(nowMs), planner, event, detail: detail || '' });
+  wish.plannerLog.push({ at: nowIso(nowMs), planner: plannerIdOf(planner), label: plannerLabelOf(planner), event, detail: detail || '' });
   wish.updatedAt = nowIso(nowMs);
   store.save('jobs', data);
   return wish;
@@ -1602,8 +1729,8 @@ function wishPlanningPrompt(store, wish) {
   return buildPlanningPrompt(canvas, wish.text, settings, accounts, models);
 }
 
-// 接受一份规划（所有大脑共用）：校验 -> 记 plannerUsed -> confirm 等确认 / auto 待执行
-function acceptPlan(store, wishId, rawActions, plannerName, opts) {
+// 接受一份规划（所有大脑共用）：校验 -> 记 plannerUsed（大脑 label）-> confirm 等确认 / auto 待执行
+function acceptPlan(store, wishId, rawActions, planner, opts) {
   const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
   if (!wish) return null;
   const canvas = store.load('canvas', seedCanvas());
@@ -1612,93 +1739,97 @@ function acceptPlan(store, wishId, rawActions, plannerName, opts) {
     actionType: d.type, targetNodeId: null, outcome: 'skipped',
     reason: '规划校验丢弃：' + d.reason, description: '',
   }));
-  plannerLog(store, wishId, plannerName, 'planned', '由' + (PLANNER_LABELS[plannerName] || plannerName) + '规划，共 ' + actions.length + ' 个动作' + (dropped.length ? '，校验丢弃 ' + dropped.length + ' 个' : ''), opts && opts.nowMs);
+  const plannerId = plannerIdOf(planner);
+  const plannerLabel = plannerLabelOf(planner);
+  plannerLog(store, wishId, planner, 'planned', '由' + plannerLabel + '规划，共 ' + actions.length + ' 个动作' + (dropped.length ? '，校验丢弃 ' + dropped.length + ' 个' : ''), opts && opts.nowMs);
   if (wish.stopRequested) {
-    return { wish: updateWish(store, wishId, { status: 'stopped', plan: actions, results, plannerUsed: plannerName, plannerStage: plannerName, planDeadline: null }), execute: false };
+    return { wish: updateWish(store, wishId, { status: 'stopped', plan: actions, results, plannerUsed: plannerLabel, plannerStage: plannerId, planDeadline: null }), execute: false };
   }
-  updateWish(store, wishId, { plan: actions, results, error: null, plannerUsed: plannerName, plannerStage: plannerName, planDeadline: null });
+  updateWish(store, wishId, { plan: actions, results, error: null, plannerUsed: plannerLabel, plannerStage: plannerId, planDeadline: null });
   if (wish.mode === 'confirm') {
     return { wish: updateWish(store, wishId, { status: 'awaitingConfirm' }), execute: false };
   }
   return { wish: store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId), execute: true };
 }
 
-// 试一个规划器：done=true 表示已规划/已进入等待，不再往下试；done=false 表示失败或跳过，继续下一个
+// 试一个大脑：done=true 表示已规划/已进入等待，不再往下试；done=false 表示失败或跳过，继续下一个
 async function tryPlanner(store, wishId, planner, opts) {
   const o = opts || {};
   const nowMs = o.nowMs === undefined ? Date.now() : o.nowMs;
   const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
   if (!wish) return { done: true, wish: null };
   if (wish.stopRequested) return { done: true, wish: updateWish(store, wishId, { status: 'stopped', planDeadline: null }) };
+  // 兼容旧调用：传 id 字符串时从设置/预置里解析成大脑项
+  let p = planner;
+  if (typeof p === 'string') {
+    const s = sanitizeAgentSettings(null, store.load('models', seedModels()).agentSettings);
+    p = findPlanner(s, p) || presetPlanners(o.env || process.env).find((x) => x.id === p) || { id: p, kind: p === 'muse-bridge' ? 'bridge' : 'api', label: PLANNER_LABELS[p] || p, baseUrl: '', model: '', credentialRef: '', enabled: true };
+  }
+  const label = plannerLabelOf(p);
 
-  if (planner === 'muse-bridge') {
-    const settings = store.load('models', seedModels()).agentSettings;
-    const deadline = nowIso(nowMs + (settings.bridgeTimeoutSec || 120) * 1000);
-    plannerLog(store, wishId, 'muse-bridge', 'awaiting', '等待 Muse 接单规划（' + (settings.bridgeTimeoutSec || 120) + ' 秒内未接单自动兜底）', nowMs);
-    const w = updateWish(store, wishId, { status: 'awaitingPlan', plannerStage: 'muse-bridge', planDeadline: deadline });
+  if (p.kind === 'bridge') {
+    const settings = sanitizeAgentSettings(null, store.load('models', seedModels()).agentSettings);
+    const timeoutSec = settings.bridgeTimeoutSec || 120;
+    const deadline = nowIso(nowMs + timeoutSec * 1000);
+    plannerLog(store, wishId, p, 'awaiting', '等待 ' + label + ' 接单规划（' + timeoutSec + ' 秒内未接单自动切换下一个大脑）', nowMs);
+    const w = updateWish(store, wishId, { status: 'awaitingPlan', plannerStage: p.id, planDeadline: deadline });
     return { done: true, wish: w };
   }
 
-  if (planner === 'muse-api') {
-    const env = o.env || process.env;
-    if (!env.MUSE_API_BASE || !env.MUSE_API_KEY) {
-      plannerLog(store, wishId, 'muse-api', 'skipped', '未配置 MUSE_API_BASE / MUSE_API_KEY，跳过', nowMs);
-      return { done: false, reason: 'Muse API 未配置' };
-    }
-    try {
-      const reply = await museApiChat(wishPlanningPrompt(store, wish), o);
-      const accepted = acceptPlan(store, wishId, parsePlanText(reply), 'muse-api', o);
-      if (accepted.execute) return { done: true, wish: await executeWish(store, wishId, o) };
-      return { done: true, wish: accepted.wish };
-    } catch (e) {
-      plannerLog(store, wishId, 'muse-api', 'failed', 'Muse API 规划失败：' + e.message, nowMs);
-      return { done: false, reason: e.message };
-    }
+  // api 大脑：未配 baseUrl 或密钥则跳过记日志；HTTP 错误/解析失败记原因切下一个
+  const cfg = plannerApiConfig(p, o.env || process.env);
+  if (!cfg.baseUrl || !cfg.key) {
+    const why = !cfg.baseUrl ? '未配置 baseUrl' : '未配置密钥环境变量 ' + (cfg.credentialRef || '（未填 credentialRef）');
+    plannerLog(store, wishId, p, 'skipped', label + ' ' + why + '，跳过', nowMs);
+    return { done: false, reason: why };
   }
-
-  // deepseek：现有规划实现兜底
   try {
-    const reply = await plannerChat(store, wishPlanningPrompt(store, wish), o);
-    const accepted = acceptPlan(store, wishId, parsePlanText(reply), 'deepseek', o);
+    const reply = await apiPlannerChat(p, wishPlanningPrompt(store, wish), o);
+    const accepted = acceptPlan(store, wishId, parsePlanText(reply), p, o);
     if (accepted.execute) return { done: true, wish: await executeWish(store, wishId, o) };
     return { done: true, wish: accepted.wish };
   } catch (e) {
-    plannerLog(store, wishId, 'deepseek', 'failed', 'DeepSeek 规划失败：' + e.message, nowMs);
+    plannerLog(store, wishId, p, 'failed', label + ' 规划失败：' + e.message, nowMs);
     return { done: false, reason: e.message };
   }
 }
 
 async function runPlannerChain(store, wishId, planners, opts) {
+  const list = planners || [];
+  if (!list.length) {
+    return updateWish(store, wishId, { status: 'failed', planDeadline: null, error: '没有启用的许愿大脑，请在设置里启用至少一个大脑' });
+  }
   const reasons = [];
-  for (const planner of planners) {
+  for (const planner of list) {
     const r = await tryPlanner(store, wishId, planner, opts);
     if (r.done) return r.wish;
-    reasons.push((PLANNER_LABELS[planner] || planner) + '：' + r.reason);
+    reasons.push(plannerLabelOf(planner) + '：' + r.reason);
   }
-  return updateWish(store, wishId, { status: 'failed', planDeadline: null, error: '所有规划器都失败了（' + reasons.join('；') + '）' });
+  return updateWish(store, wishId, { status: 'failed', planDeadline: null, error: '所有大脑都失败了（' + reasons.join('；') + '）' });
 }
 
 async function planWish(store, wishId, opts) {
   const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
   if (!wish) return null;
-  const settings = store.load('models', seedModels()).agentSettings;
-  const priority = sanitizePlannerPriority(settings.plannerPriority, DEFAULT_PLANNER_PRIORITY);
-  return runPlannerChain(store, wishId, priority, opts);
+  const settings = sanitizeAgentSettings(null, store.load('models', seedModels()).agentSettings);
+  return runPlannerChain(store, wishId, enabledPlanners(settings), opts);
 }
 
-// 直连桥超时：切到优先级里桥后面的规划器继续
+// 直连桥超时：切到大脑列表里该桥后面的 enabled 大脑继续
 async function advanceAfterBridgeTimeout(store, wishId, opts) {
   const o = opts || {};
   const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
   if (!wish || wish.status !== 'awaitingPlan') return wish || null;
-  const settings = store.load('models', seedModels()).agentSettings;
-  const priority = sanitizePlannerPriority(settings.plannerPriority, DEFAULT_PLANNER_PRIORITY);
-  const idx = priority.indexOf('muse-bridge');
-  const rest = idx >= 0 ? priority.slice(idx + 1) : priority.filter((p) => p !== 'muse-bridge');
-  plannerLog(store, wishId, 'muse-bridge', 'timeout', 'Muse 未在时限内接单，已兜底切换到' + (rest.length ? rest.map((p) => PLANNER_LABELS[p] || p).join(' / ') : '（无后续规划器）'), o.nowMs);
+  const settings = sanitizeAgentSettings(null, store.load('models', seedModels()).agentSettings);
+  const enabled = enabledPlanners(settings);
+  const stageId = wish.plannerStage || 'muse-bridge';
+  const idx = enabled.findIndex((p) => p.id === stageId);
+  const rest = idx >= 0 ? enabled.slice(idx + 1) : enabled.filter((p) => p.kind !== 'bridge');
+  const stagePlanner = findPlanner(settings, stageId) || { id: stageId, kind: 'bridge', label: PLANNER_LABELS[stageId] || stageId };
+  plannerLog(store, wishId, stagePlanner, 'timeout', plannerLabelOf(stagePlanner) + ' 未在时限内接单，已切换到' + (rest.length ? rest.map((p) => p.label).join(' / ') : '（无后续大脑）'), o.nowMs);
   updateWish(store, wishId, { status: 'thinking', planDeadline: null });
   if (!rest.length) {
-    return updateWish(store, wishId, { status: 'failed', error: 'Muse 未在时限内接单，且没有配置兜底规划器' });
+    return updateWish(store, wishId, { status: 'failed', error: plannerLabelOf(stagePlanner) + ' 未在时限内接单，且没有配置后续大脑' });
   }
   return runPlannerChain(store, wishId, rest, o);
 }
@@ -1715,12 +1846,15 @@ async function checkBridgeTimeouts(store, opts) {
   return overdue.length;
 }
 
-// Muse 本人经直连桥提交规划
+// Muse 本人经直连桥提交规划（plannerUsed 记当前等待阶段的大脑 label）
 async function submitBridgePlan(store, wishId, rawActions, opts) {
   const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
   if (!wish) throw new ProviderError('许愿不存在', 404, 'provider');
   if (wish.status !== 'awaitingPlan') throw new ProviderError('这次许愿不在等待 Muse 规划状态（当前：' + wish.status + '）', 400, 'provider');
-  const accepted = acceptPlan(store, wishId, rawActions, 'muse-bridge', opts);
+  const settings = sanitizeAgentSettings(null, store.load('models', seedModels()).agentSettings);
+  const stageId = wish.plannerStage || 'muse-bridge';
+  const planner = findPlanner(settings, stageId) || { id: stageId, kind: 'bridge', label: PLANNER_LABELS[stageId] || stageId };
+  const accepted = acceptPlan(store, wishId, rawActions, planner, opts);
   if (accepted.execute) return executeWish(store, wishId, opts);
   return accepted.wish;
 }
@@ -1728,8 +1862,11 @@ async function submitBridgePlan(store, wishId, rawActions, opts) {
 function failBridgeWish(store, wishId, reason, opts) {
   const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
   if (!wish) throw new ProviderError('许愿不存在', 404, 'provider');
-  plannerLog(store, wishId, 'muse-bridge', 'failed', 'Muse 报告规划失败：' + asStr(reason, 1000), opts && opts.nowMs);
-  return updateWish(store, wishId, { status: 'failed', planDeadline: null, error: 'Muse 规划失败：' + asStr(reason, 1000) });
+  const settings = sanitizeAgentSettings(null, store.load('models', seedModels()).agentSettings);
+  const stageId = wish.plannerStage || 'muse-bridge';
+  const planner = findPlanner(settings, stageId) || { id: stageId, kind: 'bridge', label: PLANNER_LABELS[stageId] || stageId };
+  plannerLog(store, wishId, planner, 'failed', plannerLabelOf(planner) + ' 报告规划失败：' + asStr(reason, 1000), opts && opts.nowMs);
+  return updateWish(store, wishId, { status: 'failed', planDeadline: null, error: plannerLabelOf(planner) + ' 规划失败：' + asStr(reason, 1000) });
 }
 
 // 聊天直达：Muse 在聊天里被口头指挥时直接带 plan 建许愿
@@ -1755,7 +1892,7 @@ function buildPendingContext(store, wish) {
     },
     accounts: accounts.map((a) => ({ id: a.id, platform: a.platform, name: a.name, enabled: a.enabled, region: a.region, quotaRemaining: a.quotaRemaining })),
     models: models.filter((m) => m.enabled).map((m) => ({ id: m.id, provider: m.provider, displayName: m.displayName, modelName: m.modelName })),
-    settings: { defaultMode: settings.defaultMode, defaultFrameCount: settings.defaultFrameCount, systemPrompt: settings.systemPrompt },
+    settings: { defaultMode: settings.defaultMode, defaultFrameCount: settings.defaultFrameCount, systemPrompt: settings.systemPrompt, planners: enabledPlanners(sanitizeAgentSettings(null, settings)).map((p) => ({ id: p.id, kind: p.kind, label: p.label })) },
     actionVocabulary: ACTION_VOCABULARY,
     planningPrompt: buildPlanningPrompt(canvas, wish.text, settings, accounts, models),
   };
@@ -2039,7 +2176,10 @@ function handleAgentWishPlan(req, res, id) {
       const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === id);
       if (!wish) return sendJson(res, 404, { ok: false, error: '许愿不存在' });
       if (wish.status !== 'awaitingPlan') return sendJson(res, 400, { ok: false, error: '这次许愿不在等待 Muse 规划状态（当前：' + wish.status + '）' });
-      const accepted = acceptPlan(store, id, rawActions, 'muse-bridge');
+      const settings = sanitizeAgentSettings(null, store.load('models', seedModels()).agentSettings);
+      const stageId = wish.plannerStage || 'muse-bridge';
+      const planner = findPlanner(settings, stageId) || { id: stageId, kind: 'bridge', label: PLANNER_LABELS[stageId] || stageId };
+      const accepted = acceptPlan(store, id, rawActions, planner);
       sendJson(res, 200, { ok: true, wish: publicWish(accepted.wish) });
       if (accepted.execute) {
         setImmediate(() => {
@@ -2061,6 +2201,63 @@ function handleAgentWishFail(req, res, id) {
     try {
       const wish = failBridgeWish(store, id, asStr(body.reason, 1000) || '未说明原因');
       sendJson(res, 200, { ok: true, wish: publicWish(wish) });
+    } catch (e) {
+      sendJson(res, e.status || 400, { ok: false, error: e.message });
+    }
+  });
+}
+
+// 大脑连通测试：api 项发极小 completion（max_tokens 8）验连通；错误脱敏（不回密钥、不回完整响应体）
+function sanitizeTestError(msg, key) {
+  let s = String(msg || '').slice(0, 300);
+  if (key) s = s.split(key).join('***');
+  return s;
+}
+
+async function testPlanner(store, plannerId, opts) {
+  const o = opts || {};
+  const env = o.env || process.env;
+  const settings = sanitizeAgentSettings(null, store.load('models', seedModels()).agentSettings);
+  const planner = findPlanner(settings, plannerId);
+  if (!planner) throw new ProviderError('大脑不存在', 404, 'provider');
+  if (planner.kind === 'bridge') return { ok: true, kind: 'bridge', note: '直连大脑：等待 Muse 接单规划' };
+  const cfg = plannerApiConfig(planner, env);
+  if (!cfg.baseUrl) return { ok: false, kind: 'api', error: '未配置 baseUrl' };
+  if (!cfg.key) return { ok: false, kind: 'api', error: '未配置密钥环境变量 ' + (cfg.credentialRef || '（未填 credentialRef）') };
+  const fetchImpl = o.fetchImpl || fetch;
+  const started = Date.now();
+  let res;
+  try {
+    const reqOpts = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.key },
+      body: JSON.stringify({ model: cfg.model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 8 }),
+    };
+    if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) reqOpts.signal = AbortSignal.timeout(o.timeoutMs || 15000);
+    res = await fetchImpl(cfg.baseUrl + '/chat/completions', reqOpts);
+  } catch (e) {
+    return { ok: false, kind: 'api', latencyMs: Date.now() - started, error: sanitizeTestError('网络请求失败：' + e.message, cfg.key) };
+  }
+  const latencyMs = Date.now() - started;
+  if (res.ok) {
+    try { await res.text(); } catch (e) { /* 忽略 */ }
+    return { ok: true, kind: 'api', latencyMs };
+  }
+  let code = '';
+  try {
+    const j = JSON.parse(await res.text());
+    code = (j && j.error && (j.error.code || j.error.type)) || '';
+  } catch (e) { /* 非 JSON 响应体不回传 */ }
+  return { ok: false, kind: 'api', latencyMs, error: sanitizeTestError('供应商返回 HTTP ' + res.status + (code ? '（' + code + '）' : ''), cfg.key) };
+}
+
+function handlePlannerTest(req, res, id) {
+  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '方法不支持' });
+  if (!requireBridgeAuth(req, res)) return;
+  return readBody(req, res, async () => {
+    try {
+      const result = await testPlanner(store, id);
+      sendJson(res, 200, Object.assign({ ok: result.ok }, result));
     } catch (e) {
       sendJson(res, e.status || 400, { ok: false, error: e.message });
     }
@@ -2090,6 +2287,8 @@ const server = http.createServer((req, res) => {
   if (m) return handleModels(req, res, decodeURIComponent(m[1]));
   if (pathname === '/api/scheduler/rules') return handleSchedulerRules(req, res);
   if (pathname === '/api/agent/settings') return handleAgentSettings(req, res);
+  m = pathname.match(/^\/api\/agent\/planners\/([^/]+)\/test$/);
+  if (m) return handlePlannerTest(req, res, decodeURIComponent(m[1]));
   if (pathname === '/api/agent/pending') return handleAgentPending(req, res);
   m = pathname.match(/^\/api\/agent\/wishes\/([^/]+)\/plan$/);
   if (m) return handleAgentWishPlan(req, res, decodeURIComponent(m[1]));
@@ -2132,8 +2331,11 @@ module.exports = {
   createJob, executeJob, attemptSequence, updateNode, updateJob,
   buildPlanningPrompt, parsePlanText, validatePlan, topoOrder,
   createWish, planWish, executeWish, undoWish, publicWish, updateWish, plannerChat,
-  PLANNERS, PLANNER_LABELS, ACTION_TYPES, ACTION_VOCABULARY,
+  PLANNERS, PLANNER_LABELS, PLANNER_KINDS, ACTION_TYPES, ACTION_VOCABULARY,
   sanitizePlannerPriority, autoLayoutCanvas, museApiChat, plannerLog,
+  presetPlanners, defaultPlanners, plannersFromPriority, validatePlanners, sanitizePlanners,
+  publicPlanner, publicAgentSettings, enabledPlanners, findPlanner, plannerIdOf, plannerLabelOf,
+  plannerApiConfig, apiPlannerChat, testPlanner,
   acceptPlan, tryPlanner, runPlannerChain, advanceAfterBridgeTimeout, checkBridgeTimeouts,
   submitBridgePlan, failBridgeWish, createWishFromPlan, buildPendingContext,
 };

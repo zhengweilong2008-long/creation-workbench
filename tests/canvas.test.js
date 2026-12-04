@@ -21,9 +21,14 @@ function makeStore(canvasOver, accountsOver, settingsOver) {
   const accounts = S.seedAccounts();
   if (accountsOver) Object.assign(accounts, accountsOver);
   const models = S.seedModels();
-  // 旧用例语义：规划走 DeepSeek 假 fetch；新用例显式传 settingsOver 覆盖优先级
-  models.agentSettings.plannerPriority = ['deepseek'];
-  if (settingsOver) Object.assign(models.agentSettings, settingsOver);
+  // 旧用例语义：规划走 DeepSeek 假 fetch；settingsOver 可传 planners 或旧 plannerPriority（自动迁移）
+  models.agentSettings.planners = S.plannersFromPriority(['deepseek']);
+  if (settingsOver) {
+    const over = Object.assign({}, settingsOver);
+    if (over.plannerPriority && !over.planners) over.planners = S.plannersFromPriority(over.plannerPriority);
+    delete over.plannerPriority;
+    Object.assign(models.agentSettings, over);
+  }
   return S.createMemoryStore({
     canvas, accounts, models, jobs: S.seedJobs(),
   });
@@ -420,7 +425,7 @@ test('bridge: planWish waits in awaitingPlan; pending context complete; bridge p
     { type: 'triggerGeneration', nodeRef: 't1' },
   ], fastOpts(fakeFetch()));
   assert.equal(done.status, 'completed');
-  assert.equal(done.plannerUsed, 'muse-bridge');
+  assert.equal(done.plannerUsed, 'Muse 直连');
   assert.ok(done.plannerLog.some((l) => l.planner === 'muse-bridge' && l.event === 'planned'));
   const node = store.load('canvas', S.seedCanvas()).nodes.find((n) => n.title === '桥建的文本');
   assert.equal(node.result, '生成结果文本');
@@ -441,7 +446,7 @@ test('bridge: timeout falls back to deepseek with log trail', async () => {
   assert.equal(advanced, 1);
   const after = store.load('jobs', S.seedJobs()).wishes.find((w) => w.id === wish.id);
   assert.equal(after.status, 'awaitingConfirm');
-  assert.equal(after.plannerUsed, 'deepseek');
+  assert.equal(after.plannerUsed, 'DeepSeek');
   assert.ok(after.plannerLog.some((l) => l.event === 'timeout'));
   assert.ok(after.plannerLog.some((l) => l.planner === 'muse-api' && l.event === 'skipped'));
   assert.ok(after.plannerLog.some((l) => l.planner === 'deepseek' && l.event === 'planned'));
@@ -455,14 +460,14 @@ test('planner priority order: muse-api skipped when unconfigured; deepseek-first
   const store1 = makeStore(null, null, { plannerPriority: ['muse-api', 'deepseek'] });
   const w1 = S.createWish(store1, '加节点', 'confirm');
   const done1 = await S.planWish(store1, w1.id, { fetchImpl, env: ENV, nowMs: NOW });
-  assert.equal(done1.plannerUsed, 'deepseek');
+  assert.equal(done1.plannerUsed, 'DeepSeek');
   assert.deepEqual(done1.plannerLog.map((l) => l.planner + ':' + l.event), ['muse-api:skipped', 'deepseek:planned']);
 
   const store2 = makeStore(null, null, { plannerPriority: ['deepseek', 'muse-bridge'] });
   const w2 = S.createWish(store2, '加节点', 'confirm');
   const done2 = await S.planWish(store2, w2.id, { fetchImpl, env: ENV, nowMs: NOW });
   assert.equal(done2.status, 'awaitingConfirm'); // 没有进入 awaitingPlan
-  assert.equal(done2.plannerUsed, 'deepseek');
+  assert.equal(done2.plannerUsed, 'DeepSeek');
   assert.ok(!done2.plannerLog.some((l) => l.event === 'awaiting'));
 });
 
@@ -478,7 +483,7 @@ test('muse-api planner: configured env routes to muse-spark chat completions', a
   };
   const wish = S.createWish(store, '加节点', 'confirm');
   const done = await S.planWish(store, wish.id, { fetchImpl, env: { MUSE_API_BASE: 'http://localhost:18610/v1', MUSE_API_KEY: 'k' }, nowMs: NOW });
-  assert.equal(done.plannerUsed, 'muse-api');
+  assert.equal(done.plannerUsed, 'Muse 账号 API');
   assert.equal(seenUrl, 'http://localhost:18610/v1/chat/completions');
   assert.equal(seenModel, 'muse-spark');
 });
@@ -489,7 +494,7 @@ test('chat-direct plan: createWishFromPlan executes with plannerUsed muse-chat',
     { type: 'setNodeTitle', nodeId: 'n_seed_4', title: '开场分镜' },
   ], fastOpts(fakeFetch()));
   assert.equal(done.status, 'completed');
-  assert.equal(done.plannerUsed, 'muse-chat');
+  assert.equal(done.plannerUsed, 'Muse（聊天直达）');
   assert.ok(done.plannerLog.some((l) => l.event === 'direct'));
   const node = store.load('canvas', S.seedCanvas()).nodes.find((n) => n.id === 'n_seed_4');
   assert.equal(node.title, '开场分镜');
@@ -547,13 +552,153 @@ test('autoLayout: layered positions with zero overlap, undo restores', async () 
   assert.ok(restored.nodes.every((n) => n.position.x === 100 && n.position.y === 100));
 });
 
-test('settings sanitize: plannerPriority filtered/deduped, bridgeTimeoutSec clamped', () => {
+test('settings sanitize: legacy plannerPriority migrates to planners; bridgeTimeoutSec clamped', () => {
   const s = S.sanitizeAgentSettings({ plannerPriority: ['deepseek', 'bogus', 'deepseek', 'muse-bridge'], bridgeTimeoutSec: 99999 }, null);
-  assert.deepEqual(s.plannerPriority, ['deepseek', 'muse-bridge']);
+  assert.deepEqual(s.planners.map((p) => p.id), ['deepseek', 'muse-bridge', 'muse-api', 'openai', 'claude', 'gemini', 'zhipu-glm']);
+  assert.deepEqual(s.planners.filter((p) => p.enabled).map((p) => p.id), ['deepseek', 'muse-bridge']);
+  assert.equal(s.plannerPriority, undefined);
   assert.equal(s.bridgeTimeoutSec, 3600);
   const s2 = S.sanitizeAgentSettings({ plannerPriority: [] }, null);
-  assert.deepEqual(s2.plannerPriority, ['muse-bridge', 'muse-api', 'deepseek']);
+  assert.deepEqual(s2.planners.map((p) => p.id), ['muse-bridge', 'muse-api', 'deepseek', 'openai', 'claude', 'gemini', 'zhipu-glm']);
+  assert.deepEqual(s2.planners.filter((p) => p.enabled).map((p) => p.id), ['muse-bridge', 'muse-api', 'deepseek']);
   assert.equal(s2.bridgeTimeoutSec, 120);
+  // 已存旧设置（只有 plannerPriority）读时迁移
+  const s3 = S.sanitizeAgentSettings(null, { plannerPriority: ['deepseek'] });
+  assert.deepEqual(s3.planners.filter((p) => p.enabled).map((p) => p.id), ['deepseek']);
+  // 种子：七项预置，前三启用
+  const seed = S.seedModels().agentSettings.planners;
+  assert.equal(seed.length, 7);
+  assert.deepEqual(seed.filter((p) => p.enabled).map((p) => p.id), ['muse-bridge', 'muse-api', 'deepseek']);
+});
+
+// ---------------------------------------------------------------------------
+// 可配置大脑列表：自定义 API / 自动切换 / 全失败 / 校验 / 脱敏 / 连通测试
+// ---------------------------------------------------------------------------
+const PLAN_ONE = { actions: [{ type: 'createNode', nodeType: 'text', title: '大脑建的', ref: 't1', prompt: 'x' }] };
+const planReply = () => jsonResponse(200, { choices: [{ message: { content: JSON.stringify(PLAN_ONE) } }] });
+
+test('planners: custom api planner routes to its baseUrl/model with bearer key', async () => {
+  const store = makeStore(null, null, {
+    planners: [{ id: 'custom1', kind: 'api', label: '自定义大脑', baseUrl: 'http://mock.local/v1', model: 'mock-model', credentialRef: 'CUSTOM_KEY', enabled: true }],
+  });
+  let seenUrl = '';
+  let seenModel = '';
+  let seenAuth = '';
+  const fetchImpl = async (url, options) => {
+    seenUrl = url;
+    seenModel = JSON.parse(options.body).model;
+    seenAuth = options.headers.Authorization;
+    return planReply();
+  };
+  const wish = S.createWish(store, '加节点', 'confirm');
+  const done = await S.planWish(store, wish.id, { fetchImpl, env: { CUSTOM_KEY: 'ck-123' }, nowMs: NOW });
+  assert.equal(done.plannerUsed, '自定义大脑');
+  assert.equal(done.plannerStage, 'custom1');
+  assert.equal(seenUrl, 'http://mock.local/v1/chat/completions');
+  assert.equal(seenModel, 'mock-model');
+  assert.equal(seenAuth, 'Bearer ck-123');
+});
+
+test('planners: first api 500 / parse failure switches to next planner', async () => {
+  const store = makeStore(null, null, {
+    planners: [
+      { id: 'bad500', kind: 'api', label: '坏大脑', baseUrl: 'http://bad.local/v1', model: 'm1', credentialRef: 'K1', enabled: true },
+      { id: 'garbled', kind: 'api', label: '乱码大脑', baseUrl: 'http://garbled.local/v1', model: 'm2', credentialRef: 'K2', enabled: true },
+      { id: 'good', kind: 'api', label: '好大脑', baseUrl: 'http://good.local/v1', model: 'm3', credentialRef: 'K3', enabled: true },
+    ],
+  });
+  const fetchImpl = async (url) => {
+    if (url.includes('bad.local')) return jsonResponse(500, { error: { message: 'boom' } });
+    if (url.includes('garbled.local')) return jsonResponse(200, { choices: [{ message: { content: '不是 JSON' } }] });
+    return planReply();
+  };
+  const wish = S.createWish(store, '加节点', 'confirm');
+  const done = await S.planWish(store, wish.id, { fetchImpl, env: { K1: 'a', K2: 'b', K3: 'c' }, nowMs: NOW });
+  assert.equal(done.status, 'awaitingConfirm');
+  assert.equal(done.plannerUsed, '好大脑');
+  assert.deepEqual(done.plannerLog.map((l) => l.planner + ':' + l.event), ['bad500:failed', 'garbled:failed', 'good:planned']);
+  assert.deepEqual(done.plannerLog.map((l) => l.label), ['坏大脑', '乱码大脑', '好大脑']);
+});
+
+test('planners: all fail -> wish failed with complete log trail', async () => {
+  const store = makeStore(null, null, {
+    planners: [
+      { id: 'bad500', kind: 'api', label: '坏大脑', baseUrl: 'http://bad.local/v1', model: 'm1', credentialRef: 'K1', enabled: true },
+      { id: 'nokey', kind: 'api', label: '无密钥大脑', baseUrl: 'http://nokey.local/v1', model: 'm2', credentialRef: 'MISSING_KEY', enabled: true },
+      { id: 'off', kind: 'api', label: '停用大脑', baseUrl: 'http://off.local/v1', model: 'm3', credentialRef: 'K3', enabled: false },
+    ],
+  });
+  const fetchImpl = async () => jsonResponse(503, { error: { message: 'down' } });
+  const wish = S.createWish(store, '加节点', 'confirm');
+  const done = await S.planWish(store, wish.id, { fetchImpl, env: { K1: 'a', K3: 'c' }, nowMs: NOW });
+  assert.equal(done.status, 'failed');
+  assert.match(done.error, /所有大脑都失败了/);
+  assert.match(done.error, /坏大脑/);
+  assert.match(done.error, /无密钥大脑/);
+  assert.deepEqual(done.plannerLog.map((l) => l.planner + ':' + l.event), ['bad500:failed', 'nokey:skipped']);
+  assert.equal(done.plannerUsed, null);
+});
+
+test('planners: save validation rejects invalid items', () => {
+  assert.throws(() => S.sanitizeAgentSettings({ planners: [{ id: 'x', kind: 'api', label: 'X', baseUrl: 'ftp://bad', model: 'm', credentialRef: 'K', enabled: true }] }, null), /baseUrl/);
+  assert.throws(() => S.sanitizeAgentSettings({ planners: [{ id: 'x', kind: 'api', label: 'X', baseUrl: 'not a url', model: 'm', credentialRef: 'K', enabled: true }] }, null), /baseUrl/);
+  assert.throws(() => S.sanitizeAgentSettings({ planners: [{ id: 'x', kind: 'api', label: 'X', baseUrl: 'https://ok.local/v1', model: '', credentialRef: 'K', enabled: true }] }, null), /model/);
+  assert.throws(() => S.sanitizeAgentSettings({ planners: [{ id: 'x', kind: 'magic', label: 'X', enabled: true }] }, null), /kind/);
+  assert.throws(() => S.sanitizeAgentSettings({
+    planners: [
+      { id: 'dup', kind: 'api', label: 'A', baseUrl: 'https://a.local/v1', model: 'm', credentialRef: 'K', enabled: true },
+      { id: 'dup', kind: 'api', label: 'B', baseUrl: 'https://b.local/v1', model: 'm', credentialRef: 'K', enabled: true },
+    ],
+  }, null), /重复/);
+  assert.throws(() => S.sanitizeAgentSettings({ planners: [{ id: 'x', kind: 'api', label: 'X', baseUrl: 'https://ok.local/v1', model: 'm', credentialRef: 'bad ref!', enabled: true }] }, null), /credentialRef/);
+  // 合法保存：bridge 项的 baseUrl/model 被清空
+  const ok = S.sanitizeAgentSettings({ planners: [{ id: 'b1', kind: 'bridge', label: '我的直连', baseUrl: 'https://x.local', model: 'm', credentialRef: 'K', enabled: true }] }, null);
+  assert.equal(ok.planners[0].baseUrl, '');
+  assert.equal(ok.planners[0].model, '');
+});
+
+test('planners: public settings carry hasCredential only, never secret values', () => {
+  const pub = S.publicAgentSettings(S.seedModels().agentSettings, { DEEPSEEK_API_KEY: 'SECRET-VALUE-1', MUSE_API_KEY: 'SECRET-VALUE-2' });
+  const text = JSON.stringify(pub);
+  assert.ok(!text.includes('SECRET-VALUE-1'));
+  assert.ok(!text.includes('SECRET-VALUE-2'));
+  const byId = {};
+  for (const p of pub.planners) byId[p.id] = p;
+  assert.equal(byId.deepseek.hasCredential, true);
+  assert.equal(byId.deepseek.credentialRef, 'DEEPSEEK_API_KEY');
+  assert.equal(byId['muse-api'].hasCredential, true);
+  assert.equal(byId.openai.hasCredential, false);
+  assert.equal(byId['muse-bridge'].hasCredential, false);
+  assert.equal(byId.claude.baseUrl, 'https://api.anthropic.com/v1');
+  assert.equal(byId.gemini.model, 'gemini-2.5-flash');
+});
+
+test('planners: test endpoint logic ok / fail sanitized / bridge', async () => {
+  const store = makeStore(null, null, {
+    planners: [
+      { id: 'b1', kind: 'bridge', label: '直连', baseUrl: '', model: '', credentialRef: '', enabled: true },
+      { id: 'a1', kind: 'api', label: 'API 大脑', baseUrl: 'http://mock.local/v1', model: 'm', credentialRef: 'TK', enabled: true },
+    ],
+  });
+  const bridge = await S.testPlanner(store, 'b1', { env: {} });
+  assert.equal(bridge.ok, true);
+  assert.equal(bridge.kind, 'bridge');
+  let seenBody = null;
+  const okFetch = async (url, options) => { seenBody = JSON.parse(options.body); return jsonResponse(200, { choices: [{ message: { content: 'pong' } }] }); };
+  const ok = await S.testPlanner(store, 'a1', { fetchImpl: okFetch, env: { TK: 'tk-secret' } });
+  assert.equal(ok.ok, true);
+  assert.equal(typeof ok.latencyMs, 'number');
+  assert.equal(seenBody.max_tokens, 8);
+  const failFetch = async () => jsonResponse(500, { error: { code: 'server_error', message: 'internal detail tk-secret should not leak' } });
+  const fail = await S.testPlanner(store, 'a1', { fetchImpl: failFetch, env: { TK: 'tk-secret' } });
+  assert.equal(fail.ok, false);
+  assert.match(fail.error, /HTTP 500/);
+  assert.ok(!fail.error.includes('tk-secret'));
+  assert.ok(!fail.error.includes('should not leak'));
+  const noKey = await S.testPlanner(store, 'a1', { fetchImpl: okFetch, env: {} });
+  assert.equal(noKey.ok, false);
+  assert.match(noKey.error, /TK/);
+  await assert.rejects(() => S.testPlanner(store, 'ghost', { env: {} }), /大脑不存在/);
 });
 
 // ---------------------------------------------------------------------------
