@@ -168,37 +168,37 @@ test('executeJob: quota error cools down first account and succeeds on next', as
   assert.equal(first.quotaRemaining, 0);
   assert.ok(Date.parse(first.cooldownUntil) > NOW);
   assert.equal(first.failureCount, 1);
-  const node = store.load('canvas', S.seedCanvas()).nodes.find((n) => n.id === 'n_seed_1');
+  const node = S.loadCanvasOf(store).nodes.find((n) => n.id === 'n_seed_1');
   assert.equal(node.result, '第二号的结果');
   assert.equal(node.status, 'success');
 });
 
 test('executeJob: video degrade dreamina -> zhipu records degradedFrom', async () => {
   const store = makeStore();
-  const canvas = store.load('canvas', S.seedCanvas());
+  const canvas = S.loadCanvasOf(store);
   const video = canvas.nodes.find((n) => n.id === 'n_seed_3');
   video.content = JSON.stringify({ platform: 'dreamina' });
   video.prompt = '雨夜酒吧对峙';
-  store.save('canvas', canvas);
+  S.saveCanvasOf(store, null, canvas);
   const job = S.createJob(store, 'n_seed_3');
   const done = await S.executeJob(store, job.id, fastOpts(fakeFetch()));
   assert.equal(done.status, 'success');
   assert.equal(done.degradedFrom, 'dreamina');
   assert.equal(done.result, 'https://example.com/v.mp4');
-  const node = store.load('canvas', S.seedCanvas()).nodes.find((n) => n.id === 'n_seed_3');
+  const node = S.loadCanvasOf(store).nodes.find((n) => n.id === 'n_seed_3');
   assert.match(JSON.parse(node.content).accountNotice, /降级/);
 });
 
 test('executeJob: pinned disabled account fails closed without rotation', async () => {
   const store = makeStore();
-  const canvas = store.load('canvas', S.seedCanvas());
+  const canvas = S.loadCanvasOf(store);
   canvas.nodes.push({
     id: 'n_acc', nodeType: 'account', title: '账号', position: { x: 0, y: 0 },
     size: { width: 300, height: 220 }, prompt: '',
     content: JSON.stringify({ accountId: 'a_seed_zhipu' }), status: 'idle', result: null, error: null,
   });
   canvas.edges.push({ id: 'e_acc', source: 'n_acc', target: 'n_seed_3' });
-  store.save('canvas', canvas);
+  S.saveCanvasOf(store, null, canvas);
   const accountsData = store.load('accounts', S.seedAccounts());
   accountsData.accounts.find((a) => a.id === 'a_seed_zhipu').enabled = false;
   store.save('accounts', accountsData);
@@ -219,11 +219,11 @@ test('executeJob: missing key fails with clear reason', async () => {
 
 test('executeJob: GPU platform queues honestly', async () => {
   const store = makeStore();
-  const canvas = store.load('canvas', S.seedCanvas());
+  const canvas = S.loadCanvasOf(store);
   const img = canvas.nodes.find((n) => n.id === 'n_seed_2');
   img.content = JSON.stringify({ platform: 'kaggle' });
   img.prompt = '一张图';
-  store.save('canvas', canvas);
+  S.saveCanvasOf(store, null, canvas);
   const job = S.createJob(store, 'n_seed_2');
   const done = await S.executeJob(store, job.id, fastOpts(fakeFetch()));
   assert.equal(done.status, 'queued');
@@ -349,7 +349,7 @@ test('planning prompt carries defaultFrameCount and systemPrompt; parser handles
 
 test('wish end-to-end: plan -> execute -> storyboard feeds video -> undo restores', async () => {
   const store = makeStore();
-  const before = store.load('canvas', S.seedCanvas());
+  const before = S.loadCanvasOf(store);
   const plan = {
     actions: [
       { type: 'createNode', nodeType: 'storyboard', title: '分镜一', ref: 'sb1', storyboard: { shotNumber: 1, description: '雨夜酒吧全景', dialogue: '别走', durationSeconds: 5, groupId: 'g1' } },
@@ -366,7 +366,7 @@ test('wish end-to-end: plan -> execute -> storyboard feeds video -> undo restore
   const wish = S.createWish(store, '做一个分镜转视频', 'auto');
   const done = await S.planWish(store, wish.id, fastOpts(fetchImpl));
   assert.equal(done.status, 'completed');
-  const canvas = store.load('canvas', S.seedCanvas());
+  const canvas = S.loadCanvasOf(store);
   assert.equal(canvas.nodes.length, before.nodes.length + 2);
   const sb = canvas.nodes.find((n) => n.nodeType === 'storyboard' && n.title === '分镜一');
   assert.equal(JSON.parse(sb.content).description, '雨夜酒吧全景');
@@ -376,7 +376,7 @@ test('wish end-to-end: plan -> execute -> storyboard feeds video -> undo restore
   assert.ok(canvas.edges.some((e) => e.source === sb.id && e.target === video.id));
 
   S.undoWish(store, wish.id);
-  const restored = store.load('canvas', S.seedCanvas());
+  const restored = S.loadCanvasOf(store);
   assert.equal(restored.nodes.length, before.nodes.length);
   assert.equal(restored.edges.length, before.edges.length);
 });
@@ -390,10 +390,10 @@ test('wish confirm mode waits, then executes on confirm path', async () => {
   const wish = S.createWish(store, '加个文本节点', 'confirm');
   const planned = await S.planWish(store, wish.id, fastOpts(fetchImpl));
   assert.equal(planned.status, 'awaitingConfirm');
-  assert.equal(store.load('canvas', S.seedCanvas()).nodes.length, 4);
+  assert.equal(S.loadCanvasOf(store).nodes.length, 4);
   const executed = await S.executeWish(store, wish.id, fastOpts(fetchImpl));
   assert.equal(executed.status, 'completed');
-  assert.equal(store.load('canvas', S.seedCanvas()).nodes.length, 5);
+  assert.equal(S.loadCanvasOf(store).nodes.length, 5);
 });
 
 // ---------------------------------------------------------------------------
@@ -427,7 +427,7 @@ test('bridge: planWish waits in awaitingPlan; pending context complete; bridge p
   assert.equal(done.status, 'completed');
   assert.equal(done.plannerUsed, 'Muse 直连');
   assert.ok(done.plannerLog.some((l) => l.planner === 'muse-bridge' && l.event === 'planned'));
-  const node = store.load('canvas', S.seedCanvas()).nodes.find((n) => n.title === '桥建的文本');
+  const node = S.loadCanvasOf(store).nodes.find((n) => n.title === '桥建的文本');
   assert.equal(node.result, '生成结果文本');
   await assert.rejects(() => S.submitBridgePlan(store, wish.id, [], fastOpts(fakeFetch())), /不在等待/);
 });
@@ -496,20 +496,20 @@ test('chat-direct plan: createWishFromPlan executes with plannerUsed muse-chat',
   assert.equal(done.status, 'completed');
   assert.equal(done.plannerUsed, 'Muse（聊天直达）');
   assert.ok(done.plannerLog.some((l) => l.event === 'direct'));
-  const node = store.load('canvas', S.seedCanvas()).nodes.find((n) => n.id === 'n_seed_4');
+  const node = S.loadCanvasOf(store).nodes.find((n) => n.id === 'n_seed_4');
   assert.equal(node.title, '开场分镜');
 });
 
 test('deleteNode + deleteEdge execute; undo restores node and edges', async () => {
   const store = makeStore();
-  const before = store.load('canvas', S.seedCanvas());
+  const before = S.loadCanvasOf(store);
   const done = await S.createWishFromPlan(store, '删掉生参考图节点和分镜连线', 'auto', [
     { type: 'deleteEdge', edgeId: 'e_seed_3' },
     { type: 'deleteNode', nodeId: 'n_seed_2' },
     { type: 'setNodeTitle', nodeId: 'n_seed_2', title: '不该生效' },
   ], fastOpts(fakeFetch()));
   assert.equal(done.status, 'completed');
-  const canvas = store.load('canvas', S.seedCanvas());
+  const canvas = S.loadCanvasOf(store);
   assert.ok(!canvas.nodes.some((n) => n.id === 'n_seed_2'));
   assert.ok(!canvas.edges.some((e) => e.source === 'n_seed_2' || e.target === 'n_seed_2'));
   assert.ok(!canvas.edges.some((e) => e.id === 'e_seed_3'));
@@ -517,7 +517,7 @@ test('deleteNode + deleteEdge execute; undo restores node and edges', async () =
   assert.ok(done.results.some((r) => r.actionType === 'setNodeTitle' && r.outcome === 'skipped')); // 删后引用被校验丢弃
 
   S.undoWish(store, done.id);
-  const restored = store.load('canvas', S.seedCanvas());
+  const restored = S.loadCanvasOf(store);
   assert.equal(restored.nodes.length, before.nodes.length);
   assert.equal(restored.edges.length, before.edges.length);
   assert.ok(restored.nodes.some((n) => n.id === 'n_seed_2'));
@@ -526,14 +526,14 @@ test('deleteNode + deleteEdge execute; undo restores node and edges', async () =
 
 test('autoLayout: layered positions with zero overlap, undo restores', async () => {
   const store = makeStore();
-  const canvas = store.load('canvas', S.seedCanvas());
+  const canvas = S.loadCanvasOf(store);
   canvas.nodes.forEach((n) => { n.position = { x: 100, y: 100 }; }); // 全部叠在一起
-  store.save('canvas', canvas);
+  S.saveCanvasOf(store, null, canvas);
   const done = await S.createWishFromPlan(store, '整理画布', 'auto', [
     { type: 'autoLayout' },
   ], fastOpts(fakeFetch()));
   assert.equal(done.status, 'completed');
-  const after = store.load('canvas', S.seedCanvas());
+  const after = S.loadCanvasOf(store);
   const rects = after.nodes.map((n) => ({ id: n.id, x1: n.position.x, y1: n.position.y, x2: n.position.x + n.size.width, y2: n.position.y + n.size.height }));
   for (let i = 0; i < rects.length; i++) {
     for (let j = i + 1; j < rects.length; j++) {
@@ -548,7 +548,7 @@ test('autoLayout: layered positions with zero overlap, undo restores', async () 
   const video = after.nodes.find((n) => n.id === 'n_seed_3');
   assert.ok(text.position.x < video.position.x);
   S.undoWish(store, done.id);
-  const restored = store.load('canvas', S.seedCanvas());
+  const restored = S.loadCanvasOf(store);
   assert.ok(restored.nodes.every((n) => n.position.x === 100 && n.position.y === 100));
 });
 
