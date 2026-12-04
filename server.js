@@ -4,9 +4,11 @@
 // 节点连线编排 + 账号池统一调度 + 服务端真实生成（DeepSeek 文本、智谱生图/生视频）
 // + 许愿代理（规划/确认/执行/撤销）。密钥只从环境变量读，数据文件里只存环境变量名。
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { execFile } = require('child_process');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const HOST = '0.0.0.0';
@@ -18,7 +20,11 @@ const FILES = {
   accounts: process.env.ACCOUNTS_DATA_FILE || path.join(DATA_DIR, 'accounts.json'),
   models: process.env.MODELS_DATA_FILE || path.join(DATA_DIR, 'models.json'),
   jobs: process.env.JOBS_DATA_FILE || path.join(DATA_DIR, 'jobs.json'),
+  projects: process.env.PROJECTS_DATA_FILE || path.join(DATA_DIR, 'projects.json'),
 };
+// 多项目画布：canvases/<projectId>.json；合成/音频产物：outputs/
+const CANVASES_DIR = process.env.CANVASES_DIR || path.join(DATA_DIR, 'canvases');
+const OUTPUTS_DIR = process.env.OUTPUTS_DIR || path.join(DATA_DIR, 'outputs');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 10 * 1024 * 1024; // 10MB（画布可能带参考图 data URL）
 const ACCESS_TOKEN = process.env.ACCESS_TOKEN || '';
@@ -26,19 +32,51 @@ const ACCESS_TOKEN = process.env.ACCESS_TOKEN || '';
 // ---------------------------------------------------------------------------
 // 常量与枚举
 // ---------------------------------------------------------------------------
-const NODE_TYPES = ['text', 'image', 'video', 'model', 'compress', 'storyboard', 'account'];
+const NODE_TYPES = ['text', 'image', 'video', 'model', 'compress', 'storyboard', 'account', 'audio', 'compose', 'upload'];
 const NODE_TYPE_LABELS = {
   text: '文本提示词', image: '参考图像', video: 'AI 视频生成', model: '模型 / LLM',
   compress: '文本压缩', storyboard: '分镜脚本', account: '账号',
+  audio: '音频生成', compose: '视频合成', upload: '上传素材',
 };
 const NODE_DEFAULT_SIZE = {
   text: { width: 300, height: 196 }, image: { width: 300, height: 300 },
   video: { width: 340, height: 380 }, model: { width: 320, height: 260 },
   compress: { width: 320, height: 300 }, storyboard: { width: 360, height: 340 },
   account: { width: 300, height: 220 },
+  audio: { width: 300, height: 160 }, compose: { width: 360, height: 300 },
+  upload: { width: 300, height: 260 },
 };
 const NODE_STATUSES = ['idle', 'running', 'success', 'failed'];
-const GENERATABLE = ['text', 'model', 'compress', 'image', 'video'];
+const GENERATABLE = ['text', 'model', 'compress', 'image', 'video', 'audio', 'compose'];
+const NODE_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
+const GROUP_COLORS = ['pink', 'purple', 'blue', 'cyan', 'green', 'yellow', 'orange', 'coral', 'gray'];
+// 上下游分支矩阵（成片管线）：源类型 -> 合法下游类型。upload 按媒体类型另算。
+// 分支用途：视频->视频=续接（喂尾帧）、视频->文本=反推、图片->视频=图生视频、视频/音频->合成=拼成片。
+const CONNECTION_MATRIX = {
+  text: ['image', 'video', 'audio', 'storyboard', 'text'],
+  storyboard: ['image', 'video', 'text'],
+  image: ['video', 'image', 'compose', 'text'],
+  video: ['video', 'text', 'audio', 'compose'],
+  audio: ['video', 'compose'],
+  compose: [],
+  account: ['image', 'video', 'audio', 'text'],
+  model: ['text'],
+  compress: ['text'],
+  upload: [],
+};
+const UPLOAD_DOWNSTREAM = {
+  image: ['video', 'image', 'text', 'compose'],
+  video: ['compose', 'video', 'text'],
+  audio: ['compose', 'video'],
+};
+const BRANCH_LABELS = {
+  'video>video': '续接下一段', 'video>text': '反推描述', 'video>audio': '配音轨', 'video>compose': '拼成片',
+  'image>video': '图生视频', 'image>image': '图生图', 'image>text': '看图说话', 'image>compose': '作封面',
+  'text>image': '文生图', 'text>video': '文生视频', 'text>audio': '配音', 'text>storyboard': '拆分镜', 'text>text': '续写',
+  'storyboard>image': '逐镜参考图', 'storyboard>video': '逐镜生成', 'storyboard>text': '台词',
+  'audio>video': '加音轨', 'audio>compose': '进成片音轨',
+  'account>image': '固定账号', 'account>video': '固定账号', 'account>audio': '固定账号', 'account>text': '固定账号',
+};
 const PLATFORMS = ['muse', 'doubao', 'dreamina', 'zhipu', 'deepseek', 'kaggle', 'modelscope', 'colab', 'other'];
 const PROVIDERS = ['deepseek', 'zhipu', 'openai', 'anthropic', 'muse', 'dreamina'];
 // 地区绑定平台：账号 region 必须落在允许集内（一个账号固定一个出口地区，不来回换）
@@ -72,16 +110,31 @@ function atomicWriteJson(file, data) {
 }
 
 function createFileStore(files) {
+  function resolveFile(name) {
+    if (name.startsWith('canvas:')) {
+      const id = name.slice('canvas:'.length);
+      if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error('非法项目 id');
+      return path.join(CANVASES_DIR, id + '.json');
+    }
+    return files[name];
+  }
   return {
     load(name, fallback) {
       try {
-        return JSON.parse(fs.readFileSync(files[name], 'utf8'));
+        return JSON.parse(fs.readFileSync(resolveFile(name), 'utf8'));
       } catch (e) {
         return JSON.parse(JSON.stringify(fallback));
       }
     },
-    save(name, data) { atomicWriteJson(files[name], data); },
-    exists(name) { return fs.existsSync(files[name]); },
+    save(name, data) {
+      const file = resolveFile(name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      atomicWriteJson(file, data);
+    },
+    exists(name) { return fs.existsSync(resolveFile(name)); },
+    remove(name) {
+      try { fs.unlinkSync(resolveFile(name)); } catch (e) { /* 不存在即视为已删 */ }
+    },
   };
 }
 
@@ -94,6 +147,7 @@ function createMemoryStore(initial) {
     },
     save(name, value) { data[name] = JSON.parse(JSON.stringify(value)); },
     exists(name) { return data[name] !== undefined; },
+    remove(name) { delete data[name]; },
     _data: data,
   };
 }
@@ -151,8 +205,13 @@ function seedCanvas() {
       { id: 'e_seed_3', source: 'n_seed_4', target: 'n_seed_3' },
     ],
     viewport: { offsetX: 0, offsetY: 0, zoom: 1 },
+    groups: [],
     counters: {},
   };
+}
+
+function seedProjects() {
+  return { projects: [], counters: {} };
 }
 
 function seedAccounts() {
@@ -184,6 +243,8 @@ function seedModels() {
       { id: 'm_seed_zhipu_image', provider: 'zhipu', displayName: '智谱 CogView-3-Flash（生图）', modelName: 'cogview-3-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
       { id: 'm_seed_zhipu_video', provider: 'zhipu', displayName: '智谱 CogVideoX-Flash（生视频）', modelName: 'cogvideox-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
       { id: 'm_seed_zhipu_chat', provider: 'zhipu', displayName: '智谱 GLM-4-Flash（文本）', modelName: 'glm-4-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
+      { id: 'm_seed_zhipu_vision', provider: 'zhipu', displayName: '智谱 GLM-4V-Flash（看图）', modelName: 'glm-4v-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
+      { id: 'm_seed_zhipu_tts', provider: 'zhipu', displayName: '智谱 GLM-TTS（语音合成）', modelName: 'glm-tts', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
     ],
     agentSettings: { modelId: 'm_seed_deepseek', defaultMode: 'confirm', defaultFrameCount: 6, systemPrompt: '', planners: defaultPlanners(), bridgeTimeoutSec: 120 },
     counters: {},
@@ -194,12 +255,104 @@ function seedJobs() {
   return { jobs: [], wishes: [], counters: {} };
 }
 
-const SEEDS = { canvas: seedCanvas, accounts: seedAccounts, models: seedModels, jobs: seedJobs };
+const SEEDS = { accounts: seedAccounts, models: seedModels, jobs: seedJobs };
 
 function ensureDataFiles(store) {
   for (const name of Object.keys(SEEDS)) {
     if (!store.exists(name)) store.save(name, SEEDS[name]());
   }
+  ensureProjects(store);
+}
+
+// ---------------------------------------------------------------------------
+// 多项目层：projects.json 索引 + canvases/<projectId>.json 按项目存画布。
+// 旧单画布（canvas.json / 内存 canvas 键）自动迁移为第一个项目「未命名项目 1」，
+// 旧文件保留不删（回滚兜底），迁移后以 canvases/ 下文件为准。
+// ---------------------------------------------------------------------------
+function ensureProjects(store) {
+  if (store.exists('projects')) {
+    const data = store.load('projects', seedProjects());
+    if (data.projects && data.projects.length) return data;
+  }
+  const data = seedProjects();
+  const now = nowIso();
+  const first = {
+    id: nextId(data, 'p'), name: '未命名项目 1',
+    createdAt: now, updatedAt: now, cover: null,
+  };
+  const legacy = store.exists('canvas') ? store.load('canvas', seedCanvas()) : seedCanvas();
+  const migrated = sanitizeCanvas(legacy, legacy).canvas;
+  data.projects.push(first);
+  store.save('projects', data);
+  store.save('canvas:' + first.id, migrated);
+  return data;
+}
+
+function loadProjects(store) { return ensureProjects(store); }
+
+function resolveProjectId(store, projectId) {
+  const data = loadProjects(store);
+  if (projectId) {
+    const found = data.projects.find((p) => p.id === projectId);
+    if (!found) throw new ProviderError('项目不存在：' + projectId, 404, 'provider');
+    return found.id;
+  }
+  return data.projects[0].id;
+}
+
+function loadCanvasOf(store, projectId) {
+  const pid = resolveProjectId(store, projectId);
+  return store.load('canvas:' + pid, seedCanvas());
+}
+
+function saveCanvasOf(store, projectId, canvas) {
+  const pid = resolveProjectId(store, projectId);
+  store.save('canvas:' + pid, canvas);
+  const data = loadProjects(store);
+  const project = data.projects.find((p) => p.id === pid);
+  if (project) {
+    project.updatedAt = nowIso();
+    project.cover = computeCover(canvas);
+    store.save('projects', data);
+  }
+  return pid;
+}
+
+// 封面：最近一张已生成图片的 URL（按节点顺序取最后一个有结果的图片/上传图节点）
+function computeCover(canvas) {
+  const nodes = (canvas && canvas.nodes) || [];
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const n = nodes[i];
+    if (n.nodeType === 'image' && n.result) return n.result;
+    if (n.nodeType === 'upload' && n.result && nodeMediaType(n) === 'image') return n.result;
+  }
+  return null;
+}
+
+// 成片进度：视频段已生成数/总段数 + 合成状态
+function projectProgress(canvas) {
+  const nodes = (canvas && canvas.nodes) || [];
+  const videos = nodes.filter((n) => n.nodeType === 'video');
+  const done = videos.filter((n) => n.status === 'success' && n.result).length;
+  const composes = nodes.filter((n) => n.nodeType === 'compose');
+  let composeStatus = 'none';
+  if (composes.length) {
+    if (composes.some((n) => n.status === 'running')) composeStatus = 'running';
+    else if (composes.some((n) => n.status === 'success' && n.result)) composeStatus = 'success';
+    else if (composes.some((n) => n.status === 'failed')) composeStatus = 'failed';
+    else composeStatus = 'idle';
+  }
+  return { segmentsDone: done, segmentsTotal: videos.length, composeStatus };
+}
+
+function publicProject(store, project) {
+  const canvas = store.load('canvas:' + project.id, seedCanvas());
+  return {
+    id: project.id, name: project.name,
+    createdAt: project.createdAt, updatedAt: project.updatedAt,
+    cover: computeCover(canvas) || project.cover || null,
+    progress: projectProgress(canvas),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -302,6 +455,76 @@ function findPinnedAccountId(canvas, nodeId) {
 }
 
 // ---------------------------------------------------------------------------
+// 上下游分支矩阵：不同节点能给到的分支节点不一样，非法连接拒绝并给原因
+// ---------------------------------------------------------------------------
+function nodeMediaType(node) {
+  if (!node) return null;
+  if (node.nodeType === 'image') return 'image';
+  if (node.nodeType === 'video' || node.nodeType === 'compose') return 'video';
+  if (node.nodeType === 'audio') return 'audio';
+  if (node.nodeType === 'upload') {
+    const c = parseContent(node);
+    if (['image', 'video', 'audio'].includes(c.mediaType)) return c.mediaType;
+    const url = String(node.result || c.url || '');
+    if (/\.(png|jpe?g|webp|gif)(\?|$)/i.test(url) || url.startsWith('data:image')) return 'image';
+    if (/\.(mp3|wav|m4a|ogg)(\?|$)/i.test(url) || url.startsWith('data:audio')) return 'audio';
+    return 'video';
+  }
+  return null;
+}
+
+function downstreamTypes(node) {
+  if (!node) return [];
+  if (node.nodeType === 'upload') return UPLOAD_DOWNSTREAM[nodeMediaType(node)] || [];
+  return CONNECTION_MATRIX[node.nodeType] || [];
+}
+
+function upstreamTypes(node) {
+  if (!node) return [];
+  return NODE_TYPES.filter((t) => {
+    if (t === 'upload') {
+      return ['image', 'video', 'audio'].some((mt) => (UPLOAD_DOWNSTREAM[mt] || []).includes(node.nodeType));
+    }
+    return (CONNECTION_MATRIX[t] || []).includes(node.nodeType);
+  });
+}
+
+function branchLabel(sourceType, targetType) {
+  return BRANCH_LABELS[sourceType + '>' + targetType] || '';
+}
+
+function validateConnectionTypes(sourceNode, targetNode) {
+  if (!sourceNode || !targetNode) return { ok: false, reason: '连线端点不存在' };
+  if (sourceNode.id === targetNode.id) return { ok: false, reason: '不能把节点连到自己' };
+  const allowed = downstreamTypes(sourceNode);
+  if (allowed.includes(targetNode.nodeType)) return { ok: true, branch: branchLabel(sourceNode.nodeType, targetNode.nodeType) };
+  const sLabel = NODE_TYPE_LABELS[sourceNode.nodeType] || sourceNode.nodeType;
+  const tLabel = NODE_TYPE_LABELS[targetNode.nodeType] || targetNode.nodeType;
+  if (!allowed.length) {
+    return { ok: false, reason: '「' + sLabel + '」是成片终点，没有下游分支，不能再连出' };
+  }
+  return {
+    ok: false,
+    reason: '「' + sLabel + '」不能连到「' + tLabel + '」：它的下游分支只有 '
+      + allowed.map((t) => NODE_TYPE_LABELS[t] || t).join('、'),
+  };
+}
+
+function validateConnection(canvas, sourceId, targetId) {
+  return validateConnectionTypes(findNode(canvas, sourceId), findNode(canvas, targetId));
+}
+
+// 生成前校验：该节点的全部上游连线必须合法（旧画布里的非法连线在此明确报错，不静默）
+function validateNodeConnections(canvas, node) {
+  const problems = [];
+  for (const up of upstreamNodes(canvas, node.id)) {
+    const v = validateConnectionTypes(up, node);
+    if (!v.ok) problems.push('上游「' + up.title + '」-> 本节点：' + v.reason);
+  }
+  return problems;
+}
+
+// ---------------------------------------------------------------------------
 // 画布清洗：服务端 id 权威。tmp_ 前缀的客户端临时 id 一律换成服务端 id 并回 idMap
 // ---------------------------------------------------------------------------
 function sanitizeNode(raw, canvasData, idMap, usedIds) {
@@ -331,15 +554,52 @@ function sanitizeNode(raw, canvasData, idMap, usedIds) {
     },
     prompt: asStr(raw && raw.prompt, 20000),
     content,
+    ratio: NODE_RATIOS.includes(raw && raw.ratio) ? raw.ratio : null,
+    durationSec: raw && Number.isFinite(raw.durationSec) ? clampNum(raw.durationSec, 0.5, 3600, null) : null,
+    modelId: raw && raw.modelId ? asStr(raw.modelId, 100) : null,
     status: NODE_STATUSES.includes(raw && raw.status) ? raw.status : 'idle',
     result: raw && raw.result !== null && raw.result !== undefined ? asStr(raw.result, 200000) : null,
     error: raw && raw.error !== null && raw.error !== undefined ? asStr(raw.error, 2000) : null,
   };
 }
 
+function sanitizeGroups(input, canvasData, idMap, usedIds) {
+  const nodeIds = new Set(canvasData.nodes.map((n) => n.id));
+  const groups = [];
+  const rawGroups = input && Array.isArray(input.groups) ? input.groups : [];
+  for (const g of rawGroups) {
+    if (!g || typeof g !== 'object') continue;
+    let id = typeof g.id === 'string' ? g.id : '';
+    if (!id || id.startsWith('tmp_') || usedIds.has(id)) {
+      const fresh = nextId(canvasData, 'g');
+      if (id) idMap[id] = fresh;
+      id = fresh;
+    }
+    usedIds.add(id);
+    const memberIds = (Array.isArray(g.memberIds) ? g.memberIds : [])
+      .map((mid) => idMap[mid] || mid)
+      .filter((mid, i, arr) => nodeIds.has(mid) && arr.indexOf(mid) === i);
+    if (!memberIds.length) continue;
+    const frame = g.frame || {};
+    groups.push({
+      id,
+      name: asStr(g.name, 100) || '分组',
+      color: GROUP_COLORS.includes(g.color) ? g.color : 'gray',
+      memberIds,
+      frame: {
+        x: clampNum(frame.x, -100000, 100000, 0),
+        y: clampNum(frame.y, -100000, 100000, 0),
+        width: clampNum(frame.width, 80, 20000, 400),
+        height: clampNum(frame.height, 80, 20000, 300),
+      },
+    });
+  }
+  return groups;
+}
+
 function sanitizeCanvas(input, existing) {
   const canvasData = {
-    nodes: [], edges: [],
+    nodes: [], edges: [], groups: [],
     viewport: { offsetX: 0, offsetY: 0, zoom: 1 },
     counters: (existing && existing.counters) || {},
   };
@@ -348,8 +608,23 @@ function sanitizeCanvas(input, existing) {
   const rawNodes = input && Array.isArray(input.nodes) ? input.nodes : [];
   canvasData.nodes = rawNodes.map((n) => sanitizeNode(n, canvasData, idMap, usedIds));
   const nodeIds = new Set(canvasData.nodes.map((n) => n.id));
+  const nodeById = new Map(canvasData.nodes.map((n) => [n.id, n]));
+  // 合成节点：segmentOrder 的临时 id 重映射、只保留存在的视频/上传节点
+  for (const n of canvasData.nodes) {
+    if (n.nodeType !== 'compose') continue;
+    const c = parseContent(n);
+    if (Array.isArray(c.segmentOrder)) {
+      c.segmentOrder = c.segmentOrder
+        .map((sid) => idMap[sid] || sid)
+        .filter((sid, i, arr) => nodeIds.has(sid) && arr.indexOf(sid) === i
+          && ['video', 'upload'].includes(nodeById.get(sid).nodeType));
+    }
+    if (c.totalDuration !== undefined && !Number.isFinite(c.totalDuration)) c.totalDuration = null;
+    n.content = serializeContent(c);
+  }
   const seenEdge = new Set();
   let droppedEdges = 0;
+  let illegalEdges = 0;
   const rawEdges = input && Array.isArray(input.edges) ? input.edges : [];
   for (const e of rawEdges) {
     if (!e) { droppedEdges++; continue; }
@@ -358,23 +633,29 @@ function sanitizeCanvas(input, existing) {
     if (!nodeIds.has(source) || !nodeIds.has(target) || source === target) { droppedEdges++; continue; }
     const key = source + '->' + target;
     if (seenEdge.has(key)) { droppedEdges++; continue; }
+    if (!validateConnectionTypes(nodeById.get(source), nodeById.get(target)).ok) { illegalEdges++; continue; }
     seenEdge.add(key);
     let id = typeof e.id === 'string' ? e.id : '';
     if (!id || id.startsWith('tmp_') || usedIds.has(id)) id = nextId(canvasData, 'e');
     usedIds.add(id);
     canvasData.edges.push({ id, source, target });
   }
+  canvasData.groups = sanitizeGroups(input, canvasData, idMap, usedIds);
   const vp = (input && input.viewport) || {};
   canvasData.viewport = {
     offsetX: clampNum(vp.offsetX, -1000000, 1000000, 0),
     offsetY: clampNum(vp.offsetY, -1000000, 1000000, 0),
     zoom: clampNum(vp.zoom, 0.25, 2.5, 1),
   };
-  return { canvas: canvasData, idMap, droppedEdges };
+  return { canvas: canvasData, idMap, droppedEdges, illegalEdges };
 }
 
-function publicCanvas(canvasData) {
-  return { nodes: canvasData.nodes, edges: canvasData.edges, viewport: canvasData.viewport };
+function publicCanvas(canvasData, projectId) {
+  return {
+    projectId: projectId || null,
+    nodes: canvasData.nodes, edges: canvasData.edges,
+    groups: canvasData.groups || [], viewport: canvasData.viewport,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -676,19 +957,76 @@ function handleState(req, res, section) {
 const store = createFileStore(FILES);
 ensureDataFiles(store);
 
-function loadCanvas() { return store.load('canvas', seedCanvas()); }
 function loadAccounts() { return store.load('accounts', seedAccounts()); }
 function loadModels() { return store.load('models', seedModels()); }
 function loadJobs() { return store.load('jobs', seedJobs()); }
 
-function handleCanvasState(req, res) {
-  if (req.method === 'GET') return sendJson(res, 200, publicCanvas(loadCanvas()));
+function handleProjects(req, res, id) {
+  if (req.method === 'GET' && !id) {
+    const data = loadProjects(store);
+    return sendJson(res, 200, { ok: true, projects: data.projects.map((p) => publicProject(store, p)) });
+  }
+  if (req.method === 'POST' && !id) {
+    return readBody(req, res, (body) => {
+      const data = loadProjects(store);
+      const now = nowIso();
+      const project = {
+        id: nextId(data, 'p'),
+        name: asStr(body && body.name, 100).trim() || ('未命名项目 ' + (data.projects.length + 1)),
+        createdAt: now, updatedAt: now, cover: null,
+      };
+      data.projects.push(project);
+      store.save('projects', data);
+      store.save('canvas:' + project.id, seedCanvas());
+      sendJson(res, 200, { ok: true, project: publicProject(store, project) });
+    });
+  }
+  if (req.method === 'PUT' && id) {
+    return readBody(req, res, (body) => {
+      const data = loadProjects(store);
+      const project = data.projects.find((p) => p.id === id);
+      if (!project) return sendJson(res, 404, { ok: false, error: '项目不存在' });
+      const name = asStr(body && body.name, 100).trim();
+      if (name) project.name = name;
+      project.updatedAt = nowIso();
+      store.save('projects', data);
+      sendJson(res, 200, { ok: true, project: publicProject(store, project) });
+    });
+  }
+  if (req.method === 'DELETE' && id) {
+    const data = loadProjects(store);
+    const idx = data.projects.findIndex((p) => p.id === id);
+    if (idx < 0) return sendJson(res, 404, { ok: false, error: '项目不存在' });
+    if (data.projects.length <= 1) return sendJson(res, 400, { ok: false, error: '至少保留一个项目，不能删除最后一个' });
+    data.projects.splice(idx, 1);
+    store.save('projects', data);
+    store.remove('canvas:' + id);
+    return sendJson(res, 200, { ok: true, projects: data.projects.map((p) => publicProject(store, p)) });
+  }
+  return sendJson(res, 405, { ok: false, error: '方法不支持' });
+}
+
+function handleCanvasState(req, res, url) {
+  const queryProjectId = url ? url.searchParams.get('projectId') : null;
+  if (req.method === 'GET') {
+    try {
+      const pid = resolveProjectId(store, queryProjectId);
+      return sendJson(res, 200, publicCanvas(loadCanvasOf(store, pid), pid));
+    } catch (e) {
+      return sendJson(res, e.status || 400, { ok: false, error: e.message });
+    }
+  }
   if (req.method === 'POST') {
     return readBody(req, res, (body) => {
-      const existing = loadCanvas();
-      const { canvas, idMap, droppedEdges } = sanitizeCanvas(body, existing);
-      store.save('canvas', canvas);
-      sendJson(res, 200, { ok: true, idMap, droppedEdges, state: publicCanvas(canvas) });
+      try {
+        const pid = resolveProjectId(store, (body && body.projectId) || queryProjectId);
+        const existing = loadCanvasOf(store, pid);
+        const { canvas, idMap, droppedEdges, illegalEdges } = sanitizeCanvas(body, existing);
+        saveCanvasOf(store, pid, canvas);
+        sendJson(res, 200, { ok: true, projectId: pid, idMap, droppedEdges, illegalEdges, state: publicCanvas(canvas, pid) });
+      } catch (e) {
+        sendJson(res, e.status || 400, { ok: false, error: e.message });
+      }
     });
   }
   return sendJson(res, 405, { ok: false, error: '方法不支持' });
@@ -999,6 +1337,214 @@ async function zhipuVideo(opts) {
   }
 }
 
+// 智谱 GLM-TTS：POST /audio/speech（model=glm-tts），响应为音频二进制（wav）或 JSON{url}，两种都接
+async function zhipuTts(opts) {
+  const base = (opts.baseUrl || 'https://open.bigmodel.cn/api/paas/v4').replace(/\/$/, '');
+  const fetchImpl = opts.fetchImpl || fetch;
+  let res;
+  try {
+    res = await fetchImpl(base + '/audio/speech', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + opts.apiKey },
+      body: JSON.stringify({
+        model: opts.modelName || 'glm-tts',
+        input: opts.prompt,
+        voice: opts.voice || 'tongtong',
+        response_format: 'wav',
+      }),
+    });
+  } catch (e) {
+    throw new ProviderError('网络请求失败：' + e.message, 0, 'transient');
+  }
+  const contentType = (res.headers && res.headers.get && res.headers.get('content-type')) || '';
+  if (!res.ok) {
+    let msg = 'HTTP ' + res.status;
+    try {
+      const j = JSON.parse(await res.text());
+      msg = (j.error && (j.error.message || j.error.code)) || j.message || msg;
+    } catch (e) { /* 非 JSON 错误体 */ }
+    throw new ProviderError('智谱语音合成失败（HTTP ' + res.status + '）：' + msg, res.status);
+  }
+  if (contentType.includes('application/json')) {
+    const j = JSON.parse(await res.text());
+    const url = j && (j.url || (j.data && j.data[0] && j.data[0].url));
+    if (!url) throw new ProviderError('智谱语音合成未返回音频', 200, 'provider');
+    return { remoteUrl: url };
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (!buf.length) throw new ProviderError('智谱语音合成返回空音频', 200, 'provider');
+  const ext = contentType.includes('mpeg') || contentType.includes('mp3') ? 'mp3' : 'wav';
+  return { buffer: buf, ext };
+}
+
+// 智谱 GLM-4V 看图：OpenAI 兼容多模态消息（image_url + text）
+async function zhipuVisionChat(opts) {
+  const base = (opts.baseUrl || 'https://open.bigmodel.cn/api/paas/v4').replace(/\/$/, '');
+  const json = await httpJson(opts.fetchImpl || fetch, base + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + opts.apiKey },
+    body: JSON.stringify({
+      model: opts.modelName || 'glm-4v-flash',
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'image_url', image_url: { url: opts.imageUrl } },
+          { type: 'text', text: opts.prompt || '描述这张图片的内容' },
+        ],
+      }],
+    }),
+  });
+  const text = json && json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content;
+  if (!text) throw new ProviderError('视觉模型未返回文本内容', 200, 'provider');
+  return text;
+}
+
+// Edge TTS（微软 Edge 大声朗读接口，非官方）：零依赖最小 WebSocket 客户端实现。
+// 仅作无智谱密钥时的兜底音频后端；接口可能随时变更/限流，失败会明确报错。
+const EDGE_TTS_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
+const EDGE_TTS_VOICES = {
+  tongtong: 'zh-CN-XiaoxiaoNeural', xiaochen: 'zh-CN-YunxiNeural', chuichui: 'zh-CN-XiaoyiNeural',
+  jam: 'zh-CN-YunjianNeural', kazi: 'zh-CN-YunyangNeural', douji: 'zh-CN-XiaoxiaoNeural', luodo: 'zh-CN-YunxiNeural',
+};
+
+function edgeTtsGec(nowMs) {
+  // Windows 纪元 100ns ticks 必须用 BigInt（float64 在 1e17 量级丢整数精度，哈希必错）
+  const ms = BigInt(Math.floor(nowMs === undefined ? Date.now() : nowMs));
+  let ticks = (ms + 11644473600000n) * 10000n;
+  ticks -= ticks % 3000000000n; // 向下取整到 5 分钟
+  return crypto.createHash('sha256').update(ticks.toString() + EDGE_TTS_TOKEN, 'ascii').digest('hex').toUpperCase();
+}
+
+function edgeTtsSsml(text, voice) {
+  const esc = String(text || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const v = EDGE_TTS_VOICES[voice] || voice || 'zh-CN-XiaoxiaoNeural';
+  return "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='zh-CN'>"
+    + "<voice name='" + v + "'><prosody pitch='+0Hz' rate='+0%' volume='+0%'>" + esc + '</prosody></voice></speak>';
+}
+
+function wsEncodeTextFrame(text) {
+  const payload = Buffer.from(text, 'utf8');
+  const mask = crypto.randomBytes(4);
+  let header;
+  if (payload.length < 126) {
+    header = Buffer.alloc(2);
+    header[1] = 0x80 | payload.length;
+  } else if (payload.length < 65536) {
+    header = Buffer.alloc(4);
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(payload.length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[1] = 0x80 | 127;
+    header.writeBigUInt64BE(BigInt(payload.length), 2);
+  }
+  header[0] = 0x81;
+  const masked = Buffer.alloc(payload.length);
+  for (let i = 0; i < payload.length; i++) masked[i] = payload[i] ^ mask[i % 4];
+  return Buffer.concat([header, mask, masked]);
+}
+
+// 解析服务端帧（未掩码）；返回 {frames:[{opcode,payload}], rest}
+function wsParseFrames(buf) {
+  const frames = [];
+  let offset = 0;
+  while (buf.length - offset >= 2) {
+    const b0 = buf[offset];
+    const b1 = buf[offset + 1];
+    const opcode = b0 & 0x0f;
+    let len = b1 & 0x7f;
+    let headerLen = 2;
+    if (len === 126) {
+      if (buf.length - offset < 4) break;
+      len = buf.readUInt16BE(offset + 2);
+      headerLen = 4;
+    } else if (len === 127) {
+      if (buf.length - offset < 10) break;
+      len = Number(buf.readBigUInt64BE(offset + 2));
+      headerLen = 10;
+    }
+    if (buf.length - offset < headerLen + len) break;
+    frames.push({ opcode, payload: buf.slice(offset + headerLen, offset + headerLen + len) });
+    offset += headerLen + len;
+  }
+  return { frames, rest: buf.slice(offset) };
+}
+
+function edgeTts(opts) {
+  const text = String(opts.prompt || '').trim();
+  if (!text) return Promise.reject(new ProviderError('音频文本为空', 400, 'provider'));
+  const connId = crypto.randomUUID().replace(/-/g, '');
+  const reqId = crypto.randomUUID().replace(/-/g, '');
+  const urlPath = '/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=' + EDGE_TTS_TOKEN
+    + '&Sec-MS-GEC=' + edgeTtsGec(opts.nowMs) + '&Sec-MS-GEC-Version=1-143.0.3650.75&ConnectionId=' + connId;
+  const timeoutMs = opts.timeoutMs || 60000;
+  return new Promise((resolve, reject) => {
+    const key = crypto.randomBytes(16).toString('base64');
+    const req = https.request({
+      host: 'speech.platform.bing.com', path: urlPath, method: 'GET',
+      headers: {
+        Connection: 'Upgrade', Upgrade: 'websocket',
+        'Sec-WebSocket-Key': key, 'Sec-WebSocket-Version': '13',
+        Pragma: 'no-cache', 'Cache-Control': 'no-cache',
+        'Accept-Encoding': 'gzip, deflate, br', 'Accept-Language': 'en-US,en;q=0.9',
+        Origin: 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0',
+      },
+    });
+    const timer = setTimeout(() => { req.destroy(); reject(new ProviderError('Edge TTS 合成超时', 0, 'transient')); }, timeoutMs);
+    req.on('upgrade', (res, socket) => {
+      const chunks = [];
+      let buf = Buffer.alloc(0);
+      let settled = false;
+      const done = (err, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { socket.destroy(); } catch (e) { /* 忽略 */ }
+        if (err) reject(err); else resolve(val);
+      };
+      socket.write(wsEncodeTextFrame(
+        'Content-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n'
+        + '{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}',
+      ));
+      socket.write(wsEncodeTextFrame(
+        'X-RequestId:' + reqId + '\r\nContent-Type:application/ssml+xml\r\nPath:ssml\r\n\r\n' + edgeTtsSsml(text, opts.voice),
+      ));
+      socket.on('data', (data) => {
+        buf = Buffer.concat([buf, data]);
+        const parsed = wsParseFrames(buf);
+        buf = parsed.rest;
+        for (const frame of parsed.frames) {
+          if (frame.opcode === 2) { // 二进制：2 字节头长 + 头 + 音频
+            if (frame.payload.length > 2) {
+              const headerLen = frame.payload.readUInt16BE(0);
+              chunks.push(frame.payload.slice(2 + headerLen));
+            }
+          } else if (frame.opcode === 1) {
+            const msg = frame.payload.toString('utf8');
+            if (msg.includes('Path:turn.end')) {
+              const audio = Buffer.concat(chunks);
+              if (!audio.length) return done(new ProviderError('Edge TTS 未返回音频数据', 200, 'provider'));
+              return done(null, { buffer: audio, ext: 'mp3' });
+            }
+          } else if (frame.opcode === 8) {
+            const audio = Buffer.concat(chunks);
+            if (audio.length) return done(null, { buffer: audio, ext: 'mp3' });
+            return done(new ProviderError('Edge TTS 连接被关闭且无音频数据', 0, 'transient'));
+          }
+        }
+      });
+      socket.on('error', (e) => done(new ProviderError('Edge TTS 连接失败：' + e.message, 0, 'transient')));
+    });
+    req.on('response', (res) => {
+      clearTimeout(timer);
+      reject(new ProviderError('Edge TTS 握手失败（HTTP ' + res.statusCode + '，非官方接口可能已变更）', res.statusCode, 'provider'));
+    });
+    req.on('error', (e) => { clearTimeout(timer); reject(new ProviderError('Edge TTS 网络失败：' + e.message, 0, 'transient')); });
+    req.end();
+  });
+}
+
 function resolveKey(account, model, platform, provider, env) {
   const e = env || process.env;
   const refs = [
@@ -1025,25 +1571,79 @@ function pickModel(models, predicate) {
   return models.find((m) => m.enabled && predicate(m)) || null;
 }
 
-// 生成计划：平台/供应商/模型/提示词/参考图/时长/地区，全部从画布与配置推导
-function planGeneration(store, node, kind) {
-  const canvas = store.load('canvas', seedCanvas());
+// 合成段收集：segmentOrder 优先（只取已生成的上游视频/上传视频），否则按画布节点顺序取上游已生成段
+function collectComposeSegments(canvas, node) {
+  const content = parseContent(node);
+  const ups = upstreamNodes(canvas, node.id);
+  const byId = new Map(ups.map((n) => [n.id, n]));
+  const isUsableSeg = (n) => n && n.result && (n.nodeType === 'video' || (n.nodeType === 'upload' && nodeMediaType(n) === 'video'));
+  let ordered = [];
+  if (Array.isArray(content.segmentOrder) && content.segmentOrder.length) {
+    ordered = content.segmentOrder.map((id) => byId.get(id)).filter(isUsableSeg);
+  }
+  if (!ordered.length) {
+    const canvasOrder = new Map((canvas.nodes || []).map((n, i) => [n.id, i]));
+    ordered = ups.filter(isUsableSeg).sort((a, b) => canvasOrder.get(a.id) - canvasOrder.get(b.id));
+  }
+  const segments = ordered.map((n) => {
+    const c = parseContent(n);
+    return {
+      nodeId: n.id, title: n.title, source: n.result,
+      durationSec: n.durationSec || c.durationSeconds || c.durationSec || null,
+    };
+  });
+  const bgm = ups
+    .filter((n) => n.result && (n.nodeType === 'audio' || (n.nodeType === 'upload' && nodeMediaType(n) === 'audio')))
+    .map((n) => ({ nodeId: n.id, title: n.title, source: n.result }));
+  const coverNode = ups.find((n) => n.result && (n.nodeType === 'image' || (n.nodeType === 'upload' && nodeMediaType(n) === 'image')));
+  const missing = ups.filter((n) => (n.nodeType === 'video' || (n.nodeType === 'upload' && nodeMediaType(n) === 'video')) && !n.result)
+    .map((n) => n.title);
+  return { segments, bgm, cover: coverNode ? coverNode.result : null, missing };
+}
+
+function upstreamVideoNode(canvas, nodeId) {
+  for (const n of upstreamNodes(canvas, nodeId)) {
+    if ((n.nodeType === 'video' || (n.nodeType === 'upload' && nodeMediaType(n) === 'video')) && n.result) return n;
+  }
+  return null;
+}
+
+// 生成计划：平台/供应商/模型/提示词/参考图/时长/地区，全部从画布与配置推导（按项目）
+function planGeneration(store, node, kind, projectId) {
+  const canvas = loadCanvasOf(store, projectId);
   const modelsData = store.load('models', seedModels());
   const models = modelsData.models;
   const content = parseContent(node);
+  const wantedModelId = node.modelId || content.modelId || content.videoModelId || null;
   const plan = {
     kind, platform: 'zhipu', provider: 'zhipu', model: null,
     prompt: '', referenceImage: null, durationSeconds: null,
     region: content.region || null, sourceText: '',
+    ratio: node.ratio || content.ratio || null,
+    visionImage: null, continuationFrom: null, compose: null,
+    voice: content.voice || 'tongtong',
   };
   if (kind === 'text' || kind === 'model') {
-    plan.model = (content.modelId && models.find((m) => m.id === content.modelId))
-      || pickModel(models, (m) => m.provider === 'deepseek');
-    plan.provider = plan.model ? plan.model.provider : 'deepseek';
-    plan.platform = providerPlatform(plan.provider);
-    plan.prompt = node.prompt || upstreamText(canvas, node.id);
+    // 看图分支：上游有图片时走视觉模型（智谱 GLM-4V），无智谱可用时 executeJob 兜底纯文本
+    const img = upstreamImage(canvas, node.id);
+    const visionModel = pickModel(models, (m) => m.provider === 'zhipu' && /glm-4v/i.test(m.modelName || ''));
+    if (img && (visionModel || true)) {
+      plan.visionImage = img;
+      plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId && /glm-4v/i.test(m.modelName || '')))
+        || visionModel
+        || { id: 'adhoc_glm4v', provider: 'zhipu', displayName: '智谱 GLM-4V-Flash（看图）', modelName: 'glm-4v-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true };
+      plan.provider = 'zhipu';
+      plan.platform = 'zhipu';
+      plan.prompt = node.prompt || upstreamText(canvas, node.id) || '描述这张图片的内容';
+    } else {
+      plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId))
+        || pickModel(models, (m) => m.provider === 'deepseek');
+      plan.provider = plan.model ? plan.model.provider : 'deepseek';
+      plan.platform = providerPlatform(plan.provider);
+      plan.prompt = node.prompt || upstreamText(canvas, node.id);
+    }
   } else if (kind === 'compress') {
-    plan.model = (content.modelId && models.find((m) => m.id === content.modelId))
+    plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId))
       || pickModel(models, (m) => m.provider === 'deepseek');
     plan.provider = plan.model ? plan.model.provider : 'deepseek';
     plan.platform = providerPlatform(plan.provider);
@@ -1052,38 +1652,57 @@ function planGeneration(store, node, kind) {
     plan.prompt = COMPRESSION_INSTRUCTIONS[level] + '\n只输出压缩后的文字，不要解释。\n\n' + plan.sourceText;
   } else if (kind === 'image') {
     plan.platform = content.platform || 'zhipu';
-    plan.model = (content.modelId && models.find((m) => m.id === content.modelId))
+    plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId))
       || pickModel(models, (m) => m.provider === 'zhipu' && /cogview/i.test(m.modelName || ''));
     plan.provider = plan.model ? plan.model.provider : 'zhipu';
     plan.prompt = node.prompt || upstreamText(canvas, node.id);
+    plan.referenceImage = upstreamImage(canvas, node.id);
   } else if (kind === 'video') {
     plan.platform = content.platform || 'zhipu';
-    plan.model = (content.videoModelId && models.find((m) => m.id === content.videoModelId))
+    plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId))
       || pickModel(models, (m) => m.provider === 'zhipu' && /cogvideo/i.test(m.modelName || ''));
     plan.provider = plan.model ? plan.model.provider : 'zhipu';
     plan.prompt = node.prompt || upstreamText(canvas, node.id);
     plan.referenceImage = upstreamImage(canvas, node.id);
-    plan.durationSeconds = upstreamStoryboardDuration(canvas, node.id);
+    // 续接分支：上游有已生成视频时，取其尾帧作参考（executeJob 里抽帧）
+    const cont = upstreamVideoNode(canvas, node.id);
+    if (cont) plan.continuationFrom = { nodeId: cont.id, source: cont.result };
+    plan.durationSeconds = node.durationSec || upstreamStoryboardDuration(canvas, node.id) || content.durationSeconds || null;
+  } else if (kind === 'audio') {
+    plan.platform = content.platform || 'zhipu';
+    plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId))
+      || pickModel(models, (m) => m.provider === 'zhipu' && /glm-tts/i.test(m.modelName || ''))
+      || { id: 'adhoc_glmtts', provider: 'zhipu', displayName: '智谱 GLM-TTS（语音合成）', modelName: 'glm-tts', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true };
+    plan.provider = 'zhipu';
+    plan.prompt = node.prompt || upstreamText(canvas, node.id);
+    plan.durationSeconds = node.durationSec || content.durationSeconds || null;
+  } else if (kind === 'compose') {
+    plan.platform = 'local';
+    plan.provider = 'local';
+    plan.compose = collectComposeSegments(canvas, node);
   }
   return plan;
 }
 
 function jobKindForNode(node, kindOverride) {
-  if (['text', 'image', 'video', 'compress'].includes(kindOverride)) return kindOverride;
+  if (['text', 'image', 'video', 'compress', 'audio', 'compose'].includes(kindOverride)) return kindOverride;
   if (node.nodeType === 'text') return 'text';
   if (node.nodeType === 'model') return 'model';
   if (node.nodeType === 'compress') return 'compress';
   if (node.nodeType === 'image') return 'image';
   if (node.nodeType === 'video') return 'video';
+  if (node.nodeType === 'audio') return 'audio';
+  if (node.nodeType === 'compose') return 'compose';
   return null;
 }
 
-function updateNode(store, nodeId, mutate) {
-  const canvas = store.load('canvas', seedCanvas());
+function updateNode(store, nodeId, mutate, projectId) {
+  const pid = resolveProjectId(store, projectId);
+  const canvas = loadCanvasOf(store, pid);
   const node = findNode(canvas, nodeId);
   if (!node) return null;
   mutate(node);
-  store.save('canvas', canvas);
+  saveCanvasOf(store, pid, canvas);
   return node;
 }
 
@@ -1096,23 +1715,261 @@ function updateJob(store, jobId, patch) {
   return job;
 }
 
-function createJob(store, nodeId, kindOverride) {
-  const canvas = store.load('canvas', seedCanvas());
+// ---------------------------------------------------------------------------
+// ffmpeg 与产物（outputs）：合成拼接、尾帧抽取、音频落盘共用
+// ---------------------------------------------------------------------------
+let ffmpegCache = null;
+function ffmpegCandidates(opts) {
+  const o = opts || {};
+  const list = [];
+  if (o.ffmpegPath) list.push(o.ffmpegPath);
+  if (process.env.FFMPEG_PATH) list.push(process.env.FFMPEG_PATH);
+  try {
+    const staticPath = require('ffmpeg-static');
+    if (staticPath) list.push(staticPath);
+  } catch (e) { /* 未安装 ffmpeg-static 时跳过 */ }
+  list.push('ffmpeg');
+  return list;
+}
+
+function runProcess(cmd, args, timeoutMs) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout: timeoutMs || 120000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      resolve({
+        ok: !err,
+        code: err ? (err.code === undefined ? 1 : err.code) : 0,
+        stdout: String(stdout || ''), stderr: String(stderr || ''),
+        error: err ? err.message : '',
+      });
+    });
+  });
+}
+
+async function resolveFfmpeg(opts) {
+  if (opts && opts.ffmpegPath) return opts.ffmpegPath;
+  if (ffmpegCache) return ffmpegCache;
+  for (const candidate of ffmpegCandidates(opts)) {
+    const r = await runProcess(candidate, ['-version'], 10000);
+    if (r.ok) { ffmpegCache = candidate; return candidate; }
+  }
+  return null;
+}
+
+// 用 ffmpeg -i 解析媒体信息（不依赖 ffprobe）：时长/分辨率/是否有音轨
+async function probeMedia(ffmpeg, file) {
+  const r = await runProcess(ffmpeg, ['-hide_banner', '-i', file], 30000);
+  const text = r.stderr + r.stdout;
+  const durMatch = text.match(/Duration:\s*(\d+):(\d+):([\d.]+)/);
+  const durationSec = durMatch
+    ? parseInt(durMatch[1], 10) * 3600 + parseInt(durMatch[2], 10) * 60 + parseFloat(durMatch[3])
+    : null;
+  const vidMatch = text.match(/Video:.*?\b(\d{2,5})x(\d{2,5})\b/);
+  return {
+    durationSec,
+    width: vidMatch ? parseInt(vidMatch[1], 10) : null,
+    height: vidMatch ? parseInt(vidMatch[2], 10) : null,
+    hasAudio: /Audio:/.test(text),
+    hasVideo: /Video:/.test(text),
+  };
+}
+
+function outputsDirOf(opts) {
+  return (opts && opts.outputsDir) || OUTPUTS_DIR;
+}
+
+function outputUrl(filename) { return '/api/outputs/' + filename; }
+
+function saveOutputBuffer(opts, prefix, ext, buffer) {
+  const dir = outputsDirOf(opts);
+  fs.mkdirSync(dir, { recursive: true });
+  const filename = prefix + '_' + Date.now().toString(36) + '_' + randSuffix() + '.' + ext;
+  fs.writeFileSync(path.join(dir, filename), buffer);
+  return filename;
+}
+
+// 把媒体来源（远程 URL / /api/outputs/x / data URL / 本地路径）落到本地文件
+async function materializeMedia(source, destFile, opts) {
+  const o = opts || {};
+  const src = String(source || '');
+  if (src.startsWith('data:')) {
+    const comma = src.indexOf(',');
+    if (comma < 0) throw new ProviderError('data URL 格式无效', 0, 'provider');
+    fs.writeFileSync(destFile, Buffer.from(src.slice(comma + 1), 'base64'));
+    return destFile;
+  }
+  if (src.startsWith('/api/outputs/')) {
+    const name = path.basename(src);
+    const local = path.join(outputsDirOf(o), name);
+    if (!fs.existsSync(local)) throw new ProviderError('本地产物文件不存在：' + name, 0, 'provider');
+    fs.copyFileSync(local, destFile);
+    return destFile;
+  }
+  if (/^https?:\/\//.test(src)) {
+    const fetchImpl = o.fetchImpl || fetch;
+    let res;
+    try {
+      res = await fetchImpl(src);
+    } catch (e) {
+      throw new ProviderError('下载媒体失败：' + e.message, 0, 'transient');
+    }
+    if (!res.ok) throw new ProviderError('下载媒体失败（HTTP ' + res.status + '）', res.status);
+    fs.writeFileSync(destFile, Buffer.from(await res.arrayBuffer()));
+    return destFile;
+  }
+  if (fs.existsSync(src)) { fs.copyFileSync(src, destFile); return destFile; }
+  throw new ProviderError('无法识别的媒体来源：' + src.slice(0, 80), 0, 'provider');
+}
+
+function evenDim(n, fallback) {
+  const v = Number.isFinite(n) && n > 0 ? Math.round(n) : fallback;
+  return v % 2 === 0 ? v : v - 1;
+}
+
+// 合成执行：段落统一转码（分辨率/帧率/音轨对齐）-> concat -> 可选背景音混入 -> 成片落 outputs
+async function executeCompose(store, job, plan, opts) {
+  const o = opts || {};
+  const compose = plan.compose || { segments: [], bgm: [], missing: [] };
+  if (!compose.segments.length) {
+    const miss = compose.missing && compose.missing.length ? '（未生成的上游段：' + compose.missing.join('、') + '）' : '';
+    return failJob(store, job, '合成失败：没有已生成的上游视频段' + miss + '。请先生成上游视频再合成');
+  }
+  const ffmpeg = await resolveFfmpeg(o);
+  if (!ffmpeg) {
+    return failJob(store, job, '合成失败：ffmpeg 不可用（系统未装 ffmpeg 且 ffmpeg-static 未生效）。请在部署环境安装 ffmpeg 后重试');
+  }
+  const outDir = outputsDirOf(o);
+  const workDir = path.join(outDir, '.work', job.id);
+  fs.mkdirSync(workDir, { recursive: true });
+  const cleanup = () => { try { fs.rmSync(workDir, { recursive: true, force: true }); } catch (e) { /* 忽略 */ } };
+  try {
+    updateJob(store, job.id, { status: 'running', progress: 10, platform: 'local' });
+    // 1) 落段 + 探测
+    const segFiles = [];
+    let targetW = 1280;
+    let targetH = 720;
+    for (let i = 0; i < compose.segments.length; i++) {
+      const seg = compose.segments[i];
+      const raw = path.join(workDir, 'seg' + i + '_raw.mp4');
+      await materializeMedia(seg.source, raw, o);
+      const probe = await probeMedia(ffmpeg, raw);
+      if (!probe.hasVideo) throw new ProviderError('第 ' + (i + 1) + ' 段（' + seg.title + '）不是有效视频文件', 0, 'provider');
+      if (i === 0 && probe.width && probe.height) {
+        const scale = Math.min(1, 1920 / probe.width, 1080 / probe.height);
+        targetW = evenDim(probe.width * scale, 1280);
+        targetH = evenDim(probe.height * scale, 720);
+      }
+      segFiles.push({ raw, probe, seg });
+      updateJob(store, job.id, { progress: 10 + Math.floor(((i + 1) / compose.segments.length) * 20) });
+    }
+    // 2) 逐段转码对齐（无音轨的段补静音轨，保证 concat 音轨一致）
+    const normFiles = [];
+    for (let i = 0; i < segFiles.length; i++) {
+      const { raw, probe } = segFiles[i];
+      const norm = path.join(workDir, 'seg' + i + '.mp4');
+      const vf = 'scale=' + targetW + ':' + targetH + ':force_original_aspect_ratio=decrease,pad='
+        + targetW + ':' + targetH + ':(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p';
+      const args = probe.hasAudio
+        ? ['-y', '-i', raw, '-vf', vf, '-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac', '-ar', '48000', '-ac', '2', norm]
+        : ['-y', '-i', raw, '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000',
+          '-vf', vf, '-map', '0:v', '-map', '1:a', '-shortest', '-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac', '-ar', '48000', '-ac', '2', norm];
+      const r = await runProcess(ffmpeg, args, 300000);
+      if (!r.ok) {
+        throw new ProviderError('第 ' + (i + 1) + ' 段转码失败：' + (r.stderr.slice(-300) || r.error), 0, 'provider');
+      }
+      normFiles.push(norm);
+      updateJob(store, job.id, { progress: 30 + Math.floor(((i + 1) / segFiles.length) * 40) });
+    }
+    // 3) concat 拼接
+    const listFile = path.join(workDir, 'concat.txt');
+    fs.writeFileSync(listFile, normFiles.map((f) => "file '" + f.replace(/'/g, "'\\''") + "'").join('\n'), 'utf8');
+    const concatFile = path.join(workDir, 'concat.mp4');
+    const rc = await runProcess(ffmpeg, ['-y', '-f', 'concat', '-safe', '0', '-i', listFile, '-c', 'copy', concatFile], 300000);
+    if (!rc.ok) throw new ProviderError('拼接失败：' + (rc.stderr.slice(-300) || rc.error), 0, 'provider');
+    updateJob(store, job.id, { progress: 80 });
+    // 4) 背景音混入（上游音频节点作背景轨，循环铺满、音量压低；视频段自带音频保留）
+    let finalFile = concatFile;
+    if (compose.bgm && compose.bgm.length) {
+      const bgmRaw = path.join(workDir, 'bgm_raw.mp3');
+      await materializeMedia(compose.bgm[0].source, bgmRaw, o);
+      const mixed = path.join(workDir, 'mixed.mp4');
+      const rm = await runProcess(ffmpeg, [
+        '-y', '-i', concatFile, '-stream_loop', '-1', '-i', bgmRaw,
+        '-filter_complex', '[0:a]volume=1.0[main];[1:a]volume=0.35[bg];[main][bg]amix=inputs=2:duration=first:dropout_transition=0[a]',
+        '-map', '0:v', '-map', '[a]', '-c:v', 'copy', '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-shortest', mixed,
+      ], 300000);
+      if (!rm.ok) throw new ProviderError('背景音混入失败：' + (rm.stderr.slice(-300) || rm.error), 0, 'provider');
+      finalFile = mixed;
+    }
+    // 5) 成片落盘 + 总时长探测
+    const outProbe = await probeMedia(ffmpeg, finalFile);
+    const totalDuration = outProbe.durationSec
+      ? Math.round(outProbe.durationSec * 10) / 10
+      : Math.round(segFiles.reduce((sum, s) => sum + (s.probe.durationSec || s.seg.durationSec || 0), 0) * 10) / 10;
+    const filename = 'film_' + Date.now().toString(36) + '_' + randSuffix() + '.mp4';
+    fs.copyFileSync(finalFile, path.join(outDir, filename));
+    cleanup();
+    const donePlan = Object.assign({}, plan, {
+      composeResult: {
+        url: outputUrl(filename), totalDuration,
+        segmentOrder: compose.segments.map((s) => s.nodeId),
+        segmentCount: compose.segments.length,
+        bgmCount: (compose.bgm || []).length,
+      },
+    });
+    return succeedJob(store, job, donePlan, outputUrl(filename), null);
+  } catch (e) {
+    cleanup();
+    return failJob(store, job, '合成失败：' + e.message);
+  }
+}
+
+// 续接尾帧：抽上游视频最后一帧存 outputs，返回可喂给视频模型的参考图（PUBLIC_BASE_URL 优先，否则 data URL）
+async function extractTailFrame(source, opts) {
+  const o = opts || {};
+  const ffmpeg = await resolveFfmpeg(o);
+  if (!ffmpeg) return null;
+  const outDir = outputsDirOf(o);
+  fs.mkdirSync(outDir, { recursive: true });
+  const tmpVideo = path.join(outDir, '.tail_' + randSuffix() + '.mp4');
+  const frameName = 'tail_' + Date.now().toString(36) + '_' + randSuffix() + '.jpg';
+  const frameFile = path.join(outDir, frameName);
+  try {
+    await materializeMedia(source, tmpVideo, o);
+    const r = await runProcess(ffmpeg, ['-y', '-sseof', '-0.5', '-i', tmpVideo, '-frames:v', '1', '-q:v', '3', frameFile], 60000);
+    if (!r.ok || !fs.existsSync(frameFile)) return null;
+    const base = (process.env.PUBLIC_BASE_URL || '').replace(/\/$/, '');
+    if (base) return base + outputUrl(frameName);
+    const buf = fs.readFileSync(frameFile);
+    return 'data:image/jpeg;base64,' + buf.toString('base64');
+  } catch (e) {
+    return null;
+  } finally {
+    try { fs.unlinkSync(tmpVideo); } catch (e) { /* 忽略 */ }
+  }
+}
+
+function createJob(store, nodeId, kindOverride, projectId) {
+  const pid = resolveProjectId(store, projectId);
+  const canvas = loadCanvasOf(store, pid);
   const node = findNode(canvas, nodeId);
   if (!node) throw new ProviderError('节点不存在', 404, 'provider');
   const kind = jobKindForNode(node, kindOverride);
   if (!kind || !GENERATABLE.includes(node.nodeType)) throw new ProviderError('该节点类型不支持生成', 400, 'provider');
-  const plan = planGeneration(store, node, kind);
+  const problems = validateNodeConnections(canvas, node);
+  if (problems.length) {
+    throw new ProviderError('连线不合法，无法生成：' + problems.join('；'), 400, 'provider');
+  }
+  const plan = planGeneration(store, node, kind, pid);
   const data = store.load('jobs', seedJobs());
   const job = {
-    id: nextId(data, 'j'), nodeId, kind, platform: plan.platform,
+    id: nextId(data, 'j'), nodeId, projectId: pid, kind, platform: plan.platform,
     status: 'queued', progress: 0, attempts: 0, accountIdsTried: [],
     accountId: null, attemptLog: [], result: null, error: null,
     reason: null, degradedFrom: null, createdAt: nowIso(), updatedAt: nowIso(),
   };
   data.jobs.push(job);
   store.save('jobs', data);
-  updateNode(store, nodeId, (n) => { n.status = 'running'; n.error = null; });
+  updateNode(store, nodeId, (n) => { n.status = 'running'; n.error = null; }, pid);
   return job;
 }
 
@@ -1122,6 +1979,12 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
   if (plan.kind === 'text' || plan.kind === 'model' || plan.kind === 'compress') {
     if (plan.provider === 'muse' || plan.provider === 'dreamina') {
       throw new ProviderError('该供应商暂未接入真实生成（待 Muse 驱动）', 0, 'provider');
+    }
+    if (plan.visionImage) {
+      return zhipuVisionChat({
+        fetchImpl, baseUrl: model.baseUrl, modelName: model.modelName,
+        apiKey, prompt: plan.prompt, imageUrl: plan.visionImage,
+      });
     }
     return chatCompletion({
       fetchImpl, provider: plan.provider, baseUrl: model.baseUrl,
@@ -1140,12 +2003,42 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
       pollMs: opts.pollMs, deadlineMs: opts.deadlineMs, sleep: opts.sleep, onProgress,
     });
   }
+  if (plan.kind === 'audio') {
+    // 智谱 GLM-TTS 优先；无密钥时 executeJob 已切到 edge 平台，这里按平台分发
+    let audio;
+    if (plan.platform === 'edge') {
+      audio = await edgeTts({ prompt: plan.prompt, voice: plan.voice, nowMs: opts.nowMs, timeoutMs: opts.timeoutMs });
+    } else {
+      audio = await zhipuTts({ fetchImpl, baseUrl: model.baseUrl, modelName: model.modelName, apiKey, prompt: plan.prompt, voice: plan.voice });
+    }
+    if (audio.remoteUrl) {
+      plan.audioDurationSec = plan.durationSeconds || null;
+      return audio.remoteUrl;
+    }
+    const filename = saveOutputBuffer(opts, 'audio', audio.ext || 'wav', audio.buffer);
+    plan.audioDurationSec = await probeAudioDuration(filename, opts, audio.buffer);
+    return outputUrl(filename);
+  }
   throw new ProviderError('未知生成类型', 0, 'provider');
+}
+
+async function probeAudioDuration(filename, opts, buffer) {
+  const ffmpeg = await resolveFfmpeg(opts);
+  if (ffmpeg) {
+    const probe = await probeMedia(ffmpeg, path.join(outputsDirOf(opts), filename));
+    if (probe.durationSec) return Math.round(probe.durationSec * 10) / 10;
+  }
+  // 兜底估算：mp3 48kbps / wav 24kHz 16bit 单声道
+  if (buffer && buffer.length) {
+    if (filename.endsWith('.mp3')) return Math.round((buffer.length * 8 / 48000) * 10) / 10;
+    if (filename.endsWith('.wav')) return Math.round(((buffer.length - 44) / 48000) * 10) / 10;
+  }
+  return null;
 }
 
 function failJob(store, job, reason) {
   updateJob(store, job.id, { status: 'failed', progress: 100, error: reason });
-  updateNode(store, job.nodeId, (n) => { n.status = 'failed'; n.error = reason; });
+  updateNode(store, job.nodeId, (n) => { n.status = 'failed'; n.error = reason; }, job.projectId);
   return store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
 }
 
@@ -1168,9 +2061,28 @@ function succeedJob(store, job, plan, result, accountId) {
       if (freshJob && freshJob.degradedFrom) c.accountNotice = '主平台不可用，已降级到智谱生成';
       else if (freshJob && freshJob.attempts > 1) c.accountNotice = '已自动切换账号重试成功';
       else delete c.accountNotice;
+      if (plan.continuationFrom) c.continuedFrom = plan.continuationFrom.nodeId;
       n.content = serializeContent(c);
+      if (plan.durationSeconds) n.durationSec = plan.durationSeconds;
     }
-  });
+    if (plan.kind === 'audio') {
+      const c = parseContent(n);
+      c.voice = plan.voice || c.voice || 'tongtong';
+      c.platform = plan.platform;
+      if (plan.audioDurationSec) c.durationSec = plan.audioDurationSec;
+      n.content = serializeContent(c);
+      if (plan.audioDurationSec) n.durationSec = plan.audioDurationSec;
+    }
+    if (plan.kind === 'compose' && plan.composeResult) {
+      const c = parseContent(n);
+      c.segmentOrder = plan.composeResult.segmentOrder;
+      c.totalDuration = plan.composeResult.totalDuration;
+      c.segmentCount = plan.composeResult.segmentCount;
+      c.bgmCount = plan.composeResult.bgmCount;
+      n.content = serializeContent(c);
+      n.durationSec = plan.composeResult.totalDuration;
+    }
+  }, job.projectId);
   return store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
 }
 
@@ -1269,22 +2181,30 @@ async function executeJob(store, jobId, opts) {
   const job = data.jobs.find((j) => j.id === jobId);
   if (!job) return null;
   if (['success', 'failed'].includes(job.status)) return job;
-  const canvas = store.load('canvas', seedCanvas());
+  const pid = resolveProjectId(store, job.projectId);
+  const canvas = loadCanvasOf(store, pid);
   const node = findNode(canvas, job.nodeId);
   if (!node) return failJob(store, job, '节点已被删除');
-  const plan = planGeneration(store, node, job.kind);
+  const problems = validateNodeConnections(canvas, node);
+  if (problems.length) return failJob(store, job, '连线不合法，无法生成：' + problems.join('；'));
+  const plan = planGeneration(store, node, job.kind, pid);
+
+  // 合成：本地 ffmpeg 拼接，不走账号调度
+  if (plan.kind === 'compose') {
+    return executeCompose(store, job, plan, o);
+  }
 
   // GPU / 登录态平台：诚实排队，等 Muse 驱动（第二阶段）
   if (GPU_PLATFORMS.includes(plan.platform)) {
     updateJob(store, job.id, { status: 'queued', reason: 'GPU 后端待接入（Muse 驱动）' });
-    updateNode(store, job.nodeId, (n) => { n.status = 'running'; n.error = 'GPU 后端待接入（Muse 驱动），任务已排队'; });
+    updateNode(store, job.nodeId, (n) => { n.status = 'running'; n.error = 'GPU 后端待接入（Muse 驱动），任务已排队'; }, pid);
     return store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
   }
   // 视频类登录态平台（即梦/豆包/Muse）不直接排队：先走尝试序列，全灭后降级智谱（见下方降级逻辑）
   const videoDegradable = plan.kind === 'video' && !!VIDEO_FALLBACK[plan.platform];
   if (!videoDegradable && (LOGIN_STUB_PLATFORMS.includes(plan.platform) || plan.provider === 'muse' || plan.provider === 'dreamina')) {
     updateJob(store, job.id, { status: 'queued', reason: '平台登录态后端待接入（Muse 驱动）' });
-    updateNode(store, job.nodeId, (n) => { n.status = 'running'; n.error = '平台登录态后端待接入（Muse 驱动），任务已排队'; });
+    updateNode(store, job.nodeId, (n) => { n.status = 'running'; n.error = '平台登录态后端待接入（Muse 驱动），任务已排队'; }, pid);
     return store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
   }
   if (plan.kind === 'compress' && !plan.sourceText.trim()) {
@@ -1292,6 +2212,60 @@ async function executeJob(store, jobId, opts) {
   }
   if (plan.kind !== 'compress' && !plan.prompt.trim()) {
     return failJob(store, job, '提示词为空：请填写节点提示词或连接上游节点');
+  }
+
+  // 看图兜底：智谱无可用账号/密钥时，降级为纯文本生成并在提示词里注明图片引用
+  if (plan.visionImage) {
+    const accountsData = store.load('accounts', seedAccounts());
+    const nowMs = o.nowMs === undefined ? Date.now() : o.nowMs;
+    const zhipuCandidates = selectCandidates(accountsData.accounts, {
+      platform: 'zhipu', region: plan.region, rules: accountsData.schedulerRules, tried: [], nowMs, rrCursor: accountsData.rrCursor,
+    });
+    const anyKey = zhipuCandidates.some((a) => resolveKey(a, plan.model, 'zhipu', 'zhipu', o.env).key);
+    if (!anyKey) {
+      const modelsData = store.load('models', seedModels());
+      plan.model = pickModel(modelsData.models, (m) => m.provider === 'deepseek');
+      plan.provider = plan.model ? plan.model.provider : 'deepseek';
+      plan.platform = providerPlatform(plan.provider);
+      plan.prompt = '（上游参考图片：' + plan.visionImage + '，视觉模型不可用，以下按文本理解）\n' + plan.prompt;
+      plan.visionImage = null;
+      plan.visionFallback = true;
+    }
+  }
+
+  // 续接分支：抽上游视频尾帧作参考图（抽不到则仅用提示词，并在日志注明）
+  if (plan.kind === 'video' && plan.continuationFrom && !plan.referenceImage) {
+    const tail = await extractTailFrame(plan.continuationFrom.source, o);
+    if (tail) {
+      plan.referenceImage = tail;
+    } else {
+      const d = store.load('jobs', seedJobs());
+      const j = d.jobs.find((x) => x.id === job.id);
+      if (j) {
+        j.attemptLog.push({ accountId: null, accountName: '续接尾帧', outcome: 'skipped', reason: '未能抽取上游视频尾帧（ffmpeg 不可用或下载失败），仅用提示词续接' });
+        d.jobs[d.jobs.findIndex((x) => x.id === job.id)] = j;
+        store.save('jobs', d);
+      }
+    }
+  }
+
+  // 音频兜底：智谱无密钥时切 Edge TTS（非官方接口），不走账号调度
+  if (plan.kind === 'audio' && plan.platform === 'zhipu') {
+    const env = o.env || process.env;
+    const keyInfo = resolveKey(null, plan.model, 'zhipu', 'zhipu', env);
+    const accountsData = store.load('accounts', seedAccounts());
+    const hasZhipuAccount = accountsData.accounts.some((a) => a.platform === 'zhipu' && a.enabled);
+    if (!keyInfo.key || !hasZhipuAccount) {
+      plan.platform = 'edge';
+      plan.provider = 'edge';
+      updateJob(store, job.id, { status: 'running', progress: 20, platform: 'edge' });
+      try {
+        const result = await runAdapter(plan, '', o, null);
+        return succeedJob(store, job, plan, result, null);
+      } catch (e) {
+        return failJob(store, job, '音频生成失败（智谱未配置密钥，已尝试 Edge TTS 兜底）：' + e.message);
+      }
+    }
   }
 
   updateJob(store, job.id, { status: 'running', progress: 5, platform: plan.platform });
@@ -1319,7 +2293,7 @@ function handleGenerate(req, res) {
   if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '方法不支持' });
   return readBody(req, res, (body) => {
     try {
-      const job = createJob(store, asStr(body.nodeId, 100), body.kind);
+      const job = createJob(store, asStr(body.nodeId, 100), body.kind, body.projectId || null);
       sendJson(res, 200, { ok: true, jobId: job.id, job });
       setImmediate(() => {
         executeJob(store, job.id).catch((e) => {
@@ -1350,7 +2324,8 @@ const ACTION_TYPES = ['createNode', 'setNodeTitle', 'setNodePrompt', 'connectNod
 
 // 动作词表说明（规划提示词与直连桥 pending 上下文共用同一份，避免两边漂移）
 const ACTION_VOCABULARY = '每个动作的 type 只能是：createNode、setNodeTitle、setNodePrompt、connectNodes、setNodePositions、triggerGeneration、deleteNode、deleteEdge、autoLayout。\n'
-  + 'createNode 字段：nodeType（text/image/video/model/compress/storyboard/account）、title、prompt、可选 position{x,y}、可选 ref（字符串别名，供后续动作引用新节点）、storyboard 节点需带 storyboard{shotNumber,description,dialogue,durationSeconds,referenceImage,groupId}、account 节点可带 accountId、model 节点可带 modelId、video 节点可带 platform（zhipu/dreamina/doubao/kaggle/modelscope/colab）。\n'
+  + 'createNode 字段：nodeType（text/image/video/model/compress/storyboard/account/audio/compose/upload）、title、prompt、可选 position{x,y}、可选 ref（字符串别名，供后续动作引用新节点）、storyboard 节点需带 storyboard{shotNumber,description,dialogue,durationSeconds,referenceImage,groupId}、account 节点可带 accountId、model 节点可带 modelId、video 节点可带 platform（zhipu/dreamina/doubao/kaggle/modelscope/colab）、compose 节点可带 segmentOrder（上游视频 ref/id 有序表）、audio 节点可带 voice。\n'
+  + '连线必须符合上下游分支矩阵：文本->图片/视频/音频/分镜/文本；分镜->图片/视频/文本；图片->视频/图片/合成/文本；视频->视频/文本/音频/合成；音频->视频/合成；合成无下游；账号->图片/视频/音频/文本；模型/压缩->文本。做成片时搭 分镜->逐镜图片->逐镜视频->合成 链，并对合成节点 triggerGeneration。\n'
   + 'setNodeTitle/setNodePrompt 字段：nodeId（已有节点 id）或 nodeRef（别名）、title/prompt。\n'
   + 'connectNodes 字段：source/target（已有节点 id）或 sourceRef/targetRef（别名）。\n'
   + 'setNodePositions 字段：positions[{nodeId 或 nodeRef, x, y}]。\n'
@@ -1446,6 +2421,8 @@ function validatePlan(rawActions, canvas) {
         accountId: raw.accountId ? asStr(raw.accountId, 100) : '',
         modelId: raw.modelId ? asStr(raw.modelId, 100) : '',
         platform: PLATFORMS.includes(raw.platform) ? raw.platform : '',
+        voice: raw.voice ? asStr(raw.voice, 50) : '',
+        segmentOrder: Array.isArray(raw.segmentOrder) ? raw.segmentOrder.map((x) => asStr(x, 100)).filter(Boolean) : [],
         description: '新建' + NODE_TYPE_LABELS[raw.nodeType] + '节点「' + title + '」',
       };
       if (raw.nodeType === 'storyboard') {
@@ -1479,6 +2456,12 @@ function validatePlan(rawActions, canvas) {
       const t = resolveTarget(raw.target, raw.targetRef);
       if (!s || !t) { drop('连线端点不存在（source=' + String(raw.sourceRef || raw.source || '空') + ', target=' + String(raw.targetRef || raw.target || '空') + '）'); return; }
       if (targetKey(s) === targetKey(t)) { drop('不能把节点连到自己'); return; }
+      const sType = targetType(s);
+      const tType = targetType(t);
+      const fakeSource = { id: 'src', nodeType: sType, title: '' };
+      const fakeTarget = { id: 'tgt', nodeType: tType, title: '' };
+      const mv = validateConnectionTypes(fakeSource, fakeTarget);
+      if (!mv.ok) { drop('连线不合法：' + mv.reason); return; }
       const key = targetKey(s) + '->' + targetKey(t);
       if (edgeKeys.has(key) || (s.nodeId && t.nodeId && edgeKeys.has(s.nodeId + '->' + t.nodeId))) { drop('连线已存在'); return; }
       edgeKeys.add(key);
@@ -1693,11 +2676,12 @@ function updateWish(store, wishId, patch) {
   return wish;
 }
 
-function createWish(store, text, mode) {
+function createWish(store, text, mode, projectId) {
   const settings = store.load('models', seedModels()).agentSettings;
   const data = store.load('jobs', seedJobs());
   const wish = {
     id: nextId(data, 'w'), text: asStr(text, 4000),
+    projectId: resolveProjectId(store, projectId),
     mode: mode === 'auto' || mode === 'confirm' ? mode : settings.defaultMode,
     status: 'thinking', plan: [], results: [], error: null,
     plannerUsed: null, plannerLog: [], plannerStage: null, planDeadline: null,
@@ -1722,7 +2706,7 @@ function plannerLog(store, wishId, planner, event, detail, nowMs) {
 }
 
 function wishPlanningPrompt(store, wish) {
-  const canvas = store.load('canvas', seedCanvas());
+  const canvas = loadCanvasOf(store, wish.projectId);
   const settings = store.load('models', seedModels()).agentSettings;
   const accounts = store.load('accounts', seedAccounts()).accounts;
   const models = store.load('models', seedModels()).models;
@@ -1733,7 +2717,7 @@ function wishPlanningPrompt(store, wish) {
 function acceptPlan(store, wishId, rawActions, planner, opts) {
   const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
   if (!wish) return null;
-  const canvas = store.load('canvas', seedCanvas());
+  const canvas = loadCanvasOf(store, wish.projectId);
   const { actions, dropped } = validatePlan(rawActions, canvas);
   const results = dropped.map((d) => ({
     actionType: d.type, targetNodeId: null, outcome: 'skipped',
@@ -1871,7 +2855,7 @@ function failBridgeWish(store, wishId, reason, opts) {
 
 // 聊天直达：Muse 在聊天里被口头指挥时直接带 plan 建许愿
 async function createWishFromPlan(store, text, mode, rawActions, opts) {
-  const wish = createWish(store, text || '（聊天直达）', mode);
+  const wish = createWish(store, text || '（聊天直达）', mode, opts && opts.projectId);
   plannerLog(store, wish.id, 'muse-chat', 'direct', '由 Muse 在聊天里直接下达规划', opts && opts.nowMs);
   const accepted = acceptPlan(store, wish.id, rawActions, 'muse-chat', opts);
   if (accepted.execute) return executeWish(store, wish.id, opts);
@@ -1880,12 +2864,12 @@ async function createWishFromPlan(store, text, mode, rawActions, opts) {
 
 // 直连桥 pending 上下文：Muse 读完就能出规划（不含任何密钥）
 function buildPendingContext(store, wish) {
-  const canvas = store.load('canvas', seedCanvas());
+  const canvas = loadCanvasOf(store, wish.projectId);
   const settings = store.load('models', seedModels()).agentSettings;
   const accounts = store.load('accounts', seedAccounts()).accounts;
   const models = store.load('models', seedModels()).models;
   return {
-    wish: { id: wish.id, text: wish.text, mode: wish.mode, createdAt: wish.createdAt, planDeadline: wish.planDeadline },
+    wish: { id: wish.id, text: wish.text, mode: wish.mode, projectId: wish.projectId || null, createdAt: wish.createdAt, planDeadline: wish.planDeadline },
     canvas: {
       nodes: (canvas.nodes || []).map((n) => ({ id: n.id, nodeType: n.nodeType, title: n.title, prompt: n.prompt, position: n.position, status: n.status })),
       edges: (canvas.edges || []).map((e) => ({ id: e.id, source: e.source, target: e.target })),
@@ -1901,10 +2885,11 @@ function buildPendingContext(store, wish) {
 async function executeWish(store, wishId, opts) {
   const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
   if (!wish) return null;
-  const canvasBefore = store.load('canvas', seedCanvas());
+  const pid = resolveProjectId(store, wish.projectId);
+  const canvasBefore = loadCanvasOf(store, pid);
   updateWish(store, wishId, { status: 'executing', snapshot: JSON.parse(JSON.stringify(canvasBefore)), error: null });
 
-  const canvas = store.load('canvas', seedCanvas());
+  const canvas = loadCanvasOf(store, pid);
   const results = (store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId).results || []).slice();
   const refMap = {};
   let autoIndex = 0;
@@ -1931,6 +2916,8 @@ async function executeWish(store, wishId, opts) {
         if (action.nodeType === 'model') content.modelId = action.modelId || '';
         if (action.nodeType === 'video') content.platform = action.platform || 'zhipu';
         if (action.nodeType === 'image') content.platform = action.platform || 'zhipu';
+        if (action.nodeType === 'audio') { content.platform = action.platform || 'zhipu'; if (action.voice) content.voice = action.voice; }
+        if (action.nodeType === 'compose') content.segmentOrder = (action.segmentOrder || []).map((x) => refMap[x] || x);
         if (action.nodeType === 'compress') content.compressionLevel = 'standard';
         const node = sanitizeNode({
           id: 'tmp_wish', nodeType: action.nodeType, title: action.title,
@@ -1954,6 +2941,8 @@ async function executeWish(store, wishId, opts) {
           pushResult('connectNodes', null, 'skipped', '连线端点不存在', action.description); continue;
         }
         if (source === target) { pushResult('connectNodes', null, 'skipped', '不能把节点连到自己', action.description); continue; }
+        const mv = validateConnection(canvas, source, target);
+        if (!mv.ok) { pushResult('connectNodes', null, 'skipped', '连线不合法：' + mv.reason, action.description); continue; }
         if (canvas.edges.some((e) => e.source === source && e.target === target)) {
           pushResult('connectNodes', null, 'skipped', '连线已存在', action.description); continue;
         }
@@ -1993,7 +2982,7 @@ async function executeWish(store, wishId, opts) {
     const count = autoLayoutCanvas(canvas);
     pushResult('autoLayout', null, 'success', '已排布 ' + count + ' 个节点', '自动整理画布布局');
   }
-  store.save('canvas', canvas);
+  saveCanvasOf(store, pid, canvas);
   updateWish(store, wishId, { results });
 
   // 生成动作：拓扑序执行，下游等上游完成；循环依赖直接判失败
@@ -2004,7 +2993,7 @@ async function executeWish(store, wishId, opts) {
     if (id && !targets.includes(id)) targets.push(id);
     else if (!id) pushResult('triggerGeneration', null, 'skipped', '目标节点不存在', action.description);
   }
-  const freshCanvas = store.load('canvas', seedCanvas());
+  const freshCanvas = loadCanvasOf(store, pid);
   const { order, cycle } = topoOrder(targets, freshCanvas.edges);
   const failedSet = new Set();
   for (const id of cycle) {
@@ -2015,7 +3004,7 @@ async function executeWish(store, wishId, opts) {
   for (const id of order) {
     const cur = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
     if (cur && cur.stopRequested) { stopped = true; break; }
-    const c2 = store.load('canvas', seedCanvas());
+    const c2 = loadCanvasOf(store, pid);
     const blockedBy = upstreamNodes(c2, id).filter((n) => failedSet.has(n.id));
     if (blockedBy.length) {
       failedSet.add(id);
@@ -2024,7 +3013,7 @@ async function executeWish(store, wishId, opts) {
       continue;
     }
     try {
-      const job = createJob(store, id);
+      const job = createJob(store, id, null, pid);
       const done = await executeJob(store, job.id, opts);
       if (done && done.status === 'success') {
         pushResult('triggerGeneration', id, 'success', '', '');
@@ -2054,14 +3043,15 @@ function undoWish(store, wishId) {
   const wish = data.wishes.find((w) => w.id === wishId);
   if (!wish) throw new ProviderError('许愿不存在', 404, 'provider');
   if (!wish.snapshot) throw new ProviderError('这次许愿没有可撤销的快照（可能还没执行）', 400, 'provider');
-  const current = store.load('canvas', seedCanvas());
+  const pid = resolveProjectId(store, wish.projectId);
+  const current = loadCanvasOf(store, pid);
   const restored = JSON.parse(JSON.stringify(wish.snapshot));
   // 计数器取两边最大值，避免撤销后重发已用过的 id
   restored.counters = restored.counters || {};
   for (const k of Object.keys(current.counters || {})) {
     restored.counters[k] = Math.max(restored.counters[k] || 0, current.counters[k] || 0);
   }
-  store.save('canvas', restored);
+  saveCanvasOf(store, pid, restored);
   wish.undoneAt = nowIso();
   wish.results.push({ actionType: 'undo', targetNodeId: null, outcome: 'success', reason: '已恢复到许愿执行前的画布', description: '撤销本次' });
   wish.updatedAt = nowIso();
@@ -2088,7 +3078,7 @@ function handleWish(req, res, id, action) {
       if (body.plan !== undefined) {
         const rawActions = Array.isArray(body.plan) ? body.plan : (body.plan && body.plan.actions);
         if (!Array.isArray(rawActions)) return sendJson(res, 400, { ok: false, error: 'plan 必须是动作数组或 {actions:[...]}' });
-        const wish = createWish(store, asStr(body.text, 4000).trim() || '（聊天直达）', body.mode);
+        const wish = createWish(store, asStr(body.text, 4000).trim() || '（聊天直达）', body.mode, body.projectId || null);
         plannerLog(store, wish.id, 'muse-chat', 'direct', '由 Muse 在聊天里直接下达规划');
         const accepted = acceptPlan(store, wish.id, rawActions, 'muse-chat');
         sendJson(res, 200, { ok: true, wish: publicWish(accepted.wish) });
@@ -2103,7 +3093,7 @@ function handleWish(req, res, id, action) {
       }
       const text = asStr(body.text, 4000).trim();
       if (!text) return sendJson(res, 400, { ok: false, error: '许愿文本不能为空' });
-      const wish = createWish(store, text, body.mode);
+      const wish = createWish(store, text, body.mode, body.projectId || null);
       sendJson(res, 200, { ok: true, wish: publicWish(wish) });
       setImmediate(() => {
         planWish(store, wish.id).catch((e) => {
@@ -2127,7 +3117,8 @@ function handleWish(req, res, id, action) {
   if (req.method === 'POST' && id && action === 'undo') {
     try {
       const wish = undoWish(store, id);
-      return sendJson(res, 200, { ok: true, wish: publicWish(wish), state: publicCanvas(loadCanvas()) });
+      const pid = resolveProjectId(store, wish.projectId);
+      return sendJson(res, 200, { ok: true, wish: publicWish(wish), state: publicCanvas(loadCanvasOf(store, pid), pid) });
     } catch (e) {
       return sendJson(res, e.status || 400, { ok: false, error: e.message });
     }
@@ -2264,6 +3255,71 @@ function handlePlannerTest(req, res, id) {
   });
 }
 
+// 产物下载：随机文件名、GET 开放（与现有 GET 口径一致）；支持 Range 以便手机端拖动播放
+const OUTPUT_CONTENT_TYPES = {
+  mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
+  mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', ogg: 'audio/ogg',
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
+};
+
+function handleOutputs(req, res, filename) {
+  if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: '方法不支持' });
+  const name = path.basename(String(filename || ''));
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name) || name.includes('..')) {
+    return sendJson(res, 400, { ok: false, error: '文件名不合法' });
+  }
+  const file = path.join(OUTPUTS_DIR, name);
+  let stat;
+  try {
+    stat = fs.statSync(file);
+  } catch (e) {
+    return sendJson(res, 404, { ok: false, error: '产物不存在' });
+  }
+  const ext = name.split('.').pop().toLowerCase();
+  const contentType = OUTPUT_CONTENT_TYPES[ext] || 'application/octet-stream';
+  const range = req.headers.range;
+  const rangeMatch = range && /^bytes=(\d*)-(\d*)$/.exec(range);
+  if (rangeMatch) {
+    const start = rangeMatch[1] ? parseInt(rangeMatch[1], 10) : 0;
+    const end = rangeMatch[2] ? Math.min(parseInt(rangeMatch[2], 10), stat.size - 1) : stat.size - 1;
+    if (start > end || start >= stat.size) {
+      res.writeHead(416, { 'Content-Range': 'bytes */' + stat.size });
+      return res.end();
+    }
+    res.writeHead(206, {
+      'Content-Type': contentType, 'Accept-Ranges': 'bytes',
+      'Content-Range': 'bytes ' + start + '-' + end + '/' + stat.size,
+      'Content-Length': end - start + 1,
+    });
+    return fs.createReadStream(file, { start, end }).pipe(res);
+  }
+  res.writeHead(200, { 'Content-Type': contentType, 'Accept-Ranges': 'bytes', 'Content-Length': stat.size });
+  return fs.createReadStream(file).pipe(res);
+}
+
+// 上传素材：POST {filename, dataUrl}（base64），落 outputs 并回 URL 与媒体类型（写接口已过令牌门）
+function handleUpload(req, res) {
+  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '方法不支持' });
+  return readBody(req, res, (body) => {
+    const dataUrl = String((body && body.dataUrl) || '');
+    const m = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
+    if (!m) return sendJson(res, 400, { ok: false, error: 'dataUrl 必须是 base64 data URL' });
+    const mime = m[1].toLowerCase();
+    const extByMime = {
+      'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif',
+      'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov',
+      'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg',
+    };
+    const ext = extByMime[mime];
+    if (!ext) return sendJson(res, 400, { ok: false, error: '不支持的媒体类型：' + mime });
+    const mediaType = mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : 'audio';
+    const buffer = Buffer.from(m[2], 'base64');
+    if (!buffer.length) return sendJson(res, 400, { ok: false, error: '上传内容为空' });
+    const filename = saveOutputBuffer(null, 'upload', ext, buffer);
+    sendJson(res, 200, { ok: true, url: outputUrl(filename), mediaType, filename: asStr(body.filename, 200) });
+  });
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://' + (req.headers.host || 'localhost'));
   const pathname = url.pathname;
@@ -2278,9 +3334,16 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/video/state') return handleState(req, res, 'video');
   if (pathname === '/api/image/state') return handleState(req, res, 'image');
-  if (pathname === '/api/canvas/state') return handleCanvasState(req, res);
+  let m;
+  if (pathname === '/api/projects') return handleProjects(req, res, null);
+  m = pathname.match(/^\/api\/projects\/([^/]+)$/);
+  if (m) return handleProjects(req, res, decodeURIComponent(m[1]));
+  if (pathname === '/api/canvas/state') return handleCanvasState(req, res, url);
+  if (pathname === '/api/upload') return handleUpload(req, res);
+  m = pathname.match(/^\/api\/outputs\/([^/]+)$/);
+  if (m) return handleOutputs(req, res, decodeURIComponent(m[1]));
   if (pathname === '/api/accounts') return handleAccounts(req, res, null);
-  let m = pathname.match(/^\/api\/accounts\/([^/]+)$/);
+  m = pathname.match(/^\/api\/accounts\/([^/]+)$/);
   if (m) return handleAccounts(req, res, decodeURIComponent(m[1]));
   if (pathname === '/api/models') return handleModels(req, res, null);
   m = pathname.match(/^\/api\/models\/([^/]+)$/);
@@ -2318,10 +3381,19 @@ if (require.main === module) {
 
 // __EXPORTS__
 module.exports = {
-  createFileStore, createMemoryStore, seedCanvas, seedAccounts, seedModels, seedJobs,
+  createFileStore, createMemoryStore, seedCanvas, seedAccounts, seedModels, seedJobs, seedProjects,
   nextId, parseContent, serializeContent, findNode, upstreamNodes, upstreamText,
   upstreamImage, upstreamStoryboardDuration, findPinnedAccountId,
-  sanitizeCanvas, sanitizeNode, publicCanvas,
+  ensureProjects, loadProjects, resolveProjectId, loadCanvasOf, saveCanvasOf,
+  computeCover, projectProgress, publicProject,
+  nodeMediaType, downstreamTypes, upstreamTypes, branchLabel,
+  validateConnectionTypes, validateConnection, validateNodeConnections,
+  CONNECTION_MATRIX, UPLOAD_DOWNSTREAM, GROUP_COLORS, NODE_RATIOS,
+  collectComposeSegments, upstreamVideoNode,
+  resolveFfmpeg, runProcess, probeMedia, materializeMedia, executeCompose, extractTailFrame,
+  zhipuTts, zhipuVisionChat, edgeTts, edgeTtsGec, edgeTtsSsml, wsEncodeTextFrame, wsParseFrames,
+  saveOutputBuffer, outputUrl, outputsDirOf, probeAudioDuration,
+  sanitizeCanvas, sanitizeNode, sanitizeGroups, publicCanvas,
   maskAccount, maskModel, sanitizeAccountInput, sanitizeModelInput,
   sanitizeAgentSettings, sanitizeSchedulerRules, isAuthorized,
   NODE_TYPES, PLATFORMS, PROVIDERS, PLATFORM_ALLOWED_REGIONS, GENERATABLE,
