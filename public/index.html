@@ -45,6 +45,82 @@
   .topbar button { flex: 1; }
   .hidden { display: none; }
   .empty { color: #888; text-align: center; padding: 24px 0; }
+
+  /* ---- 画布区（深色密集工作台） ---- */
+  body.canvas-mode main { max-width: none; padding: 8px 8px 16px; }
+  #cv-toolbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+  #cv-toolbar button { min-height: 40px; padding: 6px 12px; font-size: 14px; background: #2a2d34; color: #e6e9f0; border-radius: 8px; }
+  #cv-toolbar button.active { background: #2563eb; color: #fff; }
+  #cv-toolbar .cv-sep { width: 1px; height: 24px; background: #d1d5db; margin: 0 2px; }
+  #cv-zoomLabel { font-size: 13px; color: #666; min-width: 44px; text-align: center; }
+  #cv-stage { position: relative; height: calc(100dvh - 225px); min-height: 380px; background: #14161a; border-radius: 12px; overflow: hidden; touch-action: none; background-image: radial-gradient(circle, #2c2f36 1px, transparent 1px); background-size: 24px 24px; }
+  #cv-world { position: absolute; left: 0; top: 0; width: 1px; height: 1px; transform-origin: 0 0; }
+  #cv-edges { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; }
+  #cv-edges path.edge { fill: none; stroke: #8b93a7; stroke-width: 2; }
+  #cv-edges path.edge.selected { stroke: #f7768e; stroke-width: 3; }
+  #cv-edges path.edge-hit { fill: none; stroke: transparent; stroke-width: 16; cursor: pointer; }
+  #cv-edges path.tempwire { fill: none; stroke: #7aa2f7; stroke-width: 2; stroke-dasharray: 6 4; }
+  .cv-node { position: absolute; background: #1e2128; border: 1px solid #343945; border-radius: 10px; color: #e6e9f0; font-size: 13px; box-shadow: 0 4px 16px rgba(0,0,0,.45); display: flex; flex-direction: column; }
+  .cv-node.selected { border-color: #7aa2f7; }
+  .cv-node-head { display: flex; align-items: center; gap: 6px; padding: 7px 9px; border-bottom: 1px solid #2c3038; cursor: grab; border-left: 4px solid #888; border-radius: 10px 10px 0 0; }
+  .cv-node-head .cv-title { flex: 1; font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cv-badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid; white-space: nowrap; }
+  .cv-status { font-size: 11px; padding: 1px 7px; border-radius: 999px; white-space: nowrap; }
+  .cv-status.idle { background: #2c3038; color: #9aa3b2; }
+  .cv-status.running { background: #4a3a14; color: #e0af68; }
+  .cv-status.success { background: #173d24; color: #9ece6a; }
+  .cv-status.failed { background: #4a1f24; color: #f7768e; }
+  .cv-node-body { padding: 8px 10px; overflow-y: auto; flex: 1; min-height: 0; }
+  .cv-node-body p { margin: 3px 0; color: #c6cbd6; }
+  .cv-node-body .cv-dim { color: #8b93a7; font-size: 12px; }
+  .cv-node-body select, .cv-node-body input[type=text] { width: 100%; padding: 6px 8px; font-size: 13px; background: #14161a; color: #e6e9f0; border: 1px solid #343945; border-radius: 6px; margin: 3px 0; }
+  .cv-node-body img, .cv-node-body video { width: 100%; border-radius: 6px; margin-top: 4px; display: block; }
+  .cv-node-foot { padding: 7px 9px; border-top: 1px solid #2c3038; display: flex; gap: 6px; align-items: center; }
+  .cv-node-foot button { min-height: 34px; padding: 4px 12px; font-size: 13px; }
+  .cv-node-foot .cv-err { color: #f7768e; font-size: 12px; flex: 1; }
+  .cv-progress { height: 5px; background: #2c3038; border-radius: 3px; overflow: hidden; margin: 0 9px 7px; }
+  .cv-progress > div { height: 100%; background: #e0af68; transition: width .3s; }
+  .cv-port { position: absolute; width: 28px; height: 28px; top: 50%; transform: translateY(-50%); display: flex; align-items: center; justify-content: center; cursor: crosshair; z-index: 3; }
+  .cv-port.in { left: -14px; }
+  .cv-port.out { right: -14px; }
+  .cv-port .cv-dot { width: 14px; height: 14px; border-radius: 50%; background: #1e2128; border: 2px solid #8b93a7; pointer-events: none; }
+  .cv-port.armed .cv-dot { background: #7aa2f7; border-color: #7aa2f7; }
+  .cv-resize { position: absolute; right: 0; bottom: 0; width: 22px; height: 22px; cursor: nwse-resize; z-index: 3; }
+  .cv-resize::after { content: ''; position: absolute; right: 4px; bottom: 4px; width: 9px; height: 9px; border-right: 2px solid #565d6e; border-bottom: 2px solid #565d6e; }
+  #cv-addbtn { position: absolute; right: 14px; bottom: 14px; width: 52px; height: 52px; border-radius: 50%; background: #dc2626; color: #fff; font-size: 26px; min-height: 52px; padding: 0; z-index: 5; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
+  #cv-menu { position: absolute; z-index: 8; background: #22262f; border: 1px solid #343945; border-radius: 10px; padding: 6px; min-width: 170px; box-shadow: 0 8px 24px rgba(0,0,0,.55); }
+  #cv-menu button { display: block; width: 100%; text-align: left; background: transparent; color: #e6e9f0; min-height: 38px; padding: 6px 10px; font-size: 14px; border-radius: 6px; }
+  #cv-menu button:active { background: #2c3038; }
+  #cv-edgechip { position: absolute; z-index: 8; background: #22262f; border: 1px solid #f7768e; border-radius: 8px; padding: 5px; display: flex; gap: 5px; }
+  #cv-edgechip button { min-height: 34px; padding: 4px 10px; font-size: 13px; }
+  #cv-toast { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 9; background: rgba(20,22,26,.94); color: #e6e9f0; border: 1px solid #343945; padding: 9px 16px; border-radius: 999px; font-size: 13px; max-width: 88%; text-align: center; }
+  .cv-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(340px, 92vw); background: #1b1e24; border-left: 1px solid #343945; z-index: 7; display: flex; flex-direction: column; color: #e6e9f0; }
+  .cv-drawer-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #2c3038; }
+  .cv-drawer-head h3 { margin: 0; font-size: 15px; flex: 1; }
+  .cv-drawer-body { flex: 1; overflow-y: auto; padding: 10px 12px; }
+  .cv-drawer textarea, .cv-drawer input[type=text], .cv-drawer input[type=number], .cv-drawer select { width: 100%; padding: 8px; font-size: 14px; background: #14161a; color: #e6e9f0; border: 1px solid #343945; border-radius: 8px; margin: 3px 0 8px; }
+  .cv-drawer label { color: #9aa3b2; font-size: 12px; margin: 8px 0 2px; }
+  .cv-drawer button { min-height: 38px; padding: 6px 12px; font-size: 13px; }
+  .cv-mode-toggle { display: flex; gap: 6px; margin: 6px 0; }
+  .cv-mode-toggle button { flex: 1; background: #2a2d34; color: #c6cbd6; }
+  .cv-mode-toggle button.active { background: #2563eb; color: #fff; }
+  .cv-wish-card { border: 1px solid #2c3038; border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; background: #14161a; }
+  .cv-wish-card p { margin: 3px 0; font-size: 13px; }
+  .cv-wish-card details { font-size: 12px; color: #9aa3b2; margin-top: 4px; }
+  .cv-wish-card details div { margin: 2px 0; }
+  .cv-pill { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid #343945; color: #c6cbd6; }
+  .cv-pill.ok { color: #9ece6a; border-color: #2f5d3a; }
+  .cv-pill.bad { color: #f7768e; border-color: #6e2b33; }
+  .cv-pill.warn { color: #e0af68; border-color: #6e551f; }
+  .cv-item { border: 1px solid #2c3038; border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; background: #14161a; font-size: 13px; }
+  .cv-item p { margin: 2px 0; }
+  .cv-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .cv-row button { flex: 1; }
+  .cv-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #c6cbd6; margin: 6px 0; }
+  .cv-check input { width: 18px; height: 18px; }
+  @media (max-width: 720px) {
+    .cv-drawer { top: auto; left: 0; right: 0; width: auto; max-height: 72%; border-left: none; border-top: 1px solid #343945; border-radius: 14px 14px 0 0; }
+  }
 </style>
 </head>
 <body>
@@ -56,6 +132,7 @@
   <div class="tabs">
     <button id="tabBtnVideo" class="active" onclick="switchTab('video')">🎬 视频</button>
     <button id="tabBtnImage" onclick="switchTab('image')">🖼 生图</button>
+    <button id="tabBtnCanvas" onclick="switchTab('canvas')">🧩 画布</button>
   </div>
 
   <div id="tab-video">
@@ -100,6 +177,60 @@
       <div id="i-galleryBox"></div>
     </div>
   </div>
+
+  <div id="tab-canvas" class="hidden">
+    <div id="cv-toolbar">
+      <button id="cv-toolPointer" class="active" onclick="cvSetTool('pointer')">指针</button>
+      <button id="cv-toolHand" onclick="cvSetTool('hand')">抓手</button>
+      <span class="cv-sep"></span>
+      <button onclick="cvOpenMenuCenter()">＋ 节点</button>
+      <button onclick="cvToggleWish()">✨ 许愿</button>
+      <button onclick="cvOpenPanel('accounts')">账号池</button>
+      <button onclick="cvOpenPanel('models')">模型</button>
+      <button onclick="cvOpenPanel('settings')">设置</button>
+      <span class="cv-sep"></span>
+      <button onclick="cvZoomBy(0.85)">－</button>
+      <span id="cv-zoomLabel">100%</span>
+      <button onclick="cvZoomBy(1.18)">＋</button>
+      <button onclick="cvResetView()">复位</button>
+      <button onclick="cvSaveNow()">保存</button>
+    </div>
+    <div id="cv-stage">
+      <div id="cv-world">
+        <svg id="cv-edges"></svg>
+        <div id="cv-nodes"></div>
+      </div>
+      <button id="cv-addbtn" onclick="cvOpenMenuCenter()" title="添加节点">＋</button>
+      <div id="cv-menu" class="hidden"></div>
+      <div id="cv-edgechip" class="hidden">
+        <button onclick="cvRerouteEdge()">改道</button>
+        <button class="danger" onclick="cvDeleteEdge()">删除连线</button>
+      </div>
+      <div id="cv-toast" class="hidden"></div>
+      <aside id="cv-wish" class="cv-drawer hidden">
+        <div class="cv-drawer-head"><h3>✨ 许愿</h3><button class="secondary small" onclick="cvToggleWish()">关闭</button></div>
+        <div class="cv-drawer-body">
+          <label>说一句话，代理在画布上建节点、连线、排分镜并执行</label>
+          <textarea id="cv-wishText" rows="3" placeholder="例如：做一个雨夜酒吧对峙的短片，分镜转视频"></textarea>
+          <div class="cv-mode-toggle">
+            <button id="cv-wishModeConfirm" onclick="cvSetWishMode('confirm')">先确认</button>
+            <button id="cv-wishModeAuto" onclick="cvSetWishMode('auto')">自动执行</button>
+          </div>
+          <button style="width:100%" onclick="cvSubmitWish()">提交许愿</button>
+          <div id="cv-wishList" style="margin-top:12px"></div>
+        </div>
+      </aside>
+      <aside id="cv-sheet" class="cv-drawer hidden">
+        <div class="cv-drawer-head"><h3 id="cv-sheetTitle">节点</h3><button class="secondary small" onclick="cvCloseSheet()">关闭</button></div>
+        <div class="cv-drawer-body" id="cv-sheetBody"></div>
+      </aside>
+      <aside id="cv-panel" class="cv-drawer hidden">
+        <div class="cv-drawer-head"><h3 id="cv-panelTitle">面板</h3><button class="secondary small" onclick="cvClosePanel()">关闭</button></div>
+        <div class="cv-drawer-body" id="cv-panelBody"></div>
+      </aside>
+    </div>
+    <p class="muted" style="margin-top:8px">长按空白处或右键加节点；从右侧圆点拖线到目标节点任意位置松手即可连线；点圆点再点目标节点也能连；双指捏合缩放；点节点打开编辑。</p>
+  </div>
 </main>
 <script>
 // ---- 共享工具 ----
@@ -118,9 +249,14 @@ function switchTab(tab) {
   currentTab = tab;
   document.getElementById('tabBtnVideo').classList.toggle('active', tab === 'video');
   document.getElementById('tabBtnImage').classList.toggle('active', tab === 'image');
+  document.getElementById('tabBtnCanvas').classList.toggle('active', tab === 'canvas');
   document.getElementById('tab-video').classList.toggle('hidden', tab !== 'video');
   document.getElementById('tab-image').classList.toggle('hidden', tab !== 'image');
-  if (tab === 'video') vRender(); else iRender();
+  document.getElementById('tab-canvas').classList.toggle('hidden', tab !== 'canvas');
+  document.body.classList.toggle('canvas-mode', tab === 'canvas');
+  if (tab === 'video') vRender();
+  else if (tab === 'image') iRender();
+  else if (typeof cvEnter === 'function') cvEnter();
   window.scrollTo(0, 0);
 }
 
@@ -165,10 +301,13 @@ function vMarkDirty() {
 
 async function vSave() {
   try {
+    const headers = { 'Content-Type': 'application/json' };
+    const tok = localStorage.getItem('cw_access_token');
+    if (tok) headers['x-access-token'] = tok;
     const r = await fetch(API_BASE + '/api/video/state', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(vState)
+      method: 'POST', headers, body: JSON.stringify(vState)
     });
+    if (r.status === 401 && typeof promptAccessToken === 'function' && promptAccessToken()) return vSave();
     if (r.ok) setSaveState('已保存', '#a7f3a7');
     else setSaveState('保存失败', '#f87171');
   } catch (e) {
@@ -350,10 +489,13 @@ function iMarkDirty() {
 
 async function iSave() {
   try {
+    const headers = { 'Content-Type': 'application/json' };
+    const tok = localStorage.getItem('cw_access_token');
+    if (tok) headers['x-access-token'] = tok;
     const r = await fetch(API_BASE + '/api/image/state', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(iState)
+      method: 'POST', headers, body: JSON.stringify(iState)
     });
+    if (r.status === 401 && typeof promptAccessToken === 'function' && promptAccessToken()) return iSave();
     if (r.ok) setSaveState('已保存', '#a7f3a7');
     else setSaveState('保存失败', '#f87171');
   } catch (e) {
@@ -519,6 +661,1182 @@ function iImportJson(ev) {
 }
 
 load();
+</script>
+<script>
+// ---- 画布区 ----
+const CV_NODE_META = {
+  text: { label: '文本提示词', badge: '文本', color: '#7aa2f7', size: { width: 300, height: 196 } },
+  image: { label: '参考图像', badge: '图像', color: '#bb9af7', size: { width: 300, height: 300 } },
+  video: { label: 'AI 视频生成', badge: '视频', color: '#e0af68', size: { width: 340, height: 380 } },
+  model: { label: '模型 / LLM', badge: '模型', color: '#9ece6a', size: { width: 320, height: 260 } },
+  compress: { label: '文本压缩', badge: '压缩', color: '#7dcfff', size: { width: 320, height: 300 } },
+  storyboard: { label: '分镜脚本', badge: '分镜', color: '#f7768e', size: { width: 360, height: 340 } },
+  account: { label: '账号', badge: '账号', color: '#2ac3de', size: { width: 300, height: 220 } },
+};
+const CV_NODE_ORDER = ['text', 'image', 'model', 'video', 'compress', 'storyboard', 'account'];
+const CV_STATUS_LABEL = { idle: '空闲', running: '运行中', success: '已完成', failed: '失败' };
+const CV_PLATFORMS = [['zhipu', '智谱'], ['deepseek', 'DeepSeek'], ['dreamina', '即梦国际版'], ['doubao', '豆包'], ['muse', 'Muse'], ['kaggle', 'Kaggle'], ['modelscope', '魔搭'], ['colab', 'Colab'], ['other', '其他']];
+const CV_PROVIDERS = [['deepseek', 'DeepSeek'], ['zhipu', '智谱'], ['openai', 'OpenAI'], ['anthropic', 'Anthropic'], ['muse', 'Muse'], ['dreamina', '即梦']];
+const CV_GENERATABLE = ['text', 'model', 'compress', 'image', 'video'];
+const CV_WISH_STATUS = { thinking: '思考中', awaitingConfirm: '待确认', executing: '执行中', completed: '已完成', failed: '失败', stopped: '已停止' };
+
+let cvDoc = null;
+let cvAccounts = [];
+let cvModels = [];
+let cvSettings = null;
+let cvRules = null;
+let cvLoaded = false;
+let cvTool = 'pointer';
+let cvSelectedId = null;
+let cvSelectedEdgeId = null;
+let cvPendingWire = null;
+let cvRerouteEdgeId = null;
+let cvTempWire = null;
+let cvGesture = null;
+let cvPointers = new Map();
+let cvPinch = null;
+let cvLongPress = null;
+let cvDownAt = 0;
+let cvSaveTimer = null;
+let cvSaving = false;
+let cvWishMode = 'confirm';
+let cvWishes = [];
+let cvWishTimer = null;
+let cvJobPolls = new Map();
+let cvProgress = {};
+let cvMenuAt = null;
+let cvEditingAccountId = null;
+let cvEditingModelId = null;
+let cvPanelKind = null;
+let cvSheetId = null;
+
+function cvEl(id) { return document.getElementById(id); }
+function cvNode(id) { return cvDoc ? cvDoc.nodes.find(n => n.id === id) : null; }
+function cvContent(n) {
+  if (!n || !n.content) return {};
+  try { const p = JSON.parse(n.content); return p && typeof p === 'object' ? p : {}; } catch (e) { return {}; }
+}
+function cvSetContent(n, patch) { n.content = JSON.stringify(Object.assign(cvContent(n), patch)); }
+function cvPlatformLabel(p) { const f = CV_PLATFORMS.find(x => x[0] === p); return f ? f[1] : p; }
+function cvProviderLabel(p) { const f = CV_PROVIDERS.find(x => x[0] === p); return f ? f[1] : p; }
+function cvClamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
+
+function promptAccessToken() {
+  const t = prompt('服务端开启了访问令牌，请输入令牌（只存在本机浏览器里）：');
+  if (t && t.trim()) { localStorage.setItem('cw_access_token', t.trim()); return true; }
+  return false;
+}
+
+async function cvFetch(path, opts) {
+  opts = opts || {};
+  const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+  const tok = localStorage.getItem('cw_access_token');
+  if (tok) headers['x-access-token'] = tok;
+  const r = await fetch(API_BASE + path, Object.assign({}, opts, { headers }));
+  if (r.status === 401 && promptAccessToken()) return cvFetch(path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ('请求失败 HTTP ' + r.status));
+  return data;
+}
+
+let cvToastTimer = null;
+function cvToast(msg, ms) {
+  const el = cvEl('cv-toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(cvToastTimer);
+  cvToastTimer = setTimeout(() => el.classList.add('hidden'), ms || 2600);
+}
+
+function cvEnter() {
+  if (!cvLoaded) { cvInit(); return; }
+  cvRenderAll();
+}
+
+async function cvInit() {
+  try {
+    const [canvas, accounts, models, settings, rules] = await Promise.all([
+      cvFetch('/api/canvas/state'),
+      cvFetch('/api/accounts'),
+      cvFetch('/api/models'),
+      cvFetch('/api/agent/settings'),
+      cvFetch('/api/scheduler/rules'),
+    ]);
+    cvDoc = canvas;
+    cvAccounts = accounts.accounts || [];
+    cvModels = models.models || [];
+    cvSettings = settings.settings;
+    cvRules = rules.rules;
+    cvWishMode = cvSettings.defaultMode || 'confirm';
+    cvLoaded = true;
+    cvRenderAll();
+    cvResumePolls();
+  } catch (e) {
+    cvToast('画布加载失败：' + e.message, 4000);
+  }
+}
+
+async function cvReloadCanvas() {
+  cvDoc = await cvFetch('/api/canvas/state');
+  cvRenderAll();
+}
+
+function cvMarkDirty() {
+  setSaveState('保存中…', '#fbbf24');
+  clearTimeout(cvSaveTimer);
+  cvSaveTimer = setTimeout(cvSaveNow, 600);
+}
+
+async function cvSaveNow() {
+  if (!cvDoc || cvSaving) return;
+  cvSaving = true;
+  try {
+    const res = await cvFetch('/api/canvas/state', { method: 'POST', body: JSON.stringify(cvDoc) });
+    const idMap = res.idMap || {};
+    const remap = (id) => (id && idMap[id]) ? idMap[id] : id;
+    cvSelectedId = remap(cvSelectedId);
+    cvSheetId = remap(cvSheetId);
+    cvPendingWire = remap(cvPendingWire);
+    cvDoc = res.state;
+    setSaveState('已保存', '#a7f3a7');
+    cvRenderAll();
+    if (cvSheetId) cvRenderSheet();
+  } catch (e) {
+    setSaveState('保存失败', '#f87171');
+    cvToast('画布保存失败：' + e.message, 4000);
+  } finally {
+    cvSaving = false;
+  }
+}
+
+// ---- 渲染 ----
+function cvRenderAll() {
+  if (!cvDoc) return;
+  cvRenderViewport();
+  cvRenderEdges();
+  cvRenderNodes();
+  cvRenderWishMode();
+}
+
+function cvRenderViewport() {
+  const vp = cvDoc.viewport;
+  cvEl('cv-world').style.transform = 'translate(' + vp.offsetX + 'px,' + vp.offsetY + 'px) scale(' + vp.zoom + ')';
+  const stage = cvEl('cv-stage');
+  const grid = 24 * vp.zoom;
+  stage.style.backgroundSize = grid + 'px ' + grid + 'px';
+  stage.style.backgroundPosition = (vp.offsetX % grid) + 'px ' + (vp.offsetY % grid) + 'px';
+  cvEl('cv-zoomLabel').textContent = Math.round(vp.zoom * 100) + '%';
+}
+
+function cvPortOut(n) { return { x: n.position.x + n.size.width, y: n.position.y + n.size.height / 2 }; }
+function cvPortIn(n) { return { x: n.position.x, y: n.position.y + n.size.height / 2 }; }
+
+function cvEdgePath(s, t) {
+  const a = cvPortOut(s);
+  const b = cvPortIn(t);
+  const dx = Math.max(40, Math.abs(b.x - a.x) / 2);
+  return 'M ' + a.x + ' ' + a.y + ' C ' + (a.x + dx) + ' ' + a.y + ', ' + (b.x - dx) + ' ' + b.y + ', ' + b.x + ' ' + b.y;
+}
+
+function cvRenderEdges() {
+  const svg = cvEl('cv-edges');
+  let html = '';
+  for (const e of cvDoc.edges) {
+    const s = cvNode(e.source);
+    const t = cvNode(e.target);
+    if (!s || !t) continue;
+    const d = cvEdgePath(s, t);
+    html += '<path class="edge-hit" data-edge-id="' + esc(e.id) + '" d="' + d + '"></path>';
+    html += '<path class="edge' + (e.id === cvSelectedEdgeId ? ' selected' : '') + '" d="' + d + '"></path>';
+  }
+  if (cvTempWire) {
+    const s = cvNode(cvTempWire.fromId);
+    if (s) {
+      const a = cvPortOut(s);
+      const b = { x: cvTempWire.x, y: cvTempWire.y };
+      const dx = Math.max(40, Math.abs(b.x - a.x) / 2);
+      html += '<path class="tempwire" d="M ' + a.x + ' ' + a.y + ' C ' + (a.x + dx) + ' ' + a.y + ', ' + (b.x - dx) + ' ' + b.y + ', ' + b.x + ' ' + b.y + '"></path>';
+    }
+  }
+  svg.innerHTML = html;
+}
+
+function cvUpstreamText(nodeId) {
+  const ups = cvDoc.edges.filter(e => e.target === nodeId).map(e => cvNode(e.source)).filter(Boolean);
+  return ups.filter(n => ['text', 'model', 'compress', 'storyboard'].includes(n.nodeType)).map(n => {
+    if (n.nodeType === 'compress') return cvContent(n).compressedText || '';
+    if (n.nodeType === 'storyboard') {
+      const f = cvContent(n);
+      return [f.description || '', f.dialogue ? '台词：' + f.dialogue : ''].filter(Boolean).join(' ');
+    }
+    return n.result || n.prompt || '';
+  }).filter(Boolean).join('\n');
+}
+
+function cvAccountOptions(selectedId) {
+  const enabled = cvAccounts.filter(a => a.enabled);
+  const disabled = cvAccounts.filter(a => !a.enabled);
+  let html = '<option value="">选择账号</option>';
+  html += enabled.map(a => '<option value="' + esc(a.id) + '"' + (a.id === selectedId ? ' selected' : '') + '>' + esc(cvPlatformLabel(a.platform)) + ' · ' + esc(a.name) + '</option>').join('');
+  html += disabled.map(a => '<option value="' + esc(a.id) + '" disabled' + (a.id === selectedId ? ' selected' : '') + '>' + esc(cvPlatformLabel(a.platform)) + ' · ' + esc(a.name) + '（已停用）</option>').join('');
+  return html;
+}
+
+function cvAccountStatsHtml(a) {
+  if (!a) return '';
+  const quota = a.quotaRemaining === null || a.quotaRemaining === undefined ? '额度未设' : '额度剩 ' + a.quotaRemaining;
+  return '<p class="cv-dim">' + esc(a.credentialKind === 'platformLogin' ? '平台账号登录' : 'API 密钥') + ' · ' + esc(cvPlatformLabel(a.platform)) + (a.region ? ' · 出口 ' + esc(a.region) : '') + '</p>'
+    + '<p class="cv-dim">调用 ' + a.callCount + ' · 成功 ' + a.successCount + ' · 失败 ' + a.failureCount + ' · ' + quota + '</p>'
+    + (a.enabled ? '' : '<p style="color:#f7768e">该账号已停用，绑定它的生成将直接失败</p>');
+}
+
+function cvNodeBodyHtml(n) {
+  const c = cvContent(n);
+  if (n.nodeType === 'text') {
+    return '<p>' + esc(n.prompt || '（未填提示词，点节点编辑）') + '</p>'
+      + (n.result ? '<p class="cv-dim">结果：' + esc(n.result.slice(0, 300)) + '</p>' : '');
+  }
+  if (n.nodeType === 'image') {
+    const img = n.result || c.imageUrl || c.imageDataUrl;
+    return '<p>' + esc(n.prompt || '（提示词可来自上游）') + '</p>'
+      + (img ? '<img src="' + esc(img) + '" loading="lazy" onerror="this.style.display=\'none\'">' : '<p class="cv-dim">暂无图片</p>');
+  }
+  if (n.nodeType === 'video') {
+    return '<label class="cv-dim">平台</label><select data-cv-field="platform">' + CV_PLATFORMS.map(([v, l]) => '<option value="' + v + '"' + ((c.platform || 'zhipu') === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>'
+      + (n.result && isHttpUrl(n.result) ? '<video src="' + esc(n.result) + '" controls playsinline></video>' : '<p class="cv-dim">' + esc(n.prompt || '（提示词可来自上游分镜）') + '</p>')
+      + (c.accountNotice ? '<p class="cv-dim">' + esc(c.accountNotice) + '</p>' : '');
+  }
+  if (n.nodeType === 'model') {
+    const models = cvModels.filter(m => m.enabled);
+    return '<label class="cv-dim">模型</label><select data-cv-field="modelId"><option value="">默认（DeepSeek）</option>'
+      + models.map(m => '<option value="' + esc(m.id) + '"' + (c.modelId === m.id ? ' selected' : '') + '>' + esc(m.displayName) + '</option>').join('') + '</select>'
+      + '<p>' + esc(n.prompt || '（提示词可来自上游）') + '</p>'
+      + (n.result ? '<p class="cv-dim">结果：' + esc(n.result.slice(0, 300)) + '</p>' : '');
+  }
+  if (n.nodeType === 'compress') {
+    return '<label class="cv-dim">压缩程度</label><select data-cv-field="compressionLevel">'
+      + [['concise', '轻度'], ['standard', '标准'], ['minimal', '极简']].map(([v, l]) => '<option value="' + v + '"' + ((c.compressionLevel || 'standard') === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>'
+      + '<p class="cv-dim">原文：' + esc((c.sourceText || cvUpstreamText(n.id) || '（无）').slice(0, 160)) + '</p>'
+      + (c.compressedText ? '<p>压缩后：' + esc(c.compressedText.slice(0, 300)) + '</p><p class="cv-dim">' + (c.originalLength || 0) + ' 字 → ' + (c.resultLength || 0) + ' 字</p>' : '');
+  }
+  if (n.nodeType === 'storyboard') {
+    return '<p><b>镜 ' + esc(c.shotNumber || 1) + '</b> · ' + esc(c.durationSeconds || 3) + ' 秒</p>'
+      + '<p>' + esc(c.description || '（未填画面描述，点节点编辑）') + '</p>'
+      + (c.dialogue ? '<p class="cv-dim">台词：' + esc(c.dialogue) + '</p>' : '')
+      + '<p class="cv-dim">画面描述会随连线传给下游节点</p>';
+  }
+  if (n.nodeType === 'account') {
+    const sel = cvAccounts.find(a => a.id === c.accountId);
+    return '<label class="cv-dim">画布账号（连到生成节点即固定用它）</label>'
+      + (cvAccounts.length ? '<select data-cv-field="accountId">' + cvAccountOptions(c.accountId || '') + '</select>' : '<p class="cv-dim">账号池为空，请先在「账号池」里添加账号</p>')
+      + cvAccountStatsHtml(sel);
+  }
+  return '';
+}
+
+function cvRenderNodes() {
+  const box = cvEl('cv-nodes');
+  box.innerHTML = cvDoc.nodes.map(n => {
+    const meta = CV_NODE_META[n.nodeType];
+    const progress = cvProgress[n.id];
+    const showProgress = n.status === 'running' && typeof progress === 'number';
+    return '<div class="cv-node' + (n.id === cvSelectedId ? ' selected' : '') + '" data-node-id="' + esc(n.id) + '" style="left:' + n.position.x + 'px;top:' + n.position.y + 'px;width:' + n.size.width + 'px;height:' + n.size.height + 'px">'
+      + '<div class="cv-node-head" style="border-left-color:' + meta.color + '">'
+      + '<span class="cv-badge" style="color:' + meta.color + ';border-color:' + meta.color + '">' + meta.badge + '</span>'
+      + '<span class="cv-title">' + esc(n.title) + '</span>'
+      + '<span class="cv-status ' + esc(n.status) + '">' + esc(CV_STATUS_LABEL[n.status] || n.status) + '</span>'
+      + '</div>'
+      + '<div class="cv-node-body">' + cvNodeBodyHtml(n) + '</div>'
+      + (showProgress ? '<div class="cv-progress"><div style="width:' + progress + '%"></div></div>' : '')
+      + '<div class="cv-node-foot">'
+      + (CV_GENERATABLE.includes(n.nodeType) ? '<button data-action="generate" ' + (n.status === 'running' ? 'disabled' : '') + '>' + (n.nodeType === 'compress' ? '压缩' : '生成') + '</button>' : '')
+      + (n.error ? '<span class="cv-err">' + esc(n.error.slice(0, 80)) + '</span>' : '')
+      + '</div>'
+      + (cvTool === 'pointer' ? '<div class="cv-port in" data-port="in" data-node-id="' + esc(n.id) + '"><span class="cv-dot"></span></div>' : '')
+      + (cvTool === 'pointer' ? '<div class="cv-port out' + (cvPendingWire === n.id ? ' armed' : '') + '" data-port="out" data-node-id="' + esc(n.id) + '"><span class="cv-dot"></span></div>' : '')
+      + (cvTool === 'pointer' ? '<div class="cv-resize" data-resize="' + esc(n.id) + '"></div>' : '')
+      + '</div>';
+  }).join('');
+}
+
+// ---- 坐标与工具切换 ----
+function cvToLocal(clientX, clientY) {
+  const r = cvEl('cv-stage').getBoundingClientRect();
+  return { x: clientX - r.left, y: clientY - r.top };
+}
+function cvToWorld(clientX, clientY) {
+  const l = cvToLocal(clientX, clientY);
+  const vp = cvDoc.viewport;
+  return { x: (l.x - vp.offsetX) / vp.zoom, y: (l.y - vp.offsetY) / vp.zoom };
+}
+
+function cvSetTool(tool) {
+  cvTool = tool;
+  cvEl('cv-toolPointer').classList.toggle('active', tool === 'pointer');
+  cvEl('cv-toolHand').classList.toggle('active', tool === 'hand');
+  cvPendingWire = null;
+  cvRenderNodes();
+}
+
+function cvZoomBy(f) {
+  const stage = cvEl('cv-stage');
+  const cx = stage.clientWidth / 2;
+  const cy = stage.clientHeight / 2;
+  const vp = cvDoc.viewport;
+  const wx = (cx - vp.offsetX) / vp.zoom;
+  const wy = (cy - vp.offsetY) / vp.zoom;
+  vp.zoom = cvClamp(vp.zoom * f, 0.25, 2.5);
+  vp.offsetX = cx - wx * vp.zoom;
+  vp.offsetY = cy - wy * vp.zoom;
+  cvRenderViewport();
+  cvMarkDirty();
+}
+
+function cvResetView() {
+  cvDoc.viewport = { offsetX: 0, offsetY: 0, zoom: 1 };
+  cvRenderViewport();
+  cvMarkDirty();
+}
+
+// ---- 连线 ----
+function cvConnect(fromId, toId) {
+  if (!fromId || !toId || fromId === toId) { cvToast('不能把节点连到自己'); return false; }
+  if (cvDoc.edges.some(e => e.source === fromId && e.target === toId)) { cvToast('这条连线已经存在'); return false; }
+  cvDoc.edges.push({ id: 'tmp_e_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), source: fromId, target: toId });
+  if (cvRerouteEdgeId) {
+    cvDoc.edges = cvDoc.edges.filter(e => e.id !== cvRerouteEdgeId);
+    cvRerouteEdgeId = null;
+    cvSelectedEdgeId = null;
+    cvEl('cv-edgechip').classList.add('hidden');
+    cvToast('已改道');
+  }
+  cvPendingWire = null;
+  cvRenderEdges();
+  cvRenderNodes();
+  cvMarkDirty();
+  return true;
+}
+
+function cvDeleteEdge() {
+  if (!cvSelectedEdgeId) return;
+  cvDoc.edges = cvDoc.edges.filter(e => e.id !== cvSelectedEdgeId);
+  cvSelectedEdgeId = null;
+  cvEl('cv-edgechip').classList.add('hidden');
+  cvRenderEdges();
+  cvMarkDirty();
+}
+
+function cvRerouteEdge() {
+  const edge = cvDoc.edges.find(e => e.id === cvSelectedEdgeId);
+  if (!edge) return;
+  cvRerouteEdgeId = edge.id;
+  cvPendingWire = edge.source;
+  cvEl('cv-edgechip').classList.add('hidden');
+  cvRenderNodes();
+  cvToast('改道中：点一个新的目标节点完成改道，点空白取消');
+}
+
+// ---- 加节点菜单 ----
+function cvOpenMenuAt(clientX, clientY) {
+  if (cvTool !== 'pointer') return;
+  const w = cvToWorld(clientX, clientY);
+  cvMenuAt = w;
+  const stage = cvEl('cv-stage');
+  const l = cvToLocal(clientX, clientY);
+  const menu = cvEl('cv-menu');
+  menu.innerHTML = CV_NODE_ORDER.map(t => '<button data-add-type="' + t + '">' + CV_NODE_META[t].label + '</button>').join('')
+    + '<button data-add-type="">取消</button>';
+  menu.classList.remove('hidden');
+  menu.style.left = cvClamp(l.x, 4, Math.max(4, stage.clientWidth - 190)) + 'px';
+  menu.style.top = cvClamp(l.y, 4, Math.max(4, stage.clientHeight - 330)) + 'px';
+}
+
+function cvOpenMenuCenter() {
+  const stage = cvEl('cv-stage');
+  const r = stage.getBoundingClientRect();
+  cvOpenMenuAt(r.left + stage.clientWidth / 2, r.top + stage.clientHeight / 2);
+}
+
+function cvCloseMenu() { cvEl('cv-menu').classList.add('hidden'); cvMenuAt = null; }
+
+async function cvAddNode(type) {
+  const meta = CV_NODE_META[type];
+  const pos = cvMenuAt || { x: 80, y: 80 };
+  const content = {};
+  if (type === 'storyboard') {
+    const count = cvDoc.nodes.filter(n => n.nodeType === 'storyboard').length;
+    Object.assign(content, { shotNumber: count + 1, description: '', dialogue: '', durationSeconds: 3, referenceImage: null, groupId: 'main' });
+  }
+  if (type === 'video' || type === 'image') content.platform = 'zhipu';
+  if (type === 'compress') content.compressionLevel = 'standard';
+  const node = {
+    id: 'tmp_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+    nodeType: type, title: meta.label,
+    position: { x: Math.round(pos.x - meta.size.width / 2), y: Math.round(pos.y - 20) },
+    size: { width: meta.size.width, height: meta.size.height },
+    prompt: '', content: JSON.stringify(content), status: 'idle', result: null, error: null,
+  };
+  cvDoc.nodes.push(node);
+  cvSelectedId = node.id;
+  cvCloseMenu();
+  cvRenderAll();
+  await cvSaveNow();
+  if (cvSelectedId) cvOpenSheet(cvSelectedId);
+}
+
+function cvDeleteNode(id) {
+  const n = cvNode(id);
+  if (!n || !confirm('删除节点「' + n.title + '」？连线会一起删掉。')) return;
+  cvDoc.nodes = cvDoc.nodes.filter(x => x.id !== id);
+  cvDoc.edges = cvDoc.edges.filter(e => e.source !== id && e.target !== id);
+  if (cvSelectedId === id) cvSelectedId = null;
+  cvCloseSheet();
+  cvRenderAll();
+  cvMarkDirty();
+}
+
+function cvDuplicateNode(id) {
+  const n = cvNode(id);
+  if (!n) return;
+  const copy = JSON.parse(JSON.stringify(n));
+  copy.id = 'tmp_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  copy.title = n.title + ' 副本';
+  copy.position = { x: n.position.x + 40, y: n.position.y + 40 };
+  copy.status = 'idle';
+  copy.error = null;
+  cvDoc.nodes.push(copy);
+  cvSelectedId = copy.id;
+  cvRenderAll();
+  cvMarkDirty();
+}
+
+// ---- 节点编辑抽屉 ----
+function cvOpenSheet(id) {
+  cvSheetId = id;
+  cvSelectedId = id;
+  cvRenderNodes();
+  cvRenderSheet();
+  cvEl('cv-sheet').classList.remove('hidden');
+}
+
+function cvCloseSheet() {
+  cvSheetId = null;
+  cvEl('cv-sheet').classList.add('hidden');
+}
+
+function cvRenderSheet() {
+  const n = cvNode(cvSheetId);
+  if (!n) { cvCloseSheet(); return; }
+  const c = cvContent(n);
+  cvEl('cv-sheetTitle').textContent = CV_NODE_META[n.nodeType].label + ' · ' + n.title;
+  let html = '';
+  html += '<label>标题</label><input type="text" data-sheet="title" value="' + esc(n.title) + '">';
+  if (['text', 'model', 'image', 'video'].includes(n.nodeType)) {
+    html += '<label>提示词</label><textarea data-sheet="prompt" rows="4" placeholder="留空则用上游聚合文本">' + esc(n.prompt) + '</textarea>';
+  }
+  if (n.nodeType === 'storyboard') {
+    html += '<label>镜号</label><input type="number" min="1" data-sheet="shotNumber" value="' + esc(c.shotNumber || 1) + '">';
+    html += '<label>时长（秒）</label><input type="number" min="0.5" step="0.5" data-sheet="durationSeconds" value="' + esc(c.durationSeconds || 3) + '">';
+    html += '<label>画面描述</label><textarea data-sheet="description" rows="3" placeholder="镜头拍到什么">' + esc(c.description || '') + '</textarea>';
+    html += '<label>台词或旁白（可空）</label><textarea data-sheet="dialogue" rows="2">' + esc(c.dialogue || '') + '</textarea>';
+    html += '<label>参考图链接（可空）</label><input type="text" data-sheet="referenceImage" value="' + esc(c.referenceImage || '') + '" placeholder="https://…">';
+    html += '<label>分镜组</label><input type="text" data-sheet="groupId" value="' + esc(c.groupId || 'main') + '">';
+  }
+  if (n.nodeType === 'account') {
+    html += '<label>画布账号</label>';
+    html += cvAccounts.length
+      ? '<select data-sheet="accountId">' + cvAccountOptions(c.accountId || '') + '</select>' + cvAccountStatsHtml(cvAccounts.find(a => a.id === c.accountId))
+      : '<p class="cv-dim">账号池为空，请先在「账号池」里添加账号</p>';
+    html += '<p class="cv-dim">把这个账号节点连到生成节点，生成就固定用这个账号，失败不会自动换号。</p>';
+  }
+  if (n.nodeType === 'model') {
+    html += '<label>模型</label><select data-sheet="modelId"><option value="">默认（DeepSeek）</option>'
+      + cvModels.filter(m => m.enabled).map(m => '<option value="' + esc(m.id) + '"' + (c.modelId === m.id ? ' selected' : '') + '>' + esc(m.displayName) + '</option>').join('') + '</select>';
+  }
+  if (n.nodeType === 'video') {
+    html += '<label>平台</label><select data-sheet="platform">' + CV_PLATFORMS.map(([v, l]) => '<option value="' + v + '"' + ((c.platform || 'zhipu') === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>';
+    html += '<label>出口地区（调度筛选）</label><select data-sheet="region">'
+      + [['', '不限'], ['JP', '日本 JP'], ['DE', '德国 DE'], ['US', '美国 US'], ['SG', '新加坡 SG'], ['CA', '加拿大 CA']].map(([v, l]) => '<option value="' + v + '"' + ((c.region || '') === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>';
+    html += '<label>视频模型（可空）</label><select data-sheet="videoModelId"><option value="">默认智谱 CogVideoX-Flash</option>'
+      + cvModels.filter(m => m.enabled && m.provider === 'zhipu').map(m => '<option value="' + esc(m.id) + '"' + (c.videoModelId === m.id ? ' selected' : '') + '>' + esc(m.displayName) + '</option>').join('') + '</select>';
+  }
+  if (n.nodeType === 'image') {
+    html += '<label>平台</label><select data-sheet="platform">' + CV_PLATFORMS.map(([v, l]) => '<option value="' + v + '"' + ((c.platform || 'zhipu') === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>';
+    html += '<label>参考图链接</label><input type="text" data-sheet="imageUrl" value="' + esc(c.imageUrl || '') + '" placeholder="https://…">';
+    html += '<label>或上传参考图（存画布内）</label><input type="file" accept="image/*" data-sheet-file="1">';
+    const img = n.result || c.imageUrl || c.imageDataUrl;
+    if (img) html += '<img src="' + esc(img) + '" style="width:100%;border-radius:8px" onerror="this.style.display=\'none\'">';
+  }
+  if (n.nodeType === 'compress') {
+    html += '<label>压缩程度</label><select data-sheet="compressionLevel">'
+      + [['concise', '轻度（约六成）'], ['standard', '标准（约四成）'], ['minimal', '极简（一句话）']].map(([v, l]) => '<option value="' + v + '"' + ((c.compressionLevel || 'standard') === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>';
+    html += '<label>原文（留空则用上游文本）</label><textarea data-sheet="sourceText" rows="4">' + esc(c.sourceText || '') + '</textarea>';
+    if (c.compressedText) html += '<label>压缩结果</label><p>' + esc(c.compressedText) + '</p><p class="cv-dim">' + (c.originalLength || 0) + ' 字 → ' + (c.resultLength || 0) + ' 字</p>';
+  }
+  const upstream = cvUpstreamText(n.id);
+  if (upstream) html += '<label>上游聚合预览（生成时会拼进提示词）</label><p class="cv-dim">' + esc(upstream.slice(0, 600)) + '</p>';
+  if (n.result && n.nodeType !== 'image') {
+    html += '<label>结果</label>' + (n.nodeType === 'video' && isHttpUrl(n.result)
+      ? '<video src="' + esc(n.result) + '" controls playsinline style="width:100%;border-radius:8px"></video>'
+      : '<p>' + esc(n.result.slice(0, 1200)) + '</p>');
+  }
+  if (n.error) html += '<p style="color:#f7768e">' + esc(n.error) + '</p>';
+  html += '<div class="cv-row">';
+  if (CV_GENERATABLE.includes(n.nodeType)) html += '<button data-sheet-action="generate" ' + (n.status === 'running' ? 'disabled' : '') + '>' + (n.nodeType === 'compress' ? '压缩' : '生成') + '</button>';
+  html += '<button class="secondary" data-sheet-action="duplicate">复制节点</button>';
+  html += '<button class="danger" data-sheet-action="delete">删除节点</button>';
+  html += '</div>';
+  cvEl('cv-sheetBody').innerHTML = html;
+}
+
+function cvSheetFieldChanged(field, value) {
+  const n = cvNode(cvSheetId);
+  if (!n) return;
+  if (field === 'title') n.title = value;
+  else if (field === 'prompt') n.prompt = value;
+  else if (field === 'shotNumber') cvSetContent(n, { shotNumber: Math.max(1, parseInt(value, 10) || 1) });
+  else if (field === 'durationSeconds') cvSetContent(n, { durationSeconds: Math.max(0.5, parseFloat(value) || 3) });
+  else if (field === 'referenceImage') cvSetContent(n, { referenceImage: value || null });
+  else cvSetContent(n, { [field]: value });
+  cvRenderNodes();
+  cvMarkDirty();
+}
+
+// ---- 手势：平移 / 捏合 / 拖节点 / 拖线 / 长按 / 改大小 ----
+function cvClearLongPress() {
+  if (cvLongPress) { clearTimeout(cvLongPress); cvLongPress = null; }
+}
+
+function cvStagePointerDown(e) {
+  if (!cvDoc) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  const target = e.target;
+  if (target.closest('#cv-menu, #cv-edgechip, #cv-addbtn, .cv-drawer')) return;
+  const stage = cvEl('cv-stage');
+  try { stage.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+  cvPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  cvDownAt = performance.now();
+
+  if (cvPointers.size === 2) {
+    cvClearLongPress();
+    cvGesture = null;
+    cvTempWire = null;
+    cvRenderEdges();
+    const pts = [...cvPointers.values()];
+    const midX = (pts[0].x + pts[1].x) / 2;
+    const midY = (pts[0].y + pts[1].y) / 2;
+    const w = cvToWorld(midX, midY);
+    cvPinch = { startDist: Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)), worldX: w.x, worldY: w.y, zoom0: cvDoc.viewport.zoom };
+    return;
+  }
+
+  const portEl = target.closest('[data-port]');
+  const edgeEl = target.closest('[data-edge-id]');
+  const nodeEl = target.closest('[data-node-id]');
+  const resizeEl = target.closest('[data-resize]');
+  const interactive = target.closest('select, button, input, textarea, video, a');
+
+  if (cvTool === 'pointer' && resizeEl) {
+    const n = cvNode(resizeEl.dataset.resize);
+    if (n) {
+      cvGesture = { kind: 'resize', id: n.id, startX: e.clientX, startY: e.clientY, origW: n.size.width, origH: n.size.height, moved: false };
+      return;
+    }
+  }
+
+  if (cvTool === 'pointer' && portEl && portEl.dataset.port === 'out') {
+    const fromId = portEl.dataset.nodeId;
+    const fromNode = cvNode(fromId);
+    if (!fromNode) return;
+    cvGesture = { kind: 'wire', fromId, startX: e.clientX, startY: e.clientY, moved: false };
+    const p = cvPortOut(fromNode);
+    cvTempWire = { fromId, x: p.x, y: p.y };
+    cvRenderEdges();
+    return;
+  }
+  if (cvTool === 'pointer' && portEl && portEl.dataset.port === 'in') {
+    if (cvPendingWire) cvConnect(cvPendingWire, portEl.dataset.nodeId);
+    return;
+  }
+  if (cvTool === 'pointer' && cvPendingWire && nodeEl && nodeEl.dataset.nodeId !== cvPendingWire && !interactive) {
+    cvConnect(cvPendingWire, nodeEl.dataset.nodeId);
+    return;
+  }
+  if (edgeEl && cvTool === 'pointer') {
+    cvSelectedEdgeId = edgeEl.dataset.edgeId;
+    const l = cvToLocal(e.clientX, e.clientY);
+    const chip = cvEl('cv-edgechip');
+    chip.classList.remove('hidden');
+    chip.style.left = cvClamp(l.x - 60, 4, stage.clientWidth - 190) + 'px';
+    chip.style.top = cvClamp(l.y - 46, 4, stage.clientHeight - 50) + 'px';
+    cvRenderEdges();
+    return;
+  }
+  cvSelectedEdgeId = null;
+  cvEl('cv-edgechip').classList.add('hidden');
+  cvRenderEdges();
+  if (cvPendingWire) {
+    cvPendingWire = null;
+    cvRerouteEdgeId = null;
+    cvRenderNodes();
+  }
+
+  if (nodeEl && cvTool === 'pointer' && !interactive) {
+    const n = cvNode(nodeEl.dataset.nodeId);
+    if (!n) return;
+    cvGesture = { kind: 'node', id: n.id, startX: e.clientX, startY: e.clientY, origX: n.position.x, origY: n.position.y, moved: false };
+    return;
+  }
+
+  // 背景：平移候选 + 长按加节点
+  cvGesture = { kind: 'pan', startX: e.clientX, startY: e.clientY, origX: cvDoc.viewport.offsetX, origY: cvDoc.viewport.offsetY, moved: false };
+  const cx = e.clientX;
+  const cy = e.clientY;
+  cvClearLongPress();
+  cvLongPress = setTimeout(() => {
+    if (cvGesture && cvGesture.kind === 'pan' && !cvGesture.moved) {
+      cvGesture = null;
+      cvOpenMenuAt(cx, cy);
+    }
+  }, 550);
+}
+
+function cvStagePointerMove(e) {
+  if (cvPointers.has(e.pointerId)) cvPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (!cvDoc) return;
+  if (cvPinch && cvPointers.size >= 2) {
+    const pts = [...cvPointers.values()];
+    const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+    const vp = cvDoc.viewport;
+    vp.zoom = cvClamp(cvPinch.zoom0 * (dist / cvPinch.startDist), 0.25, 2.5);
+    const l = cvToLocal((pts[0].x + pts[1].x) / 2, (pts[0].y + pts[1].y) / 2);
+    vp.offsetX = l.x - cvPinch.worldX * vp.zoom;
+    vp.offsetY = l.y - cvPinch.worldY * vp.zoom;
+    cvRenderViewport();
+    return;
+  }
+  const g = cvGesture;
+  if (!g) return;
+  const vp = cvDoc.viewport;
+  if (g.kind === 'pan') {
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+    if (Math.hypot(dx, dy) > 6) { g.moved = true; cvClearLongPress(); }
+    if (g.moved) {
+      vp.offsetX = g.origX + dx;
+      vp.offsetY = g.origY + dy;
+      cvRenderViewport();
+    }
+  } else if (g.kind === 'node') {
+    const n = cvNode(g.id);
+    if (!n) return;
+    if (Math.hypot(e.clientX - g.startX, e.clientY - g.startY) > 5) g.moved = true;
+    if (g.moved) {
+      n.position.x = g.origX + (e.clientX - g.startX) / vp.zoom;
+      n.position.y = g.origY + (e.clientY - g.startY) / vp.zoom;
+      const el = cvEl('cv-nodes').querySelector('[data-node-id="' + g.id + '"]');
+      if (el) { el.style.left = n.position.x + 'px'; el.style.top = n.position.y + 'px'; }
+      cvRenderEdges();
+    }
+  } else if (g.kind === 'resize') {
+    const n = cvNode(g.id);
+    if (!n) return;
+    g.moved = true;
+    n.size.width = cvClamp(g.origW + (e.clientX - g.startX) / vp.zoom, 160, 1200);
+    n.size.height = cvClamp(g.origH + (e.clientY - g.startY) / vp.zoom, 110, 1200);
+    const el = cvEl('cv-nodes').querySelector('[data-node-id="' + g.id + '"]');
+    if (el) { el.style.width = n.size.width + 'px'; el.style.height = n.size.height + 'px'; }
+    cvRenderEdges();
+  } else if (g.kind === 'wire') {
+    if (Math.hypot(e.clientX - g.startX, e.clientY - g.startY) > 6) g.moved = true;
+    const w = cvToWorld(e.clientX, e.clientY);
+    cvTempWire = { fromId: g.fromId, x: w.x, y: w.y };
+    cvRenderEdges();
+  }
+}
+
+function cvStagePointerUp(e) {
+  cvPointers.delete(e.pointerId);
+  cvClearLongPress();
+  if (!cvDoc) return;
+  if (cvPinch) {
+    if (cvPointers.size < 2) { cvPinch = null; cvMarkDirty(); }
+    cvGesture = null;
+    return;
+  }
+  const g = cvGesture;
+  cvGesture = null;
+  if (!g) return;
+  if (g.kind === 'pan') {
+    if (g.moved) cvMarkDirty();
+    else cvCloseMenu();
+  } else if (g.kind === 'node') {
+    if (g.moved) cvMarkDirty();
+    else if (performance.now() - cvDownAt < 500) cvOpenSheet(g.id);
+  } else if (g.kind === 'resize') {
+    if (g.moved) { cvRenderNodes(); cvMarkDirty(); }
+  } else if (g.kind === 'wire') {
+    cvTempWire = null;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const inPort = el ? el.closest('[data-port="in"]') : null;
+    const nodeEl = el ? el.closest('[data-node-id]') : null;
+    const toId = inPort ? inPort.dataset.nodeId : (nodeEl ? nodeEl.dataset.nodeId : null);
+    if (toId && toId !== g.fromId) {
+      cvConnect(g.fromId, toId);
+    } else if (!g.moved) {
+      cvPendingWire = g.fromId;
+      cvRenderNodes();
+      cvToast('已选中输出口，再点目标节点完成连线');
+    } else {
+      cvRenderEdges();
+      cvToast('已取消连线，请松手在目标节点上完成连接');
+    }
+  }
+}
+
+// ---- 生成与任务轮询 ----
+async function cvGenerate(nodeId) {
+  const n = cvNode(nodeId);
+  if (!n || n.status === 'running') return;
+  n.status = 'running';
+  n.error = null;
+  cvProgress[nodeId] = 5;
+  cvRenderNodes();
+  if (cvSheetId === nodeId) cvRenderSheet();
+  try {
+    const res = await cvFetch('/api/generate', { method: 'POST', body: JSON.stringify({ nodeId }) });
+    cvPollJob(nodeId, res.jobId);
+  } catch (e) {
+    n.status = 'failed';
+    n.error = e.message;
+    cvRenderNodes();
+    cvToast('生成提交失败：' + e.message, 4000);
+  }
+}
+
+function cvPollJob(nodeId, jobId) {
+  if (cvJobPolls.has(nodeId)) clearInterval(cvJobPolls.get(nodeId));
+  const tick = async () => {
+    try {
+      const res = await cvFetch('/api/jobs/' + encodeURIComponent(jobId));
+      const job = res.job;
+      cvProgress[nodeId] = job.progress || 0;
+      if (job.status === 'success') {
+        clearInterval(cvJobPolls.get(nodeId));
+        cvJobPolls.delete(nodeId);
+        delete cvProgress[nodeId];
+        await cvReloadCanvas();
+        if (cvSheetId === nodeId) cvRenderSheet();
+        cvToast(job.degradedFrom ? '生成完成（已降级到智谱）' : '生成完成');
+      } else if (job.status === 'failed') {
+        clearInterval(cvJobPolls.get(nodeId));
+        cvJobPolls.delete(nodeId);
+        delete cvProgress[nodeId];
+        await cvReloadCanvas();
+        if (cvSheetId === nodeId) cvRenderSheet();
+        cvToast('生成失败：' + (job.error || '未知错误'), 5000);
+      } else if (job.status === 'queued' && job.reason) {
+        clearInterval(cvJobPolls.get(nodeId));
+        cvJobPolls.delete(nodeId);
+        delete cvProgress[nodeId];
+        await cvReloadCanvas();
+        cvToast(job.reason, 4000);
+      } else {
+        cvRenderNodes();
+      }
+    } catch (e) {
+      clearInterval(cvJobPolls.get(nodeId));
+      cvJobPolls.delete(nodeId);
+    }
+  };
+  cvJobPolls.set(nodeId, setInterval(tick, 1500));
+  tick();
+}
+
+async function cvResumePolls() {
+  try {
+    const res = await cvFetch('/api/jobs');
+    for (const job of res.jobs || []) {
+      if (job.status === 'running') cvPollJob(job.nodeId, job.id);
+    }
+  } catch (e) { /* 忽略 */ }
+}
+
+// ---- 许愿面板 ----
+function cvToggleWish() {
+  const el = cvEl('cv-wish');
+  const opening = el.classList.contains('hidden');
+  el.classList.toggle('hidden');
+  if (opening) {
+    cvEl('cv-sheet').classList.add('hidden');
+    cvEl('cv-panel').classList.add('hidden');
+    cvLoadWishes();
+  }
+}
+
+function cvRenderWishMode() {
+  cvEl('cv-wishModeConfirm').classList.toggle('active', cvWishMode === 'confirm');
+  cvEl('cv-wishModeAuto').classList.toggle('active', cvWishMode === 'auto');
+}
+
+function cvSetWishMode(mode) {
+  cvWishMode = mode;
+  cvRenderWishMode();
+}
+
+async function cvSubmitWish() {
+  const text = cvEl('cv-wishText').value.trim();
+  if (!text) { cvToast('先写一句许愿'); return; }
+  try {
+    await cvFetch('/api/wish', { method: 'POST', body: JSON.stringify({ text, mode: cvWishMode }) });
+    cvEl('cv-wishText').value = '';
+    cvToast('许愿已提交，代理思考中…');
+    cvLoadWishes();
+  } catch (e) {
+    cvToast('许愿提交失败：' + e.message, 4000);
+  }
+}
+
+async function cvLoadWishes() {
+  try {
+    const res = await cvFetch('/api/wish');
+    cvWishes = res.wishes || [];
+    cvRenderWishes();
+    const active = cvWishes.some(w => ['thinking', 'executing'].includes(w.status));
+    clearTimeout(cvWishTimer);
+    if (active && !cvEl('cv-wish').classList.contains('hidden')) {
+      cvWishTimer = setTimeout(cvLoadWishes, 2000);
+    }
+    if (!active) cvReloadCanvas();
+  } catch (e) { /* 忽略 */ }
+}
+
+function cvWishPillClass(status) {
+  if (status === 'completed') return 'cv-pill ok';
+  if (status === 'failed') return 'cv-pill bad';
+  if (['thinking', 'executing', 'awaitingConfirm'].includes(status)) return 'cv-pill warn';
+  return 'cv-pill';
+}
+
+function cvRenderWishes() {
+  const box = cvEl('cv-wishList');
+  if (!cvWishes.length) { box.innerHTML = '<p class="cv-dim">还没有许愿记录</p>'; return; }
+  box.innerHTML = cvWishes.map(w => {
+    const time = w.createdAt ? new Date(w.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '';
+    const planHtml = (w.plan || []).map((s, i) => '<div>' + i + '. ' + esc(s.description || s.type) + '</div>').join('');
+    const resultHtml = (w.results || []).map(r => '<div>' + (r.outcome === 'success' ? '✓' : r.outcome === 'skipped' ? '↷' : '✗') + ' ' + esc(r.description || r.actionType) + (r.reason ? '（' + esc(r.reason) + '）' : '') + '</div>').join('');
+    return '<div class="cv-wish-card">'
+      + '<p>' + esc(w.text) + '</p>'
+      + '<p><span class="' + cvWishPillClass(w.status) + '">' + esc(CV_WISH_STATUS[w.status] || w.status) + '</span> <span class="cv-dim">' + esc(time) + ' · ' + (w.mode === 'auto' ? '自动执行' : '先确认') + (w.undoneAt ? ' · 已撤销' : '') + '</span></p>'
+      + (w.error ? '<p style="color:#f7768e">' + esc(w.error) + '</p>' : '')
+      + ((w.plan || []).length ? '<details><summary>方案（' + w.plan.length + ' 个动作）</summary>' + planHtml + '</details>' : '')
+      + ((w.results || []).length ? '<details><summary>动作日志（' + w.results.length + ' 条）</summary>' + resultHtml + '</details>' : '')
+      + '<div class="cv-row">'
+      + (w.status === 'awaitingConfirm' ? '<button data-wish-action="confirm" data-wish-id="' + esc(w.id) + '">确认执行</button>' : '')
+      + (['thinking', 'executing', 'awaitingConfirm'].includes(w.status) ? '<button class="secondary" data-wish-action="stop" data-wish-id="' + esc(w.id) + '">停止</button>' : '')
+      + (w.hasSnapshot && !w.undoneAt && ['completed', 'stopped', 'failed'].includes(w.status) ? '<button class="secondary" data-wish-action="undo" data-wish-id="' + esc(w.id) + '">撤销本次</button>' : '')
+      + '</div></div>';
+  }).join('');
+}
+
+async function cvWishAction(action, id) {
+  try {
+    const res = await cvFetch('/api/wish/' + encodeURIComponent(id) + '/' + action, { method: 'POST', body: '{}' });
+    if (action === 'undo') {
+      cvDoc = res.state;
+      cvRenderAll();
+      cvToast('已撤销本次许愿');
+    }
+    cvLoadWishes();
+  } catch (e) {
+    cvToast('操作失败：' + e.message, 4000);
+  }
+}
+
+// ---- 账号池 / 模型 / 设置面板 ----
+function cvOpenPanel(kind) {
+  cvPanelKind = kind;
+  cvEl('cv-panel').classList.remove('hidden');
+  cvEl('cv-sheet').classList.add('hidden');
+  cvEl('cv-wish').classList.add('hidden');
+  cvEl('cv-panelTitle').textContent = kind === 'accounts' ? '账号池' : kind === 'models' ? '模型配置' : '设置';
+  if (kind === 'accounts') cvRenderAccountsPanel();
+  else if (kind === 'models') cvRenderModelsPanel();
+  else cvRenderSettingsPanel();
+}
+
+function cvClosePanel() {
+  cvPanelKind = null;
+  cvEl('cv-panel').classList.add('hidden');
+}
+
+function cvRenderAccountsPanel() {
+  const editing = cvAccounts.find(a => a.id === cvEditingAccountId) || null;
+  const f = editing || { name: '', platform: 'deepseek', credentialKind: 'apiKey', credentialRef: '', region: '', exitId: '', quotaRemaining: null, quotaResetAt: null, enabled: true, note: '' };
+  let html = '<p class="cv-dim">凭据只存环境变量名，密钥本体在服务端环境变量里，永远不会回显到浏览器。</p>';
+  html += cvAccounts.map(a => '<div class="cv-item"><p><b>' + esc(a.name) + '</b> <span class="cv-pill' + (a.enabled ? ' ok' : ' bad') + '">' + (a.enabled ? '启用' : '停用') + '</span> '
+    + '<span class="cv-pill' + (a.hasCredential ? ' ok' : ' warn') + '">' + (a.hasCredential ? '密钥已配置' : '密钥未配置') + '</span></p>'
+    + '<p class="cv-dim">' + esc(cvPlatformLabel(a.platform)) + ' · ' + (a.credentialKind === 'platformLogin' ? '平台账号' : 'API 密钥') + (a.region ? ' · 出口 ' + esc(a.region) : '') + ' · 调用 ' + a.callCount + ' · 成功 ' + a.successCount + ' · 失败 ' + a.failureCount + '</p>'
+    + '<p class="cv-dim">额度：' + (a.quotaRemaining === null ? '未设' : '剩 ' + a.quotaRemaining) + (a.cooldownUntil && Date.parse(a.cooldownUntil) > Date.now() ? ' · 冷却至 ' + esc(a.cooldownUntil) : '') + '</p>'
+    + '<div class="cv-row"><button class="secondary" data-acct-action="edit" data-acct-id="' + esc(a.id) + '">编辑</button>'
+    + '<button class="secondary" data-acct-action="toggle" data-acct-id="' + esc(a.id) + '">' + (a.enabled ? '停用' : '启用') + '</button>'
+    + '<button class="danger" data-acct-action="delete" data-acct-id="' + esc(a.id) + '">删除</button></div></div>').join('');
+  html += '<h4 style="margin:14px 0 4px">' + (editing ? '编辑账号' : '添加账号') + '</h4>';
+  html += '<label>名称</label><input type="text" id="cvf-acct-name" value="' + esc(f.name) + '">';
+  html += '<label>平台</label><select id="cvf-acct-platform">' + CV_PLATFORMS.map(([v, l]) => '<option value="' + v + '"' + (f.platform === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>';
+  html += '<label>凭据类型</label><select id="cvf-acct-kind"><option value="apiKey"' + (f.credentialKind === 'apiKey' ? ' selected' : '') + '>API 密钥</option><option value="platformLogin"' + (f.credentialKind === 'platformLogin' ? ' selected' : '') + '>平台账号登录</option></select>';
+  html += '<label>凭据引用（环境变量名）</label><input type="text" id="cvf-acct-ref" value="" placeholder="' + (editing ? '当前：' + esc(f.credentialRef || '（无）') + '，留空表示不修改已保存的凭据' : '如 DEEPSEEK_API_KEY') + '">';
+  html += '<label class="cv-check"><input type="checkbox" id="cvf-acct-clear"> 清除已保存的凭据引用</label>';
+  html += '<label>出口地区</label><select id="cvf-acct-region">' + [['', '未设置'], ['JP', '日本 JP'], ['DE', '德国 DE'], ['US', '美国 US'], ['SG', '新加坡 SG'], ['CA', '加拿大 CA']].map(([v, l]) => '<option value="' + v + '"' + ((f.region || '') === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>';
+  html += '<label>出口标识（隧道/节点名，可空）</label><input type="text" id="cvf-acct-exit" value="' + esc(f.exitId || '') + '">';
+  html += '<label>剩余额度（留空=未知/不限）</label><input type="number" id="cvf-acct-quota" value="' + (f.quotaRemaining === null ? '' : f.quotaRemaining) + '">';
+  html += '<label>额度重置时间（ISO，可空）</label><input type="text" id="cvf-acct-reset" value="' + esc(f.quotaResetAt || '') + '" placeholder="2026-12-05T00:00:00Z">';
+  html += '<label class="cv-check"><input type="checkbox" id="cvf-acct-enabled"' + (f.enabled ? ' checked' : '') + '> 启用</label>';
+  html += '<label>备注</label><input type="text" id="cvf-acct-note" value="' + esc(f.note || '') + '">';
+  html += '<div class="cv-row"><button data-acct-action="save">保存账号</button>' + (editing ? '<button class="secondary" data-acct-action="cancel">取消编辑</button>' : '') + '</div>';
+  cvEl('cv-panelBody').innerHTML = html;
+}
+
+async function cvAccountAction(action, id) {
+  try {
+    if (action === 'edit') { cvEditingAccountId = id; cvRenderAccountsPanel(); return; }
+    if (action === 'cancel') { cvEditingAccountId = null; cvRenderAccountsPanel(); return; }
+    if (action === 'toggle') {
+      const a = cvAccounts.find(x => x.id === id);
+      await cvFetch('/api/accounts/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify({ enabled: !a.enabled }) });
+    } else if (action === 'delete') {
+      if (!confirm('删除这个账号？')) return;
+      await cvFetch('/api/accounts/' + encodeURIComponent(id), { method: 'DELETE' });
+    } else if (action === 'save') {
+      const quotaRaw = cvEl('cvf-acct-quota').value;
+      const body = {
+        name: cvEl('cvf-acct-name').value.trim(),
+        platform: cvEl('cvf-acct-platform').value,
+        credentialKind: cvEl('cvf-acct-kind').value,
+        credentialRef: cvEl('cvf-acct-ref').value.trim(),
+        clearCredential: cvEl('cvf-acct-clear').checked,
+        region: cvEl('cvf-acct-region').value,
+        exitId: cvEl('cvf-acct-exit').value.trim(),
+        quotaRemaining: quotaRaw === '' ? null : parseInt(quotaRaw, 10),
+        quotaResetAt: cvEl('cvf-acct-reset').value.trim() || null,
+        enabled: cvEl('cvf-acct-enabled').checked,
+        note: cvEl('cvf-acct-note').value.trim(),
+      };
+      if (cvEditingAccountId) await cvFetch('/api/accounts/' + encodeURIComponent(cvEditingAccountId), { method: 'PUT', body: JSON.stringify(body) });
+      else await cvFetch('/api/accounts', { method: 'POST', body: JSON.stringify(body) });
+      cvEditingAccountId = null;
+      cvToast('账号已保存');
+    }
+    const res = await cvFetch('/api/accounts');
+    cvAccounts = res.accounts || [];
+    cvRenderAccountsPanel();
+    cvRenderNodes();
+  } catch (e) {
+    cvToast('账号操作失败：' + e.message, 4000);
+  }
+}
+
+function cvRenderModelsPanel() {
+  const editing = cvModels.find(m => m.id === cvEditingModelId) || null;
+  const f = editing || { provider: 'deepseek', displayName: '', modelName: '', baseUrl: '', credentialRef: '', enabled: true };
+  let html = '<p class="cv-dim">供应商适配器按 provider 真路由：DeepSeek 走 api.deepseek.com，智谱走 open.bigmodel.cn。密钥只存环境变量名。</p>';
+  html += cvModels.map(m => '<div class="cv-item"><p><b>' + esc(m.displayName) + '</b> <span class="cv-pill' + (m.enabled ? ' ok' : ' bad') + '">' + (m.enabled ? '启用' : '停用') + '</span> '
+    + '<span class="cv-pill' + (m.hasCredential ? ' ok' : ' warn') + '">' + (m.hasCredential ? '密钥已配置' : '密钥未配置') + '</span></p>'
+    + '<p class="cv-dim">' + esc(cvProviderLabel(m.provider)) + ' · ' + esc(m.modelName) + (m.baseUrl ? ' · ' + esc(m.baseUrl) : '') + '</p>'
+    + '<div class="cv-row"><button class="secondary" data-model-action="edit" data-model-id="' + esc(m.id) + '">编辑</button>'
+    + '<button class="secondary" data-model-action="toggle" data-model-id="' + esc(m.id) + '">' + (m.enabled ? '停用' : '启用') + '</button>'
+    + '<button class="danger" data-model-action="delete" data-model-id="' + esc(m.id) + '">删除</button></div></div>').join('');
+  html += '<h4 style="margin:14px 0 4px">' + (editing ? '编辑模型' : '添加模型') + '</h4>';
+  html += '<label>供应商</label><select id="cvf-model-provider">' + CV_PROVIDERS.map(([v, l]) => '<option value="' + v + '"' + (f.provider === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>';
+  html += '<label>显示名</label><input type="text" id="cvf-model-display" value="' + esc(f.displayName) + '">';
+  html += '<label>供应商模型名</label><input type="text" id="cvf-model-name" value="' + esc(f.modelName) + '" placeholder="如 deepseek-flash / cogview-3-flash">';
+  html += '<label>接口地址 baseUrl（可空用默认）</label><input type="text" id="cvf-model-base" value="' + esc(f.baseUrl || '') + '">';
+  html += '<label>凭据引用（环境变量名）</label><input type="text" id="cvf-model-ref" value="" placeholder="' + (editing ? '当前：' + esc(f.credentialRef || '（无）') + '，留空表示不修改已保存的凭据' : '如 DEEPSEEK_API_KEY') + '">';
+  html += '<label class="cv-check"><input type="checkbox" id="cvf-model-clear"> 清除已保存的凭据引用</label>';
+  html += '<label class="cv-check"><input type="checkbox" id="cvf-model-enabled"' + (f.enabled ? ' checked' : '') + '> 启用</label>';
+  html += '<div class="cv-row"><button data-model-action="save">保存模型</button>' + (editing ? '<button class="secondary" data-model-action="cancel">取消编辑</button>' : '') + '</div>';
+  cvEl('cv-panelBody').innerHTML = html;
+}
+
+async function cvModelAction(action, id) {
+  try {
+    if (action === 'edit') { cvEditingModelId = id; cvRenderModelsPanel(); return; }
+    if (action === 'cancel') { cvEditingModelId = null; cvRenderModelsPanel(); return; }
+    if (action === 'toggle') {
+      const m = cvModels.find(x => x.id === id);
+      await cvFetch('/api/models/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify({ enabled: !m.enabled }) });
+    } else if (action === 'delete') {
+      if (!confirm('删除这个模型配置？')) return;
+      await cvFetch('/api/models/' + encodeURIComponent(id), { method: 'DELETE' });
+    } else if (action === 'save') {
+      const body = {
+        provider: cvEl('cvf-model-provider').value,
+        displayName: cvEl('cvf-model-display').value.trim(),
+        modelName: cvEl('cvf-model-name').value.trim(),
+        baseUrl: cvEl('cvf-model-base').value.trim(),
+        credentialRef: cvEl('cvf-model-ref').value.trim(),
+        clearCredential: cvEl('cvf-model-clear').checked,
+        enabled: cvEl('cvf-model-enabled').checked,
+      };
+      if (cvEditingModelId) await cvFetch('/api/models/' + encodeURIComponent(cvEditingModelId), { method: 'PUT', body: JSON.stringify(body) });
+      else await cvFetch('/api/models', { method: 'POST', body: JSON.stringify(body) });
+      cvEditingModelId = null;
+      cvToast('模型已保存');
+    }
+    const res = await cvFetch('/api/models');
+    cvModels = res.models || [];
+    cvRenderModelsPanel();
+    cvRenderNodes();
+  } catch (e) {
+    cvToast('模型操作失败：' + e.message, 4000);
+  }
+}
+
+function cvRenderSettingsPanel() {
+  const s = cvSettings || { modelId: null, defaultMode: 'confirm', defaultFrameCount: 6, systemPrompt: '' };
+  const r = cvRules || { preferredAccountId: null, rotation: 'leastUsed' };
+  let html = '<h4 style="margin:4px 0">AI 代理设置</h4>';
+  html += '<label>规划模型</label><select id="cvf-set-model"><option value="">默认 DeepSeek</option>'
+    + cvModels.filter(m => m.enabled).map(m => '<option value="' + esc(m.id) + '"' + (s.modelId === m.id ? ' selected' : '') + '>' + esc(m.displayName) + '</option>').join('') + '</select>';
+  html += '<label>默认执行模式</label><select id="cvf-set-mode"><option value="confirm"' + (s.defaultMode === 'confirm' ? ' selected' : '') + '>先确认</option><option value="auto"' + (s.defaultMode === 'auto' ? ' selected' : '') + '>自动执行</option></select>';
+  html += '<label>默认分镜帧数</label><input type="number" min="1" max="30" id="cvf-set-frames" value="' + esc(s.defaultFrameCount) + '">';
+  html += '<label>系统指令（附加到每次规划）</label><textarea id="cvf-set-prompt" rows="3">' + esc(s.systemPrompt || '') + '</textarea>';
+  html += '<div class="cv-row"><button data-set-action="saveSettings">保存代理设置</button></div>';
+  html += '<h4 style="margin:16px 0 4px">调度规则</h4>';
+  html += '<label>首选账号</label><select id="cvf-rule-pref"><option value="">无</option>'
+    + cvAccounts.map(a => '<option value="' + esc(a.id) + '"' + (r.preferredAccountId === a.id ? ' selected' : '') + '>' + esc(cvPlatformLabel(a.platform)) + ' · ' + esc(a.name) + '</option>').join('') + '</select>';
+  html += '<label>轮换策略</label><select id="cvf-rule-rotation">'
+    + [['leastUsed', '最少使用优先'], ['priority', '按池子顺序'], ['roundRobin', '轮询']].map(([v, l]) => '<option value="' + v + '"' + (r.rotation === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>';
+  html += '<p class="cv-dim">选择规则：地区匹配 + 额度大于 0 + 未冷却 + 已启用；固定账号绕过轮换但仍校验启用与平台。</p>';
+  html += '<div class="cv-row"><button data-set-action="saveRules">保存调度规则</button></div>';
+  cvEl('cv-panelBody').innerHTML = html;
+}
+
+async function cvSettingsAction(action) {
+  try {
+    if (action === 'saveSettings') {
+      const res = await cvFetch('/api/agent/settings', {
+        method: 'POST',
+        body: JSON.stringify({
+          modelId: cvEl('cvf-set-model').value || null,
+          defaultMode: cvEl('cvf-set-mode').value,
+          defaultFrameCount: parseInt(cvEl('cvf-set-frames').value, 10) || 6,
+          systemPrompt: cvEl('cvf-set-prompt').value,
+        }),
+      });
+      cvSettings = res.settings;
+      cvWishMode = cvSettings.defaultMode;
+      cvRenderWishMode();
+      cvToast('代理设置已保存');
+    } else if (action === 'saveRules') {
+      const res = await cvFetch('/api/scheduler/rules', {
+        method: 'POST',
+        body: JSON.stringify({
+          preferredAccountId: cvEl('cvf-rule-pref').value || null,
+          rotation: cvEl('cvf-rule-rotation').value,
+        }),
+      });
+      cvRules = res.rules;
+      cvToast('调度规则已保存');
+    }
+  } catch (e) {
+    cvToast('保存失败：' + e.message, 4000);
+  }
+}
+
+// ---- 事件绑定 ----
+(function cvBind() {
+  const stage = cvEl('cv-stage');
+  stage.addEventListener('pointerdown', cvStagePointerDown);
+  stage.addEventListener('pointermove', cvStagePointerMove);
+  stage.addEventListener('pointerup', cvStagePointerUp);
+  stage.addEventListener('pointercancel', cvStagePointerUp);
+  stage.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (cvTool === 'pointer') cvOpenMenuAt(e.clientX, e.clientY);
+  });
+  stage.addEventListener('wheel', (e) => {
+    if (!cvDoc) return;
+    e.preventDefault();
+    const vp = cvDoc.viewport;
+    const w = cvToWorld(e.clientX, e.clientY);
+    const l = cvToLocal(e.clientX, e.clientY);
+    vp.zoom = cvClamp(vp.zoom * Math.exp(-e.deltaY * 0.0012), 0.25, 2.5);
+    vp.offsetX = l.x - w.x * vp.zoom;
+    vp.offsetY = l.y - w.y * vp.zoom;
+    cvRenderViewport();
+    cvMarkDirty();
+  }, { passive: false });
+
+  cvEl('cv-menu').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-add-type]');
+    if (!btn) return;
+    const type = btn.dataset.addType;
+    if (type) cvAddNode(type);
+    else cvCloseMenu();
+  });
+
+  cvEl('cv-nodes').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-action="generate"]');
+    if (!btn) return;
+    const nodeEl = e.target.closest('[data-node-id]');
+    if (nodeEl) cvGenerate(nodeEl.dataset.nodeId);
+  });
+  cvEl('cv-nodes').addEventListener('change', (e) => {
+    const field = e.target.dataset ? e.target.dataset.cvField : null;
+    if (!field) return;
+    const nodeEl = e.target.closest('[data-node-id]');
+    if (!nodeEl) return;
+    const n = cvNode(nodeEl.dataset.nodeId);
+    if (!n) return;
+    cvSetContent(n, { [field]: e.target.value });
+    cvRenderNodes();
+    cvMarkDirty();
+  });
+
+  cvEl('cv-sheetBody').addEventListener('change', (e) => {
+    if (e.target.dataset && e.target.dataset.sheetFile) {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      if (file.size > 2.5 * 1024 * 1024) { cvToast('图片太大了（上限 2.5MB），请压缩后再传'); return; }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const n = cvNode(cvSheetId);
+        if (!n) return;
+        cvSetContent(n, { imageDataUrl: reader.result, imageName: file.name });
+        cvRenderNodes();
+        cvRenderSheet();
+        cvMarkDirty();
+      };
+      reader.readAsDataURL(file);
+      return;
+    }
+    const field = e.target.dataset ? e.target.dataset.sheet : null;
+    if (field) cvSheetFieldChanged(field, e.target.value);
+  });
+  cvEl('cv-sheetBody').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-sheet-action]');
+    if (!btn || !cvSheetId) return;
+    if (btn.dataset.sheetAction === 'generate') cvGenerate(cvSheetId);
+    else if (btn.dataset.sheetAction === 'duplicate') cvDuplicateNode(cvSheetId);
+    else if (btn.dataset.sheetAction === 'delete') cvDeleteNode(cvSheetId);
+  });
+
+  cvEl('cv-wishList').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-wish-action]');
+    if (btn) cvWishAction(btn.dataset.wishAction, btn.dataset.wishId);
+  });
+
+  cvEl('cv-panelBody').addEventListener('click', (e) => {
+    const acct = e.target.closest('[data-acct-action]');
+    if (acct) { cvAccountAction(acct.dataset.acctAction, acct.dataset.acctId); return; }
+    const model = e.target.closest('[data-model-action]');
+    if (model) { cvModelAction(model.dataset.modelAction, model.dataset.modelId); return; }
+    const set = e.target.closest('[data-set-action]');
+    if (set) cvSettingsAction(set.dataset.setAction);
+  });
+})();
+
 </script>
 </body>
 </html>
