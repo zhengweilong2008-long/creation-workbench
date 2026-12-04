@@ -28,16 +28,23 @@ npm start     # 默认 http://0.0.0.0:3000
 
 ## 数据
 
-- 视频数据存在 `video.json`，生图数据存在 `image.json`；画布数据存在
-  `canvas.json`（节点/连线/视口）、`accounts.json`（账号池+调度规则）、
-  `models.json`（模型配置+代理设置）、`jobs.json`（生成任务+许愿记录）。
+- 视频数据存在 `video.json`，生图数据存在 `image.json`；画布为多项目存储：
+  `projects.json`（项目索引：名称/封面/成片进度）+ `canvases/<projectId>.json`
+  （每项目一份画布：节点/连线/编组/视口）。旧单画布 `canvas.json` 首次启动自动迁移为
+  第一个项目「未命名项目 1」（旧文件保留不删，可回滚）。另有 `accounts.json`
+  （账号池+调度规则）、`models.json`（模型配置+代理设置）、`jobs.json`（生成任务+许愿记录）。
+  合成成片/音频/上传素材/尾帧产物存在 `outputs/`（随机文件名，经 `/api/outputs/:file` 下载）。
   每次保存都是原子写（先写临时文件再改名）。
 - 每个区右上角“导出备份”可下载该区 JSON；“导入”可恢复该区。建议每周各导一份备份。
 - 环境变量：`PORT`（默认 3000，Uppcoder 会自己给），
   `VIDEO_DATA_FILE` / `IMAGE_DATA_FILE` / `CANVAS_DATA_FILE` / `ACCOUNTS_DATA_FILE` /
-  `MODELS_DATA_FILE` / `JOBS_DATA_FILE`（默认同目录同名 JSON），或 `DATA_DIR` 统一指定目录。
+  `MODELS_DATA_FILE` / `JOBS_DATA_FILE` / `PROJECTS_DATA_FILE`（默认同目录同名 JSON），
+  或 `DATA_DIR` 统一指定目录（`canvases/`、`outputs/` 也在其下；可用 `CANVASES_DIR` /
+  `OUTPUTS_DIR` 单独覆盖）。`FFMPEG_PATH` 可指定 ffmpeg 路径（默认系统 ffmpeg，
+  缺失时用 npm 依赖 `ffmpeg-static` 自带二进制）。`PUBLIC_BASE_URL`（可选）：部署公网地址，
+  视频续接抽尾帧时用作参考图 URL（不设则以 data URL 传给模型）。
 - 画布生成密钥（在 Uppcoder 环境变量里设置，**不要写进代码或聊天**）：
-  `DEEPSEEK_API_KEY`（DeepSeek 文本+许愿大脑）、`ZHIPU_API_KEY`（智谱生图/生视频）。
+  `DEEPSEEK_API_KEY`（DeepSeek 文本+许愿大脑）、`ZHIPU_API_KEY`（智谱生图/生视频/看图 GLM-4V/语音 GLM-TTS）。
   账号/模型里的 `credentialRef` 存的就是环境变量名，可改成别的名字。
 - 许愿大脑密钥（同样只放服务端环境变量）：大脑列表里每个 API 大脑的 `credentialRef`
   指向一个环境变量。预置：`MUSE_API_KEY`（Muse 账号 API，可选 `MUSE_API_BASE`/`MUSE_API_MODEL`
@@ -47,14 +54,21 @@ npm start     # 默认 http://0.0.0.0:3000
 - `ACCESS_TOKEN`（可选，强烈建议设置）：设置后所有写接口与生成/许愿接口要求请求头
   `x-access-token`；前端首次写入被拒时会弹窗让你输入令牌，只存在本机浏览器。
 - 接口：`GET /api/health`、`GET/POST /api/video/state`、`GET/POST /api/image/state`、
-  `GET/POST /api/canvas/state`、`GET/POST /api/accounts`、`PUT/DELETE /api/accounts/:id`、
+  `GET/POST /api/projects`、`PUT/DELETE /api/projects/:id`（改名/删项目连带删画布，列表带成片进度与封面）、
+  `GET/POST /api/canvas/state?projectId=`（无参数=第一个项目；保存回 `illegalEdges` 非法连线计数）、
+  `POST /api/upload`（base64 上传素材落 outputs）、`GET /api/outputs/:file`（产物下载，支持 Range）、
+  `GET/POST /api/accounts`、`PUT/DELETE /api/accounts/:id`、
   `GET/POST /api/models`、`PUT/DELETE /api/models/:id`、`GET/POST /api/scheduler/rules`、
   `POST /api/generate`、`GET /api/jobs`、`GET /api/jobs/:id`、
   `POST/GET /api/wish`（带 `plan` 字段为聊天直达）、`POST /api/wish/:id/confirm|undo|stop`、`GET/POST /api/agent/settings`（含可配置大脑列表 `planners`，只回 env 名+`hasCredential`）、`POST /api/agent/planners/:id/test`（大脑连通测试）、Muse 直连桥 `GET /api/agent/pending`、`POST /api/agent/wishes/:id/plan|fail`（全部走令牌门）。
 
 ## 画布区说明
 
-- 节点：文本/图像/视频/模型/压缩/分镜/账号。长按空白、右键或红色「＋」加节点；
+- 节点：文本/图像/视频/模型/压缩/分镜/账号/音频/视频合成/上传素材。长按空白、右键或红色「＋」加节点；
+  连线受上下游分支矩阵约束（视频续接/反推/合成、图片图生视频、合成只进不出等），非法连线保存时丢弃并计数、
+  生成与许愿执行时明确报错。视频合成节点按 `segmentOrder` 用 ffmpeg 真拼接上游视频段（统一转码后 concat，
+  上游音频作背景轨混入），成片落 `outputs/` 并回填总时长；音频节点走智谱 GLM-TTS（无密钥时 Edge TTS 兜底，
+  非官方接口）；文本节点接图片上游时走 GLM-4V 看图；视频节点接上游视频时抽尾帧续接。
   从右侧圆点拖线到目标节点任意位置松手即可连线（端口命中区 28px），点圆点再点
   目标节点也能连；点连线可改道/删除；双指捏合缩放；抓手模式只看不改。
 - 上游聚合：分镜贡献画面描述+台词，压缩贡献压缩后文本，文本/模型贡献结果或提示词；
@@ -83,6 +97,8 @@ npm start     # 默认 http://0.0.0.0:3000
 4. 端口：不用手动设，应用监听 `process.env.PORT`，Uppcoder 会注入；本机测试用 3000。
 5. 数据库：v1 不选。以后数据量大了再启用免费 Postgres，把两个 `readState`/`writeState` 换成数据库读写；TigerData 试用（26 天）到期前须把数据迁到 Neon 免费版。
 6. 在 Uppcoder 环境变量里设置 `DEEPSEEK_API_KEY`、`ZHIPU_API_KEY`、`ACCESS_TOKEN`（画布生成与写保护需要）。
+   依赖含 `ffmpeg-static`（合成拼接用，安装时下载约 30MB 二进制）；若平台装不上，可装系统 ffmpeg 并设 `FFMPEG_PATH`。
+   注意 `DATA_DIR` 持久化：`projects.json`/`canvases/`/`outputs/` 都在数据目录下，平台若重建容器需确认数据卷保留，否则项目与成片会丢。
 7. 部署完检查：
    - 打开应用给的 HTTPS 地址，应看到顶部“视频 / 生图 / 画布”三个页签；视频区 4 个项目，生图区 4 个项目，画布区有示例流。
    - `https://<你的地址>/api/health` 返回 `{"ok":true}`。

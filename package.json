@@ -10,5 +10,8 @@
     "start": "node server.js",
     "test": "node --test tests/*.test.js"
   },
+  "dependencies": {
+    "ffmpeg-static": "^5.2.0"
+  },
   "version": "1.0.0"
 }
