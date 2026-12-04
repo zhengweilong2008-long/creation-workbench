@@ -24,7 +24,7 @@ npm start     # 默认 http://0.0.0.0:3000
 
 健康检查：`curl http://localhost:3000/api/health` → `{"ok":true,...}`
 
-测试：`npm test`（node:test，调度/脱敏/许愿大脑/聚合/id 权威等 29 例）。
+测试：`npm test`（node:test，调度/脱敏/许愿大脑列表/聚合/id 权威等 35 例）。
 
 ## 数据
 
@@ -37,15 +37,20 @@ npm start     # 默认 http://0.0.0.0:3000
   `VIDEO_DATA_FILE` / `IMAGE_DATA_FILE` / `CANVAS_DATA_FILE` / `ACCOUNTS_DATA_FILE` /
   `MODELS_DATA_FILE` / `JOBS_DATA_FILE`（默认同目录同名 JSON），或 `DATA_DIR` 统一指定目录。
 - 画布生成密钥（在 Uppcoder 环境变量里设置，**不要写进代码或聊天**）：
-  `DEEPSEEK_API_KEY`（DeepSeek 文本+许愿规划兜底）、`ZHIPU_API_KEY`（智谱生图/生视频）、可选 `MUSE_API_BASE`/`MUSE_API_KEY`/`MUSE_API_MODEL`（Muse 账号 API 许愿大脑，OpenAI 兼容，如 muse2api；不设则跳过该规划器）。
+  `DEEPSEEK_API_KEY`（DeepSeek 文本+许愿大脑）、`ZHIPU_API_KEY`（智谱生图/生视频）。
   账号/模型里的 `credentialRef` 存的就是环境变量名，可改成别的名字。
+- 许愿大脑密钥（同样只放服务端环境变量）：大脑列表里每个 API 大脑的 `credentialRef`
+  指向一个环境变量。预置：`MUSE_API_KEY`（Muse 账号 API，可选 `MUSE_API_BASE`/`MUSE_API_MODEL`
+  覆盖其地址/模型，如 muse2api）、`DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、
+  `GEMINI_API_KEY`、`ZHIPU_API_KEY`（智谱 GLM 大脑）。自定义大脑可填任意环境变量名；
+  变量没设的大脑许愿时自动跳过并在日志里注明。
 - `ACCESS_TOKEN`（可选，强烈建议设置）：设置后所有写接口与生成/许愿接口要求请求头
   `x-access-token`；前端首次写入被拒时会弹窗让你输入令牌，只存在本机浏览器。
 - 接口：`GET /api/health`、`GET/POST /api/video/state`、`GET/POST /api/image/state`、
   `GET/POST /api/canvas/state`、`GET/POST /api/accounts`、`PUT/DELETE /api/accounts/:id`、
   `GET/POST /api/models`、`PUT/DELETE /api/models/:id`、`GET/POST /api/scheduler/rules`、
   `POST /api/generate`、`GET /api/jobs`、`GET /api/jobs/:id`、
-  `POST/GET /api/wish`（带 `plan` 字段为聊天直达）、`POST /api/wish/:id/confirm|undo|stop`、`GET/POST /api/agent/settings`、Muse 直连桥 `GET /api/agent/pending`、`POST /api/agent/wishes/:id/plan|fail`（全部走令牌门）。
+  `POST/GET /api/wish`（带 `plan` 字段为聊天直达）、`POST /api/wish/:id/confirm|undo|stop`、`GET/POST /api/agent/settings`（含可配置大脑列表 `planners`，只回 env 名+`hasCredential`）、`POST /api/agent/planners/:id/test`（大脑连通测试）、Muse 直连桥 `GET /api/agent/pending`、`POST /api/agent/wishes/:id/plan|fail`（全部走令牌门）。
 
 ## 画布区说明
 
@@ -59,10 +64,13 @@ npm start     # 默认 http://0.0.0.0:3000
   未绑定时走调度器：地区匹配 + 额度>0 + 未冷却 + 已启用，最少使用优先
   （可改按池子顺序/轮询/首选账号）；额度错误冷却到重置时间、鉴权错误冷却 24 小时、
   临时错误短冷却，失败自动换下一个账号整任务重跑；视频主平台全灭时一次性降级智谱。
-- 许愿：右侧抽屉（手机为底部抽屉）写一句话，大脑（默认 Muse 本人直连优先，超时兜底 Muse API → DeepSeek）规划建节点/连线/排分镜/整理布局/删节点/触发生成；大脑只出规划，生成走账号池；
+- 许愿：右侧抽屉（手机为底部抽屉）写一句话，大脑规划建节点/连线/排分镜/整理布局/删节点/触发生成；大脑只出规划，生成走账号池；
   先确认模式先出方案等你点确认，自动模式直接执行；生成按拓扑序逐个等完成；
   每次许愿留动作日志，执行前整图快照，「撤销本次」一键恢复。
-  代理设置（规划模型/默认模式/默认分镜帧数/系统指令）全部真实接线。
+- 许愿大脑可配置（设置面板「许愿大脑」区）：预置 Muse 直连 / Muse 账号 API / DeepSeek / OpenAI / Claude / Gemini / 智谱 GLM，
+  也可添加任意 OpenAI 兼容 API；列表顺序即优先级，按顺序依次尝试——直连超时、API 未配密钥/HTTP 错误/解析失败都记日志并自动切下一个，
+  全部失败许愿才标失败。每个大脑可启用/停用、上移/下移、编辑名称与接口、点「测试」验连通。`plannerUsed` 记录最终成功的大脑名。
+  代理设置（大脑列表/直连超时/默认模式/默认分镜帧数/系统指令）全部真实接线。
 
 ## 部署到 Uppcoder Spark（免费档）
 
