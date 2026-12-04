@@ -1201,6 +1201,477 @@ function handleJobs(req, res, id) {
   return sendJson(res, 200, { ok: true, jobs: data.jobs.slice(-50).reverse() });
 }
 
+// ---------------------------------------------------------------------------
+// 许愿代理：规划（严格 JSON）-> 服务端校验 -> 结构动作 -> 拓扑序生成 -> 快照撤销
+// ---------------------------------------------------------------------------
+const ACTION_TYPES = ['createNode', 'setNodeTitle', 'setNodePrompt', 'connectNodes', 'setNodePositions', 'triggerGeneration'];
+
+function buildPlanningPrompt(canvas, text, settings, accounts, models) {
+  const nodeLines = (canvas.nodes || []).map((n) => 'id=' + n.id + ' 类型=' + n.nodeType + ' 标题=' + n.title + ' 提示词=' + (n.prompt || ''));
+  const edgeLines = (canvas.edges || []).map((e) => e.source + ' -> ' + e.target);
+  const accountLines = (accounts || []).map((a) => 'id=' + a.id + ' 平台=' + a.platform + ' 名称=' + a.name + (a.enabled ? '' : '（已停用）'));
+  const modelLines = (models || []).filter((m) => m.enabled).map((m) => 'id=' + m.id + ' 供应商=' + m.provider + ' 名称=' + m.displayName);
+  const extra = settings && settings.systemPrompt ? '\n额外指令：' + settings.systemPrompt : '';
+  return '你是一个画布创作代理。根据用户的一句中文许愿，规划一组画布动作，并只输出严格 JSON，不要任何解释或代码块标记。\n'
+    + '输出格式：{"actions":[ ... ]}。每个动作的 type 只能是：createNode、setNodeTitle、setNodePrompt、connectNodes、setNodePositions、triggerGeneration。\n'
+    + 'createNode 字段：nodeType（text/image/video/model/compress/storyboard/account）、title、prompt、可选 position{x,y}、可选 ref（字符串别名，供后续动作引用新节点）、storyboard 节点需带 storyboard{shotNumber,description,dialogue,durationSeconds,referenceImage,groupId}、account 节点可带 accountId、model 节点可带 modelId、video 节点可带 platform（zhipu/dreamina/doubao/kaggle/modelscope/colab）。\n'
+    + 'setNodeTitle/setNodePrompt 字段：nodeId（已有节点 id）或 nodeRef（别名）、title/prompt。\n'
+    + 'connectNodes 字段：source/target（已有节点 id）或 sourceRef/targetRef（别名）。\n'
+    + 'setNodePositions 字段：positions[{nodeId 或 nodeRef, x, y}]。\n'
+    + 'triggerGeneration 字段：nodeId（已有节点 id）或 nodeRef（别名）。\n'
+    + '只能引用画布中已存在的节点 id 或本方案中 createNode 的 ref，不要虚构节点。\n'
+    + '默认分镜帧数：' + (settings ? settings.defaultFrameCount : 6) + '（需要分镜时默认生成这么多帧，用户另有要求时按用户要求）。\n'
+    + '现有画布节点：\n' + (nodeLines.length ? nodeLines.join('\n') : '（空）') + '\n'
+    + '现有连线：\n' + (edgeLines.length ? edgeLines.join('\n') : '（空）') + '\n'
+    + '可用账号：\n' + (accountLines.length ? accountLines.join('\n') : '（空）') + '\n'
+    + '可用模型：\n' + (modelLines.length ? modelLines.join('\n') : '（空）') + '\n'
+    + '用户许愿：' + text + extra;
+}
+
+function parsePlanText(text) {
+  const raw = String(text || '').trim();
+  const candidates = [raw];
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fenced) candidates.push(fenced[1].trim());
+  const first = raw.indexOf('{');
+  const last = raw.lastIndexOf('}');
+  if (first >= 0 && last > first) candidates.push(raw.slice(first, last + 1));
+  const arrFirst = raw.indexOf('[');
+  const arrLast = raw.lastIndexOf(']');
+  if (arrFirst >= 0 && arrLast > arrFirst) candidates.push(raw.slice(arrFirst, arrLast + 1));
+  for (const c of candidates) {
+    try {
+      const parsed = JSON.parse(c);
+      if (Array.isArray(parsed)) return parsed;
+      if (parsed && Array.isArray(parsed.actions)) return parsed.actions;
+    } catch (e) { /* 继续试下一个候选 */ }
+  }
+  throw new ProviderError('规划模型未返回可解析的 JSON 方案', 200, 'provider');
+}
+
+// 校验规划：未知引用/无效动作一律丢弃并记录原因（不静默）；引用只走显式 ref 表
+function validatePlan(rawActions, canvas) {
+  const actions = [];
+  const dropped = [];
+  const refs = new Map(); // ref -> nodeType
+  const existingIds = new Set((canvas.nodes || []).map((n) => n.id));
+  const existingType = new Map((canvas.nodes || []).map((n) => [n.id, n.nodeType]));
+  const edgeKeys = new Set((canvas.edges || []).map((e) => e.source + '->' + e.target));
+
+  function resolveTarget(rawId, rawRef) {
+    if (rawRef) {
+      return refs.has(rawRef) ? { nodeRef: rawRef } : null;
+    }
+    if (rawId) {
+      if (existingIds.has(rawId)) return { nodeId: rawId };
+      if (refs.has(rawId)) return { nodeRef: rawId };
+    }
+    return null;
+  }
+  function targetType(t) {
+    if (!t) return null;
+    return t.nodeId ? existingType.get(t.nodeId) : refs.get(t.nodeRef);
+  }
+  function targetKey(t) { return t.nodeId || ('ref:' + t.nodeRef); }
+
+  (rawActions || []).forEach((raw, index) => {
+    const type = raw && raw.type;
+    const drop = (reason) => dropped.push({ index, type: type || 'unknown', reason });
+    if (!ACTION_TYPES.includes(type)) { drop('未知动作类型：' + String(type)); return; }
+
+    if (type === 'createNode') {
+      if (!NODE_TYPES.includes(raw.nodeType)) { drop('未知节点类型：' + String(raw.nodeType)); return; }
+      const ref = raw.ref ? asStr(raw.ref, 64) : null;
+      if (ref && refs.has(ref)) { drop('ref 别名重复：' + ref); return; }
+      if (ref) refs.set(ref, raw.nodeType);
+      const title = asStr(raw.title, 200) || NODE_TYPE_LABELS[raw.nodeType];
+      const action = {
+        type, nodeType: raw.nodeType, title, prompt: asStr(raw.prompt, 20000),
+        position: raw.position && Number.isFinite(raw.position.x) && Number.isFinite(raw.position.y)
+          ? { x: raw.position.x, y: raw.position.y } : null,
+        ref,
+        storyboard: null,
+        accountId: raw.accountId ? asStr(raw.accountId, 100) : '',
+        modelId: raw.modelId ? asStr(raw.modelId, 100) : '',
+        platform: PLATFORMS.includes(raw.platform) ? raw.platform : '',
+        description: '新建' + NODE_TYPE_LABELS[raw.nodeType] + '节点「' + title + '」',
+      };
+      if (raw.nodeType === 'storyboard') {
+        const s = raw.storyboard || {};
+        action.storyboard = {
+          shotNumber: Math.max(1, Math.floor(clampNum(s.shotNumber, 1, 9999, 1))),
+          description: asStr(s.description, 4000),
+          dialogue: asStr(s.dialogue, 2000),
+          durationSeconds: clampNum(s.durationSeconds, 0.5, 600, 3),
+          referenceImage: s.referenceImage ? asStr(s.referenceImage, 2000) : null,
+          groupId: asStr(s.groupId, 100) || 'wish',
+        };
+      }
+      actions.push(action);
+      return;
+    }
+
+    if (type === 'setNodeTitle' || type === 'setNodePrompt') {
+      const t = resolveTarget(raw.nodeId, raw.nodeRef);
+      if (!t) { drop('引用了不存在的节点：' + String(raw.nodeRef || raw.nodeId || '（空）')); return; }
+      if (type === 'setNodeTitle') {
+        actions.push(Object.assign({ type, title: asStr(raw.title, 200), description: '改节点标题为「' + asStr(raw.title, 200) + '」' }, t));
+      } else {
+        actions.push(Object.assign({ type, prompt: asStr(raw.prompt, 20000), description: '改节点提示词' }, t));
+      }
+      return;
+    }
+
+    if (type === 'connectNodes') {
+      const s = resolveTarget(raw.source, raw.sourceRef);
+      const t = resolveTarget(raw.target, raw.targetRef);
+      if (!s || !t) { drop('连线端点不存在（source=' + String(raw.sourceRef || raw.source || '空') + ', target=' + String(raw.targetRef || raw.target || '空') + '）'); return; }
+      if (targetKey(s) === targetKey(t)) { drop('不能把节点连到自己'); return; }
+      const key = targetKey(s) + '->' + targetKey(t);
+      if (edgeKeys.has(key) || (s.nodeId && t.nodeId && edgeKeys.has(s.nodeId + '->' + t.nodeId))) { drop('连线已存在'); return; }
+      edgeKeys.add(key);
+      actions.push({
+        type,
+        sourceId: s.nodeId || null, sourceRef: s.nodeRef || null,
+        targetId: t.nodeId || null, targetRef: t.nodeRef || null,
+        description: '连线 ' + targetKey(s) + ' -> ' + targetKey(t),
+      });
+      return;
+    }
+
+    if (type === 'setNodePositions') {
+      const positions = [];
+      const list = Array.isArray(raw.positions) ? raw.positions : [];
+      list.forEach((p) => {
+        const t = p ? resolveTarget(p.nodeId, p.nodeRef) : null;
+        if (!t || !Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+          dropped.push({ index, type, reason: '位置条目引用了不存在的节点或坐标无效' });
+          return;
+        }
+        positions.push(Object.assign({ x: p.x, y: p.y }, t));
+      });
+      if (positions.length === 0) { drop('没有有效的位置条目'); return; }
+      actions.push({ type, positions, description: '调整 ' + positions.length + ' 个节点位置' });
+      return;
+    }
+
+    if (type === 'triggerGeneration') {
+      const t = resolveTarget(raw.nodeId, raw.nodeRef);
+      if (!t) { drop('引用了不存在的节点：' + String(raw.nodeRef || raw.nodeId || '（空）')); return; }
+      const nt = targetType(t);
+      if (!GENERATABLE.includes(nt)) { drop('该节点类型不支持生成：' + String(nt)); return; }
+      actions.push(Object.assign({ type, description: '触发节点生成' }, t));
+    }
+  });
+
+  return { actions, dropped };
+}
+
+function topoOrder(ids, edges) {
+  const idSet = new Set(ids);
+  const indeg = new Map(ids.map((id) => [id, 0]));
+  const adj = new Map(ids.map((id) => [id, []]));
+  for (const e of edges || []) {
+    if (idSet.has(e.source) && idSet.has(e.target) && e.source !== e.target) {
+      adj.get(e.source).push(e.target);
+      indeg.set(e.target, indeg.get(e.target) + 1);
+    }
+  }
+  const queue = ids.filter((id) => indeg.get(id) === 0);
+  const order = [];
+  while (queue.length) {
+    const id = queue.shift();
+    order.push(id);
+    for (const next of adj.get(id)) {
+      indeg.set(next, indeg.get(next) - 1);
+      if (indeg.get(next) === 0) queue.push(next);
+    }
+  }
+  const cycle = ids.filter((id) => !order.includes(id));
+  return { order, cycle };
+}
+
+async function plannerChat(store, promptText, opts) {
+  const modelsData = store.load('models', seedModels());
+  const settings = modelsData.agentSettings;
+  const model = (settings.modelId && modelsData.models.find((m) => m.id === settings.modelId && m.enabled))
+    || pickModel(modelsData.models, (m) => m.provider === 'deepseek');
+  const provider = model ? model.provider : 'deepseek';
+  if (provider === 'muse' || provider === 'dreamina') {
+    throw new ProviderError('规划模型供应商未接入真实调用，请在代理设置里换 DeepSeek 或智谱模型', 0, 'provider');
+  }
+  const keyInfo = resolveKey(null, model, providerPlatform(provider), provider, opts && opts.env);
+  if (!keyInfo.key) throw new ProviderError('未配置密钥：请在服务端环境变量设置 ' + (keyInfo.ref || 'DEEPSEEK_API_KEY') + ' 后重试', 0, 'auth');
+  return chatCompletion({
+    fetchImpl: (opts && opts.fetchImpl) || fetch, provider,
+    baseUrl: model && model.baseUrl, modelName: model && model.modelName,
+    apiKey: keyInfo.key, prompt: promptText,
+  });
+}
+
+function publicWish(wish) {
+  const out = Object.assign({}, wish);
+  out.hasSnapshot = !!wish.snapshot;
+  delete out.snapshot;
+  return out;
+}
+
+function updateWish(store, wishId, patch) {
+  const data = store.load('jobs', seedJobs());
+  const wish = data.wishes.find((w) => w.id === wishId);
+  if (!wish) return null;
+  Object.assign(wish, patch, { updatedAt: nowIso() });
+  store.save('jobs', data);
+  return wish;
+}
+
+function createWish(store, text, mode) {
+  const settings = store.load('models', seedModels()).agentSettings;
+  const data = store.load('jobs', seedJobs());
+  const wish = {
+    id: nextId(data, 'w'), text: asStr(text, 4000),
+    mode: mode === 'auto' || mode === 'confirm' ? mode : settings.defaultMode,
+    status: 'thinking', plan: [], results: [], error: null,
+    snapshot: null, stopRequested: false, undoneAt: null,
+    createdAt: nowIso(), updatedAt: nowIso(),
+  };
+  data.wishes.push(wish);
+  store.save('jobs', data);
+  return wish;
+}
+
+async function planWish(store, wishId, opts) {
+  const data = store.load('jobs', seedJobs());
+  const wish = data.wishes.find((w) => w.id === wishId);
+  if (!wish) return null;
+  try {
+    const canvas = store.load('canvas', seedCanvas());
+    const settings = store.load('models', seedModels()).agentSettings;
+    const accounts = store.load('accounts', seedAccounts()).accounts;
+    const models = store.load('models', seedModels()).models;
+    const prompt = buildPlanningPrompt(canvas, wish.text, settings, accounts, models);
+    const reply = await plannerChat(store, prompt, opts);
+    const rawActions = parsePlanText(reply);
+    const { actions, dropped } = validatePlan(rawActions, canvas);
+    const results = dropped.map((d) => ({
+      actionType: d.type, targetNodeId: null, outcome: 'skipped',
+      reason: '规划校验丢弃：' + d.reason, description: '',
+    }));
+    const fresh = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
+    if (fresh && fresh.stopRequested) {
+      return updateWish(store, wishId, { status: 'stopped', plan: actions, results });
+    }
+    updateWish(store, wishId, { plan: actions, results, error: null });
+    if (wish.mode === 'confirm') {
+      return updateWish(store, wishId, { status: 'awaitingConfirm' });
+    }
+    return executeWish(store, wishId, opts);
+  } catch (e) {
+    return updateWish(store, wishId, { status: 'failed', error: '规划失败：' + e.message });
+  }
+}
+
+async function executeWish(store, wishId, opts) {
+  const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
+  if (!wish) return null;
+  const canvasBefore = store.load('canvas', seedCanvas());
+  updateWish(store, wishId, { status: 'executing', snapshot: JSON.parse(JSON.stringify(canvasBefore)), error: null });
+
+  const canvas = store.load('canvas', seedCanvas());
+  const results = (store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId).results || []).slice();
+  const refMap = {};
+  let autoIndex = 0;
+  const baseX = canvas.nodes.reduce((mx, n) => Math.max(mx, n.position.x + n.size.width), 0) + 80;
+  const autoPos = () => {
+    const i = autoIndex++;
+    return { x: baseX + (i % 2) * 380, y: 80 + Math.floor(i / 2) * 300 };
+  };
+  const resolveId = (a) => a.nodeId || (a.nodeRef ? refMap[a.nodeRef] : null);
+  const pushResult = (actionType, targetNodeId, outcome, reason, description) => {
+    results.push({ actionType, targetNodeId: targetNodeId || null, outcome, reason: reason || '', description: description || '' });
+  };
+
+  // 结构动作先行
+  for (const action of wish.plan) {
+    if (action.type === 'triggerGeneration') continue;
+    try {
+      if (action.type === 'createNode') {
+        const content = {};
+        if (action.nodeType === 'storyboard' && action.storyboard) Object.assign(content, action.storyboard);
+        if (action.nodeType === 'account') content.accountId = action.accountId || '';
+        if (action.nodeType === 'model') content.modelId = action.modelId || '';
+        if (action.nodeType === 'video') content.platform = action.platform || 'zhipu';
+        if (action.nodeType === 'image') content.platform = action.platform || 'zhipu';
+        if (action.nodeType === 'compress') content.compressionLevel = 'standard';
+        const node = sanitizeNode({
+          id: 'tmp_wish', nodeType: action.nodeType, title: action.title,
+          prompt: action.prompt, position: action.position || autoPos(),
+          content, status: 'idle', result: null, error: null,
+        }, canvas, {}, new Set(canvas.nodes.map((n) => n.id)));
+        canvas.nodes.push(node);
+        if (action.ref) refMap[action.ref] = node.id;
+        pushResult('createNode', node.id, 'success', '', action.description);
+      } else if (action.type === 'setNodeTitle' || action.type === 'setNodePrompt') {
+        const id = resolveId(action);
+        const node = id ? findNode(canvas, id) : null;
+        if (!node) { pushResult(action.type, null, 'skipped', '目标节点不存在', action.description); continue; }
+        if (action.type === 'setNodeTitle') node.title = action.title;
+        else node.prompt = action.prompt;
+        pushResult(action.type, id, 'success', '', action.description);
+      } else if (action.type === 'connectNodes') {
+        const source = action.sourceId || (action.sourceRef ? refMap[action.sourceRef] : null);
+        const target = action.targetId || (action.targetRef ? refMap[action.targetRef] : null);
+        if (!source || !target || !findNode(canvas, source) || !findNode(canvas, target)) {
+          pushResult('connectNodes', null, 'skipped', '连线端点不存在', action.description); continue;
+        }
+        if (source === target) { pushResult('connectNodes', null, 'skipped', '不能把节点连到自己', action.description); continue; }
+        if (canvas.edges.some((e) => e.source === source && e.target === target)) {
+          pushResult('connectNodes', null, 'skipped', '连线已存在', action.description); continue;
+        }
+        canvas.edges.push({ id: nextId(canvas, 'e'), source, target });
+        pushResult('connectNodes', target, 'success', '', action.description);
+      } else if (action.type === 'setNodePositions') {
+        let moved = 0;
+        for (const p of action.positions) {
+          const id = p.nodeId || (p.nodeRef ? refMap[p.nodeRef] : null);
+          const node = id ? findNode(canvas, id) : null;
+          if (node) { node.position = { x: p.x, y: p.y }; moved++; }
+        }
+        pushResult('setNodePositions', null, moved ? 'success' : 'skipped', moved ? '' : '没有可移动的节点', action.description);
+      }
+    } catch (e) {
+      pushResult(action.type, null, 'failed', e.message, action.description);
+    }
+  }
+  store.save('canvas', canvas);
+  updateWish(store, wishId, { results });
+
+  // 生成动作：拓扑序执行，下游等上游完成；循环依赖直接判失败
+  const targets = [];
+  for (const action of wish.plan) {
+    if (action.type !== 'triggerGeneration') continue;
+    const id = resolveId(action);
+    if (id && !targets.includes(id)) targets.push(id);
+    else if (!id) pushResult('triggerGeneration', null, 'skipped', '目标节点不存在', action.description);
+  }
+  const freshCanvas = store.load('canvas', seedCanvas());
+  const { order, cycle } = topoOrder(targets, freshCanvas.edges);
+  const failedSet = new Set();
+  for (const id of cycle) {
+    failedSet.add(id);
+    pushResult('triggerGeneration', id, 'failed', '存在循环依赖，无法确定生成顺序', '');
+  }
+  let stopped = false;
+  for (const id of order) {
+    const cur = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
+    if (cur && cur.stopRequested) { stopped = true; break; }
+    const c2 = store.load('canvas', seedCanvas());
+    const blockedBy = upstreamNodes(c2, id).filter((n) => failedSet.has(n.id));
+    if (blockedBy.length) {
+      failedSet.add(id);
+      pushResult('triggerGeneration', id, 'skipped', '上游节点生成失败，已跳过', '');
+      updateWish(store, wishId, { results });
+      continue;
+    }
+    try {
+      const job = createJob(store, id);
+      const done = await executeJob(store, job.id, opts);
+      if (done && done.status === 'success') {
+        pushResult('triggerGeneration', id, 'success', '', '');
+      } else if (done && done.status === 'queued') {
+        pushResult('triggerGeneration', id, 'success', '已排队：' + (done.reason || '后端待接入'), '');
+      } else {
+        failedSet.add(id);
+        pushResult('triggerGeneration', id, 'failed', (done && done.error) || '生成失败', '');
+      }
+    } catch (e) {
+      failedSet.add(id);
+      pushResult('triggerGeneration', id, 'failed', e.message, '');
+    }
+    updateWish(store, wishId, { results });
+  }
+
+  const failedCount = results.filter((r) => r.outcome === 'failed').length;
+  return updateWish(store, wishId, {
+    status: stopped ? 'stopped' : 'completed',
+    results,
+    error: failedCount ? failedCount + ' 个动作失败，详见动作日志' : null,
+  });
+}
+
+function undoWish(store, wishId) {
+  const data = store.load('jobs', seedJobs());
+  const wish = data.wishes.find((w) => w.id === wishId);
+  if (!wish) throw new ProviderError('许愿不存在', 404, 'provider');
+  if (!wish.snapshot) throw new ProviderError('这次许愿没有可撤销的快照（可能还没执行）', 400, 'provider');
+  const current = store.load('canvas', seedCanvas());
+  const restored = JSON.parse(JSON.stringify(wish.snapshot));
+  // 计数器取两边最大值，避免撤销后重发已用过的 id
+  restored.counters = restored.counters || {};
+  for (const k of Object.keys(current.counters || {})) {
+    restored.counters[k] = Math.max(restored.counters[k] || 0, current.counters[k] || 0);
+  }
+  store.save('canvas', restored);
+  wish.undoneAt = nowIso();
+  wish.results.push({ actionType: 'undo', targetNodeId: null, outcome: 'success', reason: '已恢复到许愿执行前的画布', description: '撤销本次' });
+  wish.updatedAt = nowIso();
+  store.save('jobs', data);
+  return wish;
+}
+
+function handleWish(req, res, id, action) {
+  if (req.method === 'GET' && !id) {
+    const data = loadJobs();
+    return sendJson(res, 200, { ok: true, wishes: data.wishes.slice(-30).reverse().map(publicWish) });
+  }
+  if (req.method === 'GET' && id) {
+    const wish = loadJobs().wishes.find((w) => w.id === id);
+    if (!wish) return sendJson(res, 404, { ok: false, error: '许愿不存在' });
+    return sendJson(res, 200, { ok: true, wish: publicWish(wish) });
+  }
+  if (req.method === 'POST' && !id) {
+    return readBody(req, res, (body) => {
+      const text = asStr(body.text, 4000).trim();
+      if (!text) return sendJson(res, 400, { ok: false, error: '许愿文本不能为空' });
+      const wish = createWish(store, text, body.mode);
+      sendJson(res, 200, { ok: true, wish: publicWish(wish) });
+      setImmediate(() => {
+        planWish(store, wish.id).catch((e) => {
+          try { updateWish(store, wish.id, { status: 'failed', error: '规划失败：' + e.message }); } catch (e2) { /* 忽略 */ }
+        });
+      });
+    });
+  }
+  if (req.method === 'POST' && id && action === 'confirm') {
+    const wish = loadJobs().wishes.find((w) => w.id === id);
+    if (!wish) return sendJson(res, 404, { ok: false, error: '许愿不存在' });
+    if (wish.status !== 'awaitingConfirm') return sendJson(res, 400, { ok: false, error: '这次许愿不在待确认状态' });
+    sendJson(res, 200, { ok: true, wish: publicWish(updateWish(store, id, { status: 'executing' })) });
+    setImmediate(() => {
+      executeWish(store, id).catch((e) => {
+        try { updateWish(store, id, { status: 'failed', error: '执行失败：' + e.message }); } catch (e2) { /* 忽略 */ }
+      });
+    });
+    return;
+  }
+  if (req.method === 'POST' && id && action === 'undo') {
+    try {
+      const wish = undoWish(store, id);
+      return sendJson(res, 200, { ok: true, wish: publicWish(wish), state: publicCanvas(loadCanvas()) });
+    } catch (e) {
+      return sendJson(res, e.status || 400, { ok: false, error: e.message });
+    }
+  }
+  if (req.method === 'POST' && id && action === 'stop') {
+    const wish = loadJobs().wishes.find((w) => w.id === id);
+    if (!wish) return sendJson(res, 404, { ok: false, error: '许愿不存在' });
+    const patch = { stopRequested: true };
+    if (['thinking', 'awaitingConfirm'].includes(wish.status)) patch.status = 'stopped';
+    return sendJson(res, 200, { ok: true, wish: publicWish(updateWish(store, id, patch)) });
+  }
+  return sendJson(res, 405, { ok: false, error: '方法不支持' });
+}
+
 // __ROUTES_EXTRA__
 
 const server = http.createServer((req, res) => {
@@ -1230,6 +1701,11 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/jobs') return handleJobs(req, res, null);
   m = pathname.match(/^\/api\/jobs\/([^/]+)$/);
   if (m) return handleJobs(req, res, decodeURIComponent(m[1]));
+  if (pathname === '/api/wish') return handleWish(req, res, null, null);
+  m = pathname.match(/^\/api\/wish\/([^/]+)\/(confirm|undo|stop)$/);
+  if (m) return handleWish(req, res, decodeURIComponent(m[1]), m[2]);
+  m = pathname.match(/^\/api\/wish\/([^/]+)$/);
+  if (m) return handleWish(req, res, decodeURIComponent(m[1]), null);
   // __ROUTES_DISPATCH__
   res.writeHead(404);
   res.end('Not found');
@@ -1254,4 +1730,6 @@ module.exports = {
   selectCandidates, pinnedCheck, recordAttempt, resolveKey,
   chatCompletion, zhipuImage, zhipuVideo, planGeneration, jobKindForNode,
   createJob, executeJob, attemptSequence, updateNode, updateJob,
+  buildPlanningPrompt, parsePlanText, validatePlan, topoOrder,
+  createWish, planWish, executeWish, undoWish, publicWish, updateWish, plannerChat,
 };
