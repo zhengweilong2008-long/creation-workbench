@@ -662,6 +662,545 @@ function handleAgentSettings(req, res) {
   return sendJson(res, 405, { ok: false, error: '方法不支持' });
 }
 
+// ---------------------------------------------------------------------------
+// 调度器 v2：地区匹配 + 额度 + 冷却 + 健康，固定账号 fail-closed
+// ---------------------------------------------------------------------------
+class ProviderError extends Error {
+  constructor(message, status, kind) {
+    super(message);
+    this.status = status || 0;
+    this.kind = kind || null;
+  }
+}
+
+function classifyError(err) {
+  if (err && err.kind) return err.kind;
+  const status = (err && err.status) || 0;
+  const msg = String((err && err.message) || err || '').toLowerCase();
+  if (status === 429 || /quota|rate.?limit|额度|insufficient balance|余额不足|too many requests/.test(msg)) return 'quota';
+  if (status === 401 || status === 403 || /unauthorized|invalid api key|鉴权|authentication/.test(msg)) return 'auth';
+  if (status >= 500 || status === 0 || /fetch failed|network|econn|etimedout|socket|timeout|超时/.test(msg)) return 'transient';
+  return 'provider';
+}
+
+function cooldownUntilFor(kind, account, nowMs) {
+  if (kind === 'quota') {
+    const reset = account && account.quotaResetAt ? Date.parse(account.quotaResetAt) : NaN;
+    return nowIso(Number.isFinite(reset) && reset > nowMs ? reset : nowMs + 6 * 3600 * 1000);
+  }
+  if (kind === 'auth') return nowIso(nowMs + 24 * 3600 * 1000);
+  return nowIso(nowMs + 5 * 60 * 1000); // transient / provider：短冷却
+}
+
+function regionOk(account, platform, taskRegion) {
+  const allowed = PLATFORM_ALLOWED_REGIONS[platform];
+  if (allowed) {
+    if (!allowed.includes(account.region)) return false;
+    if (taskRegion && account.region !== taskRegion) return false;
+    return true;
+  }
+  if (taskRegion && account.region && account.region !== taskRegion) return false;
+  return true;
+}
+
+function accountUsable(account, platform, taskRegion, nowMs) {
+  if (!account.enabled) return false;
+  if (account.platform !== platform) return false;
+  if (!regionOk(account, platform, taskRegion)) return false;
+  if (account.quotaRemaining !== null && account.quotaRemaining !== undefined && account.quotaRemaining <= 0) return false;
+  if (account.cooldownUntil && Date.parse(account.cooldownUntil) > nowMs) return false;
+  return true;
+}
+
+function selectCandidates(accounts, opts) {
+  const nowMs = opts.nowMs === undefined ? Date.now() : opts.nowMs;
+  const tried = opts.tried || [];
+  const rules = opts.rules || { preferredAccountId: null, rotation: 'leastUsed' };
+  let pool = (accounts || []).filter((a) => accountUsable(a, opts.platform, opts.region || null, nowMs) && !tried.includes(a.id));
+  if (rules.rotation === 'leastUsed') {
+    pool = pool.slice().sort((x, y) => (x.callCount - y.callCount) || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+  } else if (rules.rotation === 'roundRobin' && pool.length > 1) {
+    const start = ((opts.rrCursor || 0) % pool.length + pool.length) % pool.length;
+    pool = pool.slice(start).concat(pool.slice(0, start));
+  }
+  // priority：保持账号池插入顺序
+  if (rules.preferredAccountId) {
+    const idx = pool.findIndex((a) => a.id === rules.preferredAccountId);
+    if (idx > 0) {
+      const [pref] = pool.splice(idx, 1);
+      pool.unshift(pref);
+    }
+  }
+  return pool;
+}
+
+// 固定账号校验：缺失/停用/平台不匹配/地区不匹配/额度耗尽/冷却中一律 fail-closed，绝不静默换号
+function pinnedCheck(account, platform, taskRegion, nowMs) {
+  const now = nowMs === undefined ? Date.now() : nowMs;
+  if (!account) return { ok: false, reason: '指定账号不存在（可能已被删除）' };
+  if (!account.enabled) return { ok: false, reason: '指定账号「' + account.name + '」已停用' };
+  if (account.platform !== platform) return { ok: false, reason: '指定账号平台不匹配（账号是 ' + account.platform + '，任务需要 ' + platform + '）' };
+  if (!regionOk(account, platform, taskRegion)) return { ok: false, reason: '指定账号出口地区不匹配（账号地区 ' + (account.region || '未设置') + '）' };
+  if (account.quotaRemaining !== null && account.quotaRemaining !== undefined && account.quotaRemaining <= 0) return { ok: false, reason: '指定账号「' + account.name + '」额度已用完' };
+  if (account.cooldownUntil && Date.parse(account.cooldownUntil) > now) return { ok: false, reason: '指定账号「' + account.name + '」冷却中（至 ' + account.cooldownUntil + '）' };
+  return { ok: true };
+}
+
+function recordAttempt(store, accountId, success, nowMs, errKind) {
+  const data = store.load('accounts', seedAccounts());
+  const account = data.accounts.find((a) => a.id === accountId);
+  if (!account) return;
+  account.callCount += 1;
+  account.lastUsedAt = nowIso(nowMs);
+  if (success) {
+    account.successCount += 1;
+    if (account.quotaRemaining !== null && account.quotaRemaining !== undefined) {
+      account.quotaRemaining = Math.max(0, account.quotaRemaining - 1);
+    }
+  } else {
+    account.failureCount += 1;
+    if (errKind) account.cooldownUntil = cooldownUntilFor(errKind, account, nowMs);
+    if (errKind === 'quota') account.quotaRemaining = 0;
+  }
+  store.save('accounts', data);
+}
+
+// ---------------------------------------------------------------------------
+// 供应商适配器（服务端调用；密钥只从环境变量读）
+// ---------------------------------------------------------------------------
+function defaultSleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+async function httpJson(fetchImpl, url, options) {
+  let res;
+  try {
+    res = await fetchImpl(url, options);
+  } catch (e) {
+    throw new ProviderError('网络请求失败：' + e.message, 0, 'transient');
+  }
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch (e) { /* 非 JSON 响应 */ }
+  if (!res.ok) {
+    const msg = (json && json.error && (json.error.message || json.error.code)) || (json && json.message) || text.slice(0, 200) || ('HTTP ' + res.status);
+    throw new ProviderError('供应商返回错误（HTTP ' + res.status + '）：' + msg, res.status);
+  }
+  return json;
+}
+
+async function chatCompletion(opts) {
+  const { fetchImpl, provider, baseUrl, modelName, apiKey, prompt } = opts;
+  if (provider === 'anthropic') {
+    const json = await httpJson(fetchImpl, (baseUrl || 'https://api.anthropic.com') + '/v1/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: modelName || 'claude-sonnet-4-5', max_tokens: 2048, messages: [{ role: 'user', content: prompt }] }),
+    });
+    const text = json && json.content && json.content[0] && json.content[0].text;
+    if (!text) throw new ProviderError('供应商未返回文本内容', 200, 'provider');
+    return text;
+  }
+  let base = baseUrl || '';
+  if (!base) {
+    if (provider === 'deepseek') base = 'https://api.deepseek.com';
+    else if (provider === 'zhipu') base = 'https://open.bigmodel.cn/api/paas/v4';
+    else throw new ProviderError('该模型未配置 baseUrl，无法调用', 0, 'provider');
+  }
+  const model = modelName || (provider === 'deepseek' ? 'deepseek-flash' : provider === 'zhipu' ? 'glm-4-flash' : '');
+  const json = await httpJson(fetchImpl, base.replace(/\/$/, '') + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+    body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }] }),
+  });
+  const text = json && json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content;
+  if (!text) throw new ProviderError('供应商未返回文本内容', 200, 'provider');
+  return text;
+}
+
+async function zhipuImage(opts) {
+  const base = (opts.baseUrl || 'https://open.bigmodel.cn/api/paas/v4').replace(/\/$/, '');
+  const json = await httpJson(opts.fetchImpl, base + '/images/generations', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + opts.apiKey },
+    body: JSON.stringify({ model: opts.modelName || 'cogview-3-flash', prompt: opts.prompt }),
+  });
+  const url = json && json.data && json.data[0] && json.data[0].url;
+  if (!url) throw new ProviderError('智谱生图未返回图片链接', 200, 'provider');
+  return url;
+}
+
+async function zhipuVideo(opts) {
+  const base = (opts.baseUrl || 'https://open.bigmodel.cn/api/paas/v4').replace(/\/$/, '');
+  const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + opts.apiKey };
+  const body = { model: opts.modelName || 'cogvideox-flash', prompt: opts.prompt };
+  if (opts.imageUrl && /^https?:\/\//.test(opts.imageUrl)) body.image_url = opts.imageUrl;
+  if (opts.durationSeconds) body.duration = opts.durationSeconds >= 8 ? 10 : 5;
+  const submit = await httpJson(opts.fetchImpl, base + '/videos/generations', {
+    method: 'POST', headers, body: JSON.stringify(body),
+  });
+  const taskId = submit && (submit.id || (submit.data && submit.data.id));
+  if (!taskId) throw new ProviderError('智谱视频提交未返回任务 id', 200, 'provider');
+  const pollMs = opts.pollMs || 5000;
+  const deadlineMs = opts.deadlineMs || 5 * 60 * 1000;
+  const sleep = opts.sleep || defaultSleep;
+  const started = Date.now();
+  for (;;) {
+    await sleep(pollMs);
+    const elapsed = Date.now() - started;
+    if (opts.onProgress) opts.onProgress(Math.min(90, Math.floor((elapsed / deadlineMs) * 90)));
+    const json = await httpJson(opts.fetchImpl, base + '/async-result/' + encodeURIComponent(taskId), { method: 'GET', headers });
+    const status = json && json.task_status;
+    if (status === 'SUCCESS') {
+      const url = json.video_result && json.video_result[0] && json.video_result[0].url;
+      if (!url) throw new ProviderError('智谱视频完成但未返回链接', 200, 'provider');
+      return url;
+    }
+    if (status === 'FAIL') throw new ProviderError('智谱视频生成失败', 200, 'provider');
+    if (elapsed > deadlineMs) throw new ProviderError('智谱视频生成超时（5 分钟未完成）', 0, 'transient');
+  }
+}
+
+function resolveKey(account, model, platform, provider, env) {
+  const e = env || process.env;
+  const refs = [
+    account && account.credentialRef,
+    model && model.credentialRef,
+    DEFAULT_ENV_BY_PLATFORM[platform],
+    DEFAULT_ENV_BY_PROVIDER[provider],
+  ].filter(Boolean);
+  for (const ref of refs) {
+    if (e[ref]) return { key: e[ref], ref };
+  }
+  return { key: '', ref: refs[0] || '' };
+}
+
+function providerPlatform(provider) {
+  if (provider === 'deepseek') return 'deepseek';
+  if (provider === 'zhipu') return 'zhipu';
+  if (provider === 'muse') return 'muse';
+  if (provider === 'dreamina') return 'dreamina';
+  return 'other';
+}
+
+function pickModel(models, predicate) {
+  return models.find((m) => m.enabled && predicate(m)) || null;
+}
+
+// 生成计划：平台/供应商/模型/提示词/参考图/时长/地区，全部从画布与配置推导
+function planGeneration(store, node, kind) {
+  const canvas = store.load('canvas', seedCanvas());
+  const modelsData = store.load('models', seedModels());
+  const models = modelsData.models;
+  const content = parseContent(node);
+  const plan = {
+    kind, platform: 'zhipu', provider: 'zhipu', model: null,
+    prompt: '', referenceImage: null, durationSeconds: null,
+    region: content.region || null, sourceText: '',
+  };
+  if (kind === 'text' || kind === 'model') {
+    plan.model = (content.modelId && models.find((m) => m.id === content.modelId))
+      || pickModel(models, (m) => m.provider === 'deepseek');
+    plan.provider = plan.model ? plan.model.provider : 'deepseek';
+    plan.platform = providerPlatform(plan.provider);
+    plan.prompt = node.prompt || upstreamText(canvas, node.id);
+  } else if (kind === 'compress') {
+    plan.model = (content.modelId && models.find((m) => m.id === content.modelId))
+      || pickModel(models, (m) => m.provider === 'deepseek');
+    plan.provider = plan.model ? plan.model.provider : 'deepseek';
+    plan.platform = providerPlatform(plan.provider);
+    plan.sourceText = (content.sourceText && content.sourceText.trim()) ? content.sourceText : upstreamText(canvas, node.id);
+    const level = COMPRESSION_LEVELS.includes(content.compressionLevel) ? content.compressionLevel : 'standard';
+    plan.prompt = COMPRESSION_INSTRUCTIONS[level] + '\n只输出压缩后的文字，不要解释。\n\n' + plan.sourceText;
+  } else if (kind === 'image') {
+    plan.platform = content.platform || 'zhipu';
+    plan.model = (content.modelId && models.find((m) => m.id === content.modelId))
+      || pickModel(models, (m) => m.provider === 'zhipu' && /cogview/i.test(m.modelName || ''));
+    plan.provider = plan.model ? plan.model.provider : 'zhipu';
+    plan.prompt = node.prompt || upstreamText(canvas, node.id);
+  } else if (kind === 'video') {
+    plan.platform = content.platform || 'zhipu';
+    plan.model = (content.videoModelId && models.find((m) => m.id === content.videoModelId))
+      || pickModel(models, (m) => m.provider === 'zhipu' && /cogvideo/i.test(m.modelName || ''));
+    plan.provider = plan.model ? plan.model.provider : 'zhipu';
+    plan.prompt = node.prompt || upstreamText(canvas, node.id);
+    plan.referenceImage = upstreamImage(canvas, node.id);
+    plan.durationSeconds = upstreamStoryboardDuration(canvas, node.id);
+  }
+  return plan;
+}
+
+function jobKindForNode(node, kindOverride) {
+  if (['text', 'image', 'video', 'compress'].includes(kindOverride)) return kindOverride;
+  if (node.nodeType === 'text') return 'text';
+  if (node.nodeType === 'model') return 'model';
+  if (node.nodeType === 'compress') return 'compress';
+  if (node.nodeType === 'image') return 'image';
+  if (node.nodeType === 'video') return 'video';
+  return null;
+}
+
+function updateNode(store, nodeId, mutate) {
+  const canvas = store.load('canvas', seedCanvas());
+  const node = findNode(canvas, nodeId);
+  if (!node) return null;
+  mutate(node);
+  store.save('canvas', canvas);
+  return node;
+}
+
+function updateJob(store, jobId, patch) {
+  const data = store.load('jobs', seedJobs());
+  const job = data.jobs.find((j) => j.id === jobId);
+  if (!job) return null;
+  Object.assign(job, patch, { updatedAt: nowIso() });
+  store.save('jobs', data);
+  return job;
+}
+
+function createJob(store, nodeId, kindOverride) {
+  const canvas = store.load('canvas', seedCanvas());
+  const node = findNode(canvas, nodeId);
+  if (!node) throw new ProviderError('节点不存在', 404, 'provider');
+  const kind = jobKindForNode(node, kindOverride);
+  if (!kind || !GENERATABLE.includes(node.nodeType)) throw new ProviderError('该节点类型不支持生成', 400, 'provider');
+  const plan = planGeneration(store, node, kind);
+  const data = store.load('jobs', seedJobs());
+  const job = {
+    id: nextId(data, 'j'), nodeId, kind, platform: plan.platform,
+    status: 'queued', progress: 0, attempts: 0, accountIdsTried: [],
+    accountId: null, attemptLog: [], result: null, error: null,
+    reason: null, degradedFrom: null, createdAt: nowIso(), updatedAt: nowIso(),
+  };
+  data.jobs.push(job);
+  store.save('jobs', data);
+  updateNode(store, nodeId, (n) => { n.status = 'running'; n.error = null; });
+  return job;
+}
+
+async function runAdapter(plan, apiKey, opts, onProgress) {
+  const fetchImpl = opts.fetchImpl || fetch;
+  const model = plan.model || {};
+  if (plan.kind === 'text' || plan.kind === 'model' || plan.kind === 'compress') {
+    if (plan.provider === 'muse' || plan.provider === 'dreamina') {
+      throw new ProviderError('该供应商暂未接入真实生成（待 Muse 驱动）', 0, 'provider');
+    }
+    return chatCompletion({
+      fetchImpl, provider: plan.provider, baseUrl: model.baseUrl,
+      modelName: model.modelName, apiKey, prompt: plan.prompt,
+    });
+  }
+  if (plan.kind === 'image') {
+    if (plan.platform !== 'zhipu') throw new ProviderError('该平台生图暂未接入真实生成', 0, 'provider');
+    return zhipuImage({ fetchImpl, baseUrl: model.baseUrl, modelName: model.modelName, apiKey, prompt: plan.prompt });
+  }
+  if (plan.kind === 'video') {
+    if (plan.platform !== 'zhipu') throw new ProviderError('该平台生视频暂未接入真实生成', 0, 'provider');
+    return zhipuVideo({
+      fetchImpl, baseUrl: model.baseUrl, modelName: model.modelName, apiKey,
+      prompt: plan.prompt, imageUrl: plan.referenceImage, durationSeconds: plan.durationSeconds,
+      pollMs: opts.pollMs, deadlineMs: opts.deadlineMs, sleep: opts.sleep, onProgress,
+    });
+  }
+  throw new ProviderError('未知生成类型', 0, 'provider');
+}
+
+function failJob(store, job, reason) {
+  updateJob(store, job.id, { status: 'failed', progress: 100, error: reason });
+  updateNode(store, job.nodeId, (n) => { n.status = 'failed'; n.error = reason; });
+  return store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
+}
+
+function succeedJob(store, job, plan, result, accountId) {
+  updateJob(store, job.id, { status: 'success', progress: 100, result, accountId, error: null });
+  updateNode(store, job.nodeId, (n) => {
+    n.status = 'success';
+    n.error = null;
+    n.result = result;
+    if (plan.kind === 'compress') {
+      const c = parseContent(n);
+      c.compressedText = result;
+      c.originalLength = (plan.sourceText || '').length;
+      c.resultLength = result.length;
+      n.content = serializeContent(c);
+    }
+    if (plan.kind === 'video') {
+      const c = parseContent(n);
+      const freshJob = store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
+      if (freshJob && freshJob.degradedFrom) c.accountNotice = '主平台不可用，已降级到智谱生成';
+      else if (freshJob && freshJob.attempts > 1) c.accountNotice = '已自动切换账号重试成功';
+      else delete c.accountNotice;
+      n.content = serializeContent(c);
+    }
+  });
+  return store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
+}
+
+// 一次生成尝试序列：固定账号 fail-closed；否则按调度顺序逐个尝试，失败换号整任务重跑
+async function attemptSequence(store, job, plan, pinnedId, opts, isDegrade) {
+  const nowMs = opts.nowMs === undefined ? Date.now() : opts.nowMs;
+  const accountsData = store.load('accounts', seedAccounts());
+  const accounts = accountsData.accounts;
+  const rules = accountsData.schedulerRules;
+  let candidates;
+  if (pinnedId && !isDegrade) {
+    const account = accounts.find((a) => a.id === pinnedId) || null;
+    const chk = pinnedCheck(account, plan.platform, plan.region, nowMs);
+    if (!chk.ok) return { ok: false, pinned: true, reason: '指定账号不可用：' + chk.reason };
+    candidates = [account];
+  } else {
+    const freshJob = store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
+    candidates = selectCandidates(accounts, {
+      platform: plan.platform, region: plan.region, rules,
+      tried: freshJob ? freshJob.accountIdsTried : [], nowMs, rrCursor: accountsData.rrCursor,
+    });
+    if (rules.rotation === 'roundRobin' && candidates.length > 0) {
+      const fresh = store.load('accounts', seedAccounts());
+      fresh.rrCursor = (fresh.rrCursor || 0) + 1;
+      store.save('accounts', fresh);
+    }
+  }
+  if (candidates.length === 0) {
+    const anyPlatform = accounts.some((a) => a.platform === plan.platform);
+    return {
+      ok: false,
+      reason: anyPlatform
+        ? '没有可用的 ' + plan.platform + ' 账号（可能额度用完、冷却中、已停用或地区不匹配）'
+        : '账号池里没有 ' + plan.platform + ' 平台的账号',
+    };
+  }
+  let lastError = null;
+  let sawNoKey = null;
+  for (const account of candidates) {
+    const keyInfo = resolveKey(account, plan.model, plan.platform, plan.provider, opts.env);
+    if (!keyInfo.key) {
+      sawNoKey = keyInfo.ref;
+      const data = store.load('jobs', seedJobs());
+      const j = data.jobs.find((x) => x.id === job.id);
+      j.attemptLog.push({ accountId: account.id, accountName: account.name, outcome: 'no-key', reason: '未配置密钥：环境变量 ' + (keyInfo.ref || '（无）') + ' 为空' });
+      j.updatedAt = nowIso();
+      store.save('jobs', data);
+      continue;
+    }
+    const data = store.load('jobs', seedJobs());
+    const j = data.jobs.find((x) => x.id === job.id);
+    j.attempts += 1;
+    j.accountIdsTried.push(account.id);
+    j.accountId = account.id;
+    j.status = 'running';
+    j.progress = Math.max(j.progress, 10);
+    j.updatedAt = nowIso();
+    store.save('jobs', data);
+    try {
+      const result = await runAdapter(plan, keyInfo.key, opts, (p) => {
+        updateJob(store, job.id, { progress: Math.max(10, p) });
+      });
+      recordAttempt(store, account.id, true, opts.nowMs === undefined ? Date.now() : opts.nowMs, null);
+      const d2 = store.load('jobs', seedJobs());
+      const j2 = d2.jobs.find((x) => x.id === job.id);
+      j2.attemptLog.push({ accountId: account.id, accountName: account.name, outcome: 'success', reason: '' });
+      store.save('jobs', d2);
+      return { ok: true, result, accountId: account.id };
+    } catch (err) {
+      const kind = classifyError(err);
+      recordAttempt(store, account.id, false, opts.nowMs === undefined ? Date.now() : opts.nowMs, kind);
+      const d2 = store.load('jobs', seedJobs());
+      const j2 = d2.jobs.find((x) => x.id === job.id);
+      j2.attemptLog.push({ accountId: account.id, accountName: account.name, outcome: kind, reason: err.message });
+      store.save('jobs', d2);
+      lastError = err;
+      if (pinnedId && !isDegrade) {
+        return { ok: false, pinned: true, reason: '指定账号调用失败：' + err.message };
+      }
+    }
+  }
+  const triedJob = store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
+  const triedNames = (triedJob ? triedJob.attemptLog : []).map((a) => a.accountName + '（' + a.outcome + '）').join('、');
+  if (sawNoKey && !lastError) {
+    return { ok: false, reason: '未配置密钥：请在服务端环境变量设置 ' + sawNoKey + ' 后重试' };
+  }
+  return {
+    ok: false,
+    reason: '所有可用账号都失败了' + (triedNames ? '（已试：' + triedNames + '）' : '') + (lastError ? '；最后错误：' + lastError.message : ''),
+  };
+}
+
+async function executeJob(store, jobId, opts) {
+  const o = opts || {};
+  const data = store.load('jobs', seedJobs());
+  const job = data.jobs.find((j) => j.id === jobId);
+  if (!job) return null;
+  if (['success', 'failed'].includes(job.status)) return job;
+  const canvas = store.load('canvas', seedCanvas());
+  const node = findNode(canvas, job.nodeId);
+  if (!node) return failJob(store, job, '节点已被删除');
+  const plan = planGeneration(store, node, job.kind);
+
+  // GPU / 登录态平台：诚实排队，等 Muse 驱动（第二阶段）
+  if (GPU_PLATFORMS.includes(plan.platform)) {
+    updateJob(store, job.id, { status: 'queued', reason: 'GPU 后端待接入（Muse 驱动）' });
+    updateNode(store, job.nodeId, (n) => { n.status = 'running'; n.error = 'GPU 后端待接入（Muse 驱动），任务已排队'; });
+    return store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
+  }
+  if (LOGIN_STUB_PLATFORMS.includes(plan.platform) || plan.provider === 'muse' || plan.provider === 'dreamina') {
+    updateJob(store, job.id, { status: 'queued', reason: '平台登录态后端待接入（Muse 驱动）' });
+    updateNode(store, job.nodeId, (n) => { n.status = 'running'; n.error = '平台登录态后端待接入（Muse 驱动），任务已排队'; });
+    return store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
+  }
+  if (plan.kind === 'compress' && !plan.sourceText.trim()) {
+    return failJob(store, job, '没有可压缩的文本：请填写原文或连接上游节点');
+  }
+  if (plan.kind !== 'compress' && !plan.prompt.trim()) {
+    return failJob(store, job, '提示词为空：请填写节点提示词或连接上游节点');
+  }
+
+  updateJob(store, job.id, { status: 'running', progress: 5, platform: plan.platform });
+  const pinnedId = findPinnedAccountId(canvas, job.nodeId);
+  let res = await attemptSequence(store, job, plan, pinnedId, o, false);
+  if (res.ok) return succeedJob(store, job, plan, res.result, res.accountId);
+
+  // 降级：视频主平台全灭 -> 一次性降级智谱（固定账号不降级，fail-closed）
+  if (!res.pinned && plan.kind === 'video' && VIDEO_FALLBACK[plan.platform]) {
+    const fallbackPlatform = VIDEO_FALLBACK[plan.platform];
+    const modelsData = store.load('models', seedModels());
+    const fallbackPlan = Object.assign({}, plan, {
+      platform: fallbackPlatform, provider: 'zhipu',
+      model: pickModel(modelsData.models, (m) => m.provider === 'zhipu' && /cogvideo/i.test(m.modelName || '')),
+    });
+    updateJob(store, job.id, { degradedFrom: plan.platform });
+    const res2 = await attemptSequence(store, job, fallbackPlan, null, o, true);
+    if (res2.ok) return succeedJob(store, job, fallbackPlan, res2.result, res2.accountId);
+    return failJob(store, job, res.reason + '；降级到智谱也失败：' + res2.reason);
+  }
+  return failJob(store, job, res.reason);
+}
+
+function handleGenerate(req, res) {
+  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '方法不支持' });
+  return readBody(req, res, (body) => {
+    try {
+      const job = createJob(store, asStr(body.nodeId, 100), body.kind);
+      sendJson(res, 200, { ok: true, jobId: job.id, job });
+      setImmediate(() => {
+        executeJob(store, job.id).catch((e) => {
+          try { failJob(store, job, '生成执行异常：' + e.message); } catch (e2) { /* 忽略 */ }
+        });
+      });
+    } catch (e) {
+      sendJson(res, e.status || 400, { ok: false, error: e.message });
+    }
+  });
+}
+
+function handleJobs(req, res, id) {
+  if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: '方法不支持' });
+  const data = loadJobs();
+  if (id) {
+    const job = data.jobs.find((j) => j.id === id);
+    if (!job) return sendJson(res, 404, { ok: false, error: '任务不存在' });
+    return sendJson(res, 200, { ok: true, job });
+  }
+  return sendJson(res, 200, { ok: true, jobs: data.jobs.slice(-50).reverse() });
+}
+
 // __ROUTES_EXTRA__
 
 const server = http.createServer((req, res) => {
@@ -687,6 +1226,10 @@ const server = http.createServer((req, res) => {
   if (m) return handleModels(req, res, decodeURIComponent(m[1]));
   if (pathname === '/api/scheduler/rules') return handleSchedulerRules(req, res);
   if (pathname === '/api/agent/settings') return handleAgentSettings(req, res);
+  if (pathname === '/api/generate') return handleGenerate(req, res);
+  if (pathname === '/api/jobs') return handleJobs(req, res, null);
+  m = pathname.match(/^\/api\/jobs\/([^/]+)$/);
+  if (m) return handleJobs(req, res, decodeURIComponent(m[1]));
   // __ROUTES_DISPATCH__
   res.writeHead(404);
   res.end('Not found');
@@ -707,4 +1250,8 @@ module.exports = {
   maskAccount, maskModel, sanitizeAccountInput, sanitizeModelInput,
   sanitizeAgentSettings, sanitizeSchedulerRules, isAuthorized,
   NODE_TYPES, PLATFORMS, PROVIDERS, PLATFORM_ALLOWED_REGIONS, GENERATABLE,
+  ProviderError, classifyError, cooldownUntilFor, regionOk, accountUsable,
+  selectCandidates, pinnedCheck, recordAttempt, resolveKey,
+  chatCompletion, zhipuImage, zhipuVideo, planGeneration, jobKindForNode,
+  createJob, executeJob, attemptSequence, updateNode, updateJob,
 };
