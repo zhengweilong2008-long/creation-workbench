@@ -1140,7 +1140,9 @@ async function executeJob(store, jobId, opts) {
     updateNode(store, job.nodeId, (n) => { n.status = 'running'; n.error = 'GPU 后端待接入（Muse 驱动），任务已排队'; });
     return store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
   }
-  if (LOGIN_STUB_PLATFORMS.includes(plan.platform) || plan.provider === 'muse' || plan.provider === 'dreamina') {
+  // 视频类登录态平台（即梦/豆包/Muse）不直接排队：先走尝试序列，全灭后降级智谱（见下方降级逻辑）
+  const videoDegradable = plan.kind === 'video' && !!VIDEO_FALLBACK[plan.platform];
+  if (!videoDegradable && (LOGIN_STUB_PLATFORMS.includes(plan.platform) || plan.provider === 'muse' || plan.provider === 'dreamina')) {
     updateJob(store, job.id, { status: 'queued', reason: '平台登录态后端待接入（Muse 驱动）' });
     updateNode(store, job.nodeId, (n) => { n.status = 'running'; n.error = '平台登录态后端待接入（Muse 驱动），任务已排队'; });
     return store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);

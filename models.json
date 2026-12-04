@@ -1,0 +1,47 @@
+{
+  "models": [
+    {
+      "id": "m_seed_deepseek",
+      "provider": "deepseek",
+      "displayName": "DeepSeek Flash",
+      "modelName": "deepseek-flash",
+      "baseUrl": "https://api.deepseek.com",
+      "credentialRef": "DEEPSEEK_API_KEY",
+      "enabled": true
+    },
+    {
+      "id": "m_seed_zhipu_image",
+      "provider": "zhipu",
+      "displayName": "智谱 CogView-3-Flash（生图）",
+      "modelName": "cogview-3-flash",
+      "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
+      "credentialRef": "ZHIPU_API_KEY",
+      "enabled": true
+    },
+    {
+      "id": "m_seed_zhipu_video",
+      "provider": "zhipu",
+      "displayName": "智谱 CogVideoX-Flash（生视频）",
+      "modelName": "cogvideox-flash",
+      "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
+      "credentialRef": "ZHIPU_API_KEY",
+      "enabled": true
+    },
+    {
+      "id": "m_seed_zhipu_chat",
+      "provider": "zhipu",
+      "displayName": "智谱 GLM-4-Flash（文本）",
+      "modelName": "glm-4-flash",
+      "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
+      "credentialRef": "ZHIPU_API_KEY",
+      "enabled": true
+    }
+  ],
+  "agentSettings": {
+    "modelId": "m_seed_deepseek",
+    "defaultMode": "confirm",
+    "defaultFrameCount": 6,
+    "systemPrompt": ""
+  },
+  "counters": {}
+}
