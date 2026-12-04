@@ -16,12 +16,16 @@ function makeAccount(over) {
   }, over || {});
 }
 
-function makeStore(canvasOver, accountsOver) {
+function makeStore(canvasOver, accountsOver, settingsOver) {
   const canvas = Object.assign(S.seedCanvas(), canvasOver || {});
   const accounts = S.seedAccounts();
   if (accountsOver) Object.assign(accounts, accountsOver);
+  const models = S.seedModels();
+  // 旧用例语义：规划走 DeepSeek 假 fetch；新用例显式传 settingsOver 覆盖优先级
+  models.agentSettings.plannerPriority = ['deepseek'];
+  if (settingsOver) Object.assign(models.agentSettings, settingsOver);
   return S.createMemoryStore({
-    canvas, accounts, models: S.seedModels(), jobs: S.seedJobs(),
+    canvas, accounts, models, jobs: S.seedJobs(),
   });
 }
 
@@ -385,6 +389,171 @@ test('wish confirm mode waits, then executes on confirm path', async () => {
   const executed = await S.executeWish(store, wish.id, fastOpts(fetchImpl));
   assert.equal(executed.status, 'completed');
   assert.equal(store.load('canvas', S.seedCanvas()).nodes.length, 5);
+});
+
+// ---------------------------------------------------------------------------
+// 许愿大脑：Muse 直连桥 / Muse API / 聊天直达 / 新动作
+// ---------------------------------------------------------------------------
+test('bridge: planWish waits in awaitingPlan; pending context complete; bridge plan executes', async () => {
+  const store = makeStore(null, null, { plannerPriority: ['muse-bridge', 'deepseek'], bridgeTimeoutSec: 120 });
+  const wish = S.createWish(store, '加一个文本节点并生成', 'auto');
+  const waiting = await S.planWish(store, wish.id, { fetchImpl: fakeFetch(), env: ENV, nowMs: NOW });
+  assert.equal(waiting.status, 'awaitingPlan');
+  assert.equal(waiting.plannerStage, 'muse-bridge');
+  assert.equal(Date.parse(waiting.planDeadline), NOW + 120 * 1000);
+  assert.ok(waiting.plannerLog.some((l) => l.planner === 'muse-bridge' && l.event === 'awaiting'));
+
+  const ctx = S.buildPendingContext(store, waiting);
+  assert.equal(ctx.wish.text, '加一个文本节点并生成');
+  assert.ok(ctx.canvas.nodes.some((n) => n.id === 'n_seed_1'));
+  assert.ok(ctx.canvas.edges.length >= 3);
+  assert.ok(ctx.accounts.some((a) => a.id === 'a_seed_zhipu'));
+  assert.ok(ctx.models.some((m) => m.provider === 'deepseek'));
+  assert.equal(ctx.settings.defaultFrameCount, 6);
+  assert.match(ctx.actionVocabulary, /deleteNode/);
+  assert.match(ctx.actionVocabulary, /autoLayout/);
+  assert.match(ctx.planningPrompt, /加一个文本节点并生成/);
+  assert.ok(!JSON.stringify(ctx).includes('test-key')); // 上下文不带密钥
+
+  const done = await S.submitBridgePlan(store, wish.id, [
+    { type: 'createNode', nodeType: 'text', title: '桥建的文本', ref: 't1', prompt: '写一句台词' },
+    { type: 'triggerGeneration', nodeRef: 't1' },
+  ], fastOpts(fakeFetch()));
+  assert.equal(done.status, 'completed');
+  assert.equal(done.plannerUsed, 'muse-bridge');
+  assert.ok(done.plannerLog.some((l) => l.planner === 'muse-bridge' && l.event === 'planned'));
+  const node = store.load('canvas', S.seedCanvas()).nodes.find((n) => n.title === '桥建的文本');
+  assert.equal(node.result, '生成结果文本');
+  await assert.rejects(() => S.submitBridgePlan(store, wish.id, [], fastOpts(fakeFetch())), /不在等待/);
+});
+
+test('bridge: timeout falls back to deepseek with log trail', async () => {
+  const store = makeStore(null, null, { plannerPriority: ['muse-bridge', 'muse-api', 'deepseek'], bridgeTimeoutSec: 30 });
+  const wish = S.createWish(store, '加个文本节点', 'confirm');
+  await S.planWish(store, wish.id, { fetchImpl: fakeFetch(), env: ENV, nowMs: NOW });
+  // 未超时：检查不动它
+  assert.equal(await S.checkBridgeTimeouts(store, { fetchImpl: fakeFetch(), env: ENV, nowMs: NOW + 1000 }), 0);
+  const plan = { actions: [{ type: 'createNode', nodeType: 'text', title: '兜底建的', ref: 't1', prompt: 'x' }] };
+  const fetchImpl = fakeFetch({
+    planner: () => jsonResponse(200, { choices: [{ message: { content: JSON.stringify(plan) } }] }),
+  });
+  const advanced = await S.checkBridgeTimeouts(store, { fetchImpl, env: ENV, nowMs: NOW + 31000 });
+  assert.equal(advanced, 1);
+  const after = store.load('jobs', S.seedJobs()).wishes.find((w) => w.id === wish.id);
+  assert.equal(after.status, 'awaitingConfirm');
+  assert.equal(after.plannerUsed, 'deepseek');
+  assert.ok(after.plannerLog.some((l) => l.event === 'timeout'));
+  assert.ok(after.plannerLog.some((l) => l.planner === 'muse-api' && l.event === 'skipped'));
+  assert.ok(after.plannerLog.some((l) => l.planner === 'deepseek' && l.event === 'planned'));
+});
+
+test('planner priority order: muse-api skipped when unconfigured; deepseek-first never waits', async () => {
+  const plan = { actions: [{ type: 'createNode', nodeType: 'text', title: '顺序节点', ref: 't1', prompt: 'x' }] };
+  const fetchImpl = fakeFetch({
+    planner: () => jsonResponse(200, { choices: [{ message: { content: JSON.stringify(plan) } }] }),
+  });
+  const store1 = makeStore(null, null, { plannerPriority: ['muse-api', 'deepseek'] });
+  const w1 = S.createWish(store1, '加节点', 'confirm');
+  const done1 = await S.planWish(store1, w1.id, { fetchImpl, env: ENV, nowMs: NOW });
+  assert.equal(done1.plannerUsed, 'deepseek');
+  assert.deepEqual(done1.plannerLog.map((l) => l.planner + ':' + l.event), ['muse-api:skipped', 'deepseek:planned']);
+
+  const store2 = makeStore(null, null, { plannerPriority: ['deepseek', 'muse-bridge'] });
+  const w2 = S.createWish(store2, '加节点', 'confirm');
+  const done2 = await S.planWish(store2, w2.id, { fetchImpl, env: ENV, nowMs: NOW });
+  assert.equal(done2.status, 'awaitingConfirm'); // 没有进入 awaitingPlan
+  assert.equal(done2.plannerUsed, 'deepseek');
+  assert.ok(!done2.plannerLog.some((l) => l.event === 'awaiting'));
+});
+
+test('muse-api planner: configured env routes to muse-spark chat completions', async () => {
+  const store = makeStore(null, null, { plannerPriority: ['muse-api', 'deepseek'] });
+  const plan = { actions: [{ type: 'createNode', nodeType: 'text', title: 'API 建的', ref: 't1', prompt: 'x' }] };
+  let seenUrl = '';
+  let seenModel = '';
+  const fetchImpl = async (url, options) => {
+    seenUrl = url;
+    seenModel = JSON.parse(options.body).model;
+    return jsonResponse(200, { choices: [{ message: { content: JSON.stringify(plan) } }] });
+  };
+  const wish = S.createWish(store, '加节点', 'confirm');
+  const done = await S.planWish(store, wish.id, { fetchImpl, env: { MUSE_API_BASE: 'http://localhost:18610/v1', MUSE_API_KEY: 'k' }, nowMs: NOW });
+  assert.equal(done.plannerUsed, 'muse-api');
+  assert.equal(seenUrl, 'http://localhost:18610/v1/chat/completions');
+  assert.equal(seenModel, 'muse-spark');
+});
+
+test('chat-direct plan: createWishFromPlan executes with plannerUsed muse-chat', async () => {
+  const store = makeStore();
+  const done = await S.createWishFromPlan(store, '把分镜1改名', 'auto', [
+    { type: 'setNodeTitle', nodeId: 'n_seed_4', title: '开场分镜' },
+  ], fastOpts(fakeFetch()));
+  assert.equal(done.status, 'completed');
+  assert.equal(done.plannerUsed, 'muse-chat');
+  assert.ok(done.plannerLog.some((l) => l.event === 'direct'));
+  const node = store.load('canvas', S.seedCanvas()).nodes.find((n) => n.id === 'n_seed_4');
+  assert.equal(node.title, '开场分镜');
+});
+
+test('deleteNode + deleteEdge execute; undo restores node and edges', async () => {
+  const store = makeStore();
+  const before = store.load('canvas', S.seedCanvas());
+  const done = await S.createWishFromPlan(store, '删掉生参考图节点和分镜连线', 'auto', [
+    { type: 'deleteEdge', edgeId: 'e_seed_3' },
+    { type: 'deleteNode', nodeId: 'n_seed_2' },
+    { type: 'setNodeTitle', nodeId: 'n_seed_2', title: '不该生效' },
+  ], fastOpts(fakeFetch()));
+  assert.equal(done.status, 'completed');
+  const canvas = store.load('canvas', S.seedCanvas());
+  assert.ok(!canvas.nodes.some((n) => n.id === 'n_seed_2'));
+  assert.ok(!canvas.edges.some((e) => e.source === 'n_seed_2' || e.target === 'n_seed_2'));
+  assert.ok(!canvas.edges.some((e) => e.id === 'e_seed_3'));
+  assert.equal(canvas.edges.length, 0); // e_seed_1/e_seed_2 随节点删除，e_seed_3 被显式删
+  assert.ok(done.results.some((r) => r.actionType === 'setNodeTitle' && r.outcome === 'skipped')); // 删后引用被校验丢弃
+
+  S.undoWish(store, done.id);
+  const restored = store.load('canvas', S.seedCanvas());
+  assert.equal(restored.nodes.length, before.nodes.length);
+  assert.equal(restored.edges.length, before.edges.length);
+  assert.ok(restored.nodes.some((n) => n.id === 'n_seed_2'));
+  assert.ok(restored.edges.some((e) => e.id === 'e_seed_3'));
+});
+
+test('autoLayout: layered positions with zero overlap, undo restores', async () => {
+  const store = makeStore();
+  const canvas = store.load('canvas', S.seedCanvas());
+  canvas.nodes.forEach((n) => { n.position = { x: 100, y: 100 }; }); // 全部叠在一起
+  store.save('canvas', canvas);
+  const done = await S.createWishFromPlan(store, '整理画布', 'auto', [
+    { type: 'autoLayout' },
+  ], fastOpts(fakeFetch()));
+  assert.equal(done.status, 'completed');
+  const after = store.load('canvas', S.seedCanvas());
+  const rects = after.nodes.map((n) => ({ id: n.id, x1: n.position.x, y1: n.position.y, x2: n.position.x + n.size.width, y2: n.position.y + n.size.height }));
+  for (let i = 0; i < rects.length; i++) {
+    for (let j = i + 1; j < rects.length; j++) {
+      const a = rects[i];
+      const b = rects[j];
+      const overlap = a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2;
+      assert.equal(overlap, false, a.id + ' 与 ' + b.id + ' 重叠');
+    }
+  }
+  // 分层：上游文本节点在视频节点左侧
+  const text = after.nodes.find((n) => n.id === 'n_seed_1');
+  const video = after.nodes.find((n) => n.id === 'n_seed_3');
+  assert.ok(text.position.x < video.position.x);
+  S.undoWish(store, done.id);
+  const restored = store.load('canvas', S.seedCanvas());
+  assert.ok(restored.nodes.every((n) => n.position.x === 100 && n.position.y === 100));
+});
+
+test('settings sanitize: plannerPriority filtered/deduped, bridgeTimeoutSec clamped', () => {
+  const s = S.sanitizeAgentSettings({ plannerPriority: ['deepseek', 'bogus', 'deepseek', 'muse-bridge'], bridgeTimeoutSec: 99999 }, null);
+  assert.deepEqual(s.plannerPriority, ['deepseek', 'muse-bridge']);
+  assert.equal(s.bridgeTimeoutSec, 3600);
+  const s2 = S.sanitizeAgentSettings({ plannerPriority: [] }, null);
+  assert.deepEqual(s2.plannerPriority, ['muse-bridge', 'muse-api', 'deepseek']);
+  assert.equal(s2.bridgeTimeoutSec, 120);
 });
 
 // ---------------------------------------------------------------------------

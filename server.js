@@ -185,7 +185,7 @@ function seedModels() {
       { id: 'm_seed_zhipu_video', provider: 'zhipu', displayName: '智谱 CogVideoX-Flash（生视频）', modelName: 'cogvideox-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
       { id: 'm_seed_zhipu_chat', provider: 'zhipu', displayName: '智谱 GLM-4-Flash（文本）', modelName: 'glm-4-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
     ],
-    agentSettings: { modelId: 'm_seed_deepseek', defaultMode: 'confirm', defaultFrameCount: 6, systemPrompt: '' },
+    agentSettings: { modelId: 'm_seed_deepseek', defaultMode: 'confirm', defaultFrameCount: 6, systemPrompt: '', plannerPriority: ['muse-bridge', 'muse-api', 'deepseek'], bridgeTimeoutSec: 120 },
     counters: {},
   };
 }
@@ -452,13 +452,33 @@ function sanitizeModelInput(raw, existing) {
   return out;
 }
 
+// 许愿大脑（规划器）：muse-bridge=Muse 本人直连接单；muse-api=Muse 账号 API；deepseek=现有模型兜底
+const PLANNERS = ['muse-bridge', 'muse-api', 'deepseek'];
+const PLANNER_LABELS = { 'muse-bridge': 'Muse 直连', 'muse-api': 'Muse API', deepseek: 'DeepSeek', 'muse-chat': 'Muse（聊天直达）' };
+const DEFAULT_PLANNER_PRIORITY = ['muse-bridge', 'muse-api', 'deepseek'];
+
+function sanitizePlannerPriority(raw, existing) {
+  const base = Array.isArray(existing) && existing.length ? existing : DEFAULT_PLANNER_PRIORITY;
+  if (!Array.isArray(raw)) return base.slice();
+  const seen = new Set();
+  const out = [];
+  for (const p of raw) {
+    if (PLANNERS.includes(p) && !seen.has(p)) { seen.add(p); out.push(p); }
+  }
+  return out.length ? out : base.slice();
+}
+
 function sanitizeAgentSettings(raw, existing) {
-  const out = Object.assign({ modelId: null, defaultMode: 'confirm', defaultFrameCount: 6, systemPrompt: '' }, existing || {});
+  const out = Object.assign({ modelId: null, defaultMode: 'confirm', defaultFrameCount: 6, systemPrompt: '', plannerPriority: DEFAULT_PLANNER_PRIORITY.slice(), bridgeTimeoutSec: 120 }, existing || {});
+  out.plannerPriority = sanitizePlannerPriority(out.plannerPriority, DEFAULT_PLANNER_PRIORITY);
+  out.bridgeTimeoutSec = Math.floor(clampNum(out.bridgeTimeoutSec, 5, 3600, 120));
   if (!raw || typeof raw !== 'object') return out;
   if (raw.modelId !== undefined) out.modelId = raw.modelId ? asStr(raw.modelId, 100) : null;
   if (raw.defaultMode !== undefined) out.defaultMode = raw.defaultMode === 'auto' ? 'auto' : 'confirm';
   if (raw.defaultFrameCount !== undefined) out.defaultFrameCount = Math.floor(clampNum(raw.defaultFrameCount, 1, 30, 6));
   if (raw.systemPrompt !== undefined) out.systemPrompt = asStr(raw.systemPrompt, 4000);
+  if (raw.plannerPriority !== undefined) out.plannerPriority = sanitizePlannerPriority(raw.plannerPriority, out.plannerPriority);
+  if (raw.bridgeTimeoutSec !== undefined) out.bridgeTimeoutSec = Math.floor(clampNum(raw.bridgeTimeoutSec, 5, 3600, 120));
   return out;
 }
 
@@ -1206,7 +1226,19 @@ function handleJobs(req, res, id) {
 // ---------------------------------------------------------------------------
 // 许愿代理：规划（严格 JSON）-> 服务端校验 -> 结构动作 -> 拓扑序生成 -> 快照撤销
 // ---------------------------------------------------------------------------
-const ACTION_TYPES = ['createNode', 'setNodeTitle', 'setNodePrompt', 'connectNodes', 'setNodePositions', 'triggerGeneration'];
+const ACTION_TYPES = ['createNode', 'setNodeTitle', 'setNodePrompt', 'connectNodes', 'setNodePositions', 'triggerGeneration', 'deleteNode', 'deleteEdge', 'autoLayout'];
+
+// 动作词表说明（规划提示词与直连桥 pending 上下文共用同一份，避免两边漂移）
+const ACTION_VOCABULARY = '每个动作的 type 只能是：createNode、setNodeTitle、setNodePrompt、connectNodes、setNodePositions、triggerGeneration、deleteNode、deleteEdge、autoLayout。\n'
+  + 'createNode 字段：nodeType（text/image/video/model/compress/storyboard/account）、title、prompt、可选 position{x,y}、可选 ref（字符串别名，供后续动作引用新节点）、storyboard 节点需带 storyboard{shotNumber,description,dialogue,durationSeconds,referenceImage,groupId}、account 节点可带 accountId、model 节点可带 modelId、video 节点可带 platform（zhipu/dreamina/doubao/kaggle/modelscope/colab）。\n'
+  + 'setNodeTitle/setNodePrompt 字段：nodeId（已有节点 id）或 nodeRef（别名）、title/prompt。\n'
+  + 'connectNodes 字段：source/target（已有节点 id）或 sourceRef/targetRef（别名）。\n'
+  + 'setNodePositions 字段：positions[{nodeId 或 nodeRef, x, y}]。\n'
+  + 'triggerGeneration 字段：nodeId（已有节点 id）或 nodeRef（别名）。\n'
+  + 'deleteNode 字段：nodeId（已有节点 id）或 nodeRef（别名）；删除节点会连带删除与它相连的连线。\n'
+  + 'deleteEdge 字段：edgeId（已有连线 id），或 source/target（已有节点 id）或 sourceRef/targetRef（别名）组成的连线两端。\n'
+  + 'autoLayout 无字段：按连线依赖分层自动排布全部节点位置（整理画布时用它，不要逐个 setNodePositions 猜坐标）。\n'
+  + '只能引用画布中已存在的节点 id 或本方案中 createNode 的 ref，不要虚构节点；已删除的节点不要再引用。';
 
 function buildPlanningPrompt(canvas, text, settings, accounts, models) {
   const nodeLines = (canvas.nodes || []).map((n) => 'id=' + n.id + ' 类型=' + n.nodeType + ' 标题=' + n.title + ' 提示词=' + (n.prompt || ''));
@@ -1215,13 +1247,7 @@ function buildPlanningPrompt(canvas, text, settings, accounts, models) {
   const modelLines = (models || []).filter((m) => m.enabled).map((m) => 'id=' + m.id + ' 供应商=' + m.provider + ' 名称=' + m.displayName);
   const extra = settings && settings.systemPrompt ? '\n额外指令：' + settings.systemPrompt : '';
   return '你是一个画布创作代理。根据用户的一句中文许愿，规划一组画布动作，并只输出严格 JSON，不要任何解释或代码块标记。\n'
-    + '输出格式：{"actions":[ ... ]}。每个动作的 type 只能是：createNode、setNodeTitle、setNodePrompt、connectNodes、setNodePositions、triggerGeneration。\n'
-    + 'createNode 字段：nodeType（text/image/video/model/compress/storyboard/account）、title、prompt、可选 position{x,y}、可选 ref（字符串别名，供后续动作引用新节点）、storyboard 节点需带 storyboard{shotNumber,description,dialogue,durationSeconds,referenceImage,groupId}、account 节点可带 accountId、model 节点可带 modelId、video 节点可带 platform（zhipu/dreamina/doubao/kaggle/modelscope/colab）。\n'
-    + 'setNodeTitle/setNodePrompt 字段：nodeId（已有节点 id）或 nodeRef（别名）、title/prompt。\n'
-    + 'connectNodes 字段：source/target（已有节点 id）或 sourceRef/targetRef（别名）。\n'
-    + 'setNodePositions 字段：positions[{nodeId 或 nodeRef, x, y}]。\n'
-    + 'triggerGeneration 字段：nodeId（已有节点 id）或 nodeRef（别名）。\n'
-    + '只能引用画布中已存在的节点 id 或本方案中 createNode 的 ref，不要虚构节点。\n'
+    + '输出格式：{"actions":[ ... ]}。' + ACTION_VOCABULARY + '\n'
     + '默认分镜帧数：' + (settings ? settings.defaultFrameCount : 6) + '（需要分镜时默认生成这么多帧，用户另有要求时按用户要求）。\n'
     + '现有画布节点：\n' + (nodeLines.length ? nodeLines.join('\n') : '（空）') + '\n'
     + '现有连线：\n' + (edgeLines.length ? edgeLines.join('\n') : '（空）') + '\n'
@@ -1258,15 +1284,19 @@ function validatePlan(rawActions, canvas) {
   const refs = new Map(); // ref -> nodeType
   const existingIds = new Set((canvas.nodes || []).map((n) => n.id));
   const existingType = new Map((canvas.nodes || []).map((n) => [n.id, n.nodeType]));
+  const existingTitle = new Map((canvas.nodes || []).map((n) => [n.id, n.title]));
   const edgeKeys = new Set((canvas.edges || []).map((e) => e.source + '->' + e.target));
+  const edgeById = new Map((canvas.edges || []).map((e) => [e.id, e]));
+  const deletedIds = new Set(); // 本方案已删的已有节点，后续引用一律无效
+  const deletedRefs = new Set(); // 本方案已删的新建节点别名
 
   function resolveTarget(rawId, rawRef) {
     if (rawRef) {
-      return refs.has(rawRef) ? { nodeRef: rawRef } : null;
+      return refs.has(rawRef) && !deletedRefs.has(rawRef) ? { nodeRef: rawRef } : null;
     }
     if (rawId) {
-      if (existingIds.has(rawId)) return { nodeId: rawId };
-      if (refs.has(rawId)) return { nodeRef: rawId };
+      if (existingIds.has(rawId)) return deletedIds.has(rawId) ? null : { nodeId: rawId };
+      if (refs.has(rawId)) return deletedRefs.has(rawId) ? null : { nodeRef: rawId };
     }
     return null;
   }
@@ -1363,6 +1393,52 @@ function validatePlan(rawActions, canvas) {
       const nt = targetType(t);
       if (!GENERATABLE.includes(nt)) { drop('该节点类型不支持生成：' + String(nt)); return; }
       actions.push(Object.assign({ type, description: '触发节点生成' }, t));
+      return;
+    }
+
+    if (type === 'deleteNode') {
+      const t = resolveTarget(raw.nodeId, raw.nodeRef);
+      if (!t) { drop('要删除的节点不存在：' + String(raw.nodeRef || raw.nodeId || '（空）')); return; }
+      if (t.nodeId) deletedIds.add(t.nodeId);
+      else deletedRefs.add(t.nodeRef);
+      // 连带移除与该节点相关的连线键，后续连线校验按删后状态算
+      for (const key of Array.from(edgeKeys)) {
+        const [s, tg] = key.split('->');
+        if (s === targetKey(t) || tg === targetKey(t)) edgeKeys.delete(key);
+      }
+      const label = t.nodeId ? (existingTitle.get(t.nodeId) || t.nodeId) : t.nodeRef;
+      actions.push(Object.assign({ type, description: '删除节点「' + label + '」' }, t));
+      return;
+    }
+
+    if (type === 'deleteEdge') {
+      if (raw.edgeId) {
+        const edge = edgeById.get(asStr(raw.edgeId, 100));
+        if (!edge) { drop('要删除的连线不存在：' + String(raw.edgeId)); return; }
+        if (deletedIds.has(edge.source) || deletedIds.has(edge.target)) { drop('该连线的端点已被删除'); return; }
+        edgeKeys.delete(edge.source + '->' + edge.target);
+        actions.push({ type, edgeId: edge.id, sourceId: edge.source, sourceRef: null, targetId: edge.target, targetRef: null, description: '删除连线 ' + edge.source + ' -> ' + edge.target });
+        return;
+      }
+      const s = resolveTarget(raw.source, raw.sourceRef);
+      const t = resolveTarget(raw.target, raw.targetRef);
+      if (!s || !t) { drop('要删除的连线端点不存在'); return; }
+      const key = targetKey(s) + '->' + targetKey(t);
+      const plainKey = s.nodeId && t.nodeId ? s.nodeId + '->' + t.nodeId : null;
+      if (!edgeKeys.has(key) && !(plainKey && edgeKeys.has(plainKey))) { drop('要删除的连线不存在：' + key); return; }
+      edgeKeys.delete(key);
+      if (plainKey) edgeKeys.delete(plainKey);
+      actions.push({
+        type, edgeId: null,
+        sourceId: s.nodeId || null, sourceRef: s.nodeRef || null,
+        targetId: t.nodeId || null, targetRef: t.nodeRef || null,
+        description: '删除连线 ' + targetKey(s) + ' -> ' + targetKey(t),
+      });
+      return;
+    }
+
+    if (type === 'autoLayout') {
+      actions.push({ type, description: '自动整理画布布局' });
     }
   });
 
@@ -1393,6 +1469,56 @@ function topoOrder(ids, edges) {
   return { order, cycle };
 }
 
+// 自动排布：按连线依赖分层（上游在左、下游在右），列宽取本层最大节点宽 + 间距，
+// 列内按节点高逐个堆叠，保证任意两个节点矩形不重叠；循环依赖节点排到最后几层。
+function autoLayoutCanvas(canvas) {
+  const nodes = canvas.nodes || [];
+  if (!nodes.length) return 0;
+  const ids = nodes.map((n) => n.id);
+  const idSet = new Set(ids);
+  const preds = new Map(ids.map((id) => [id, []]));
+  for (const e of canvas.edges || []) {
+    if (idSet.has(e.source) && idSet.has(e.target) && e.source !== e.target) preds.get(e.target).push(e.source);
+  }
+  const layer = new Map();
+  let progress = true;
+  while (progress) {
+    progress = false;
+    for (const id of ids) {
+      if (layer.has(id)) continue;
+      const ps = preds.get(id);
+      if (ps.every((p) => layer.has(p))) {
+        layer.set(id, ps.length ? Math.max(...ps.map((p) => layer.get(p))) + 1 : 0);
+        progress = true;
+      }
+    }
+  }
+  // 循环依赖残留：逐个排到已有最大层之后
+  let maxLayer = layer.size ? Math.max(...layer.values()) : -1;
+  for (const id of ids) {
+    if (!layer.has(id)) { maxLayer += 1; layer.set(id, maxLayer); }
+  }
+  const byLayer = new Map();
+  for (const n of nodes) {
+    const l = layer.get(n.id);
+    if (!byLayer.has(l)) byLayer.set(l, []);
+    byLayer.get(l).push(n);
+  }
+  const layers = Array.from(byLayer.keys()).sort((a, b) => a - b);
+  let x = 60;
+  for (const l of layers) {
+    const col = byLayer.get(l).slice().sort((a, b) => (a.position.y - b.position.y) || (a.position.x - b.position.x));
+    const colWidth = Math.max(...col.map((n) => n.size.width));
+    let y = 60;
+    for (const n of col) {
+      n.position = { x, y };
+      y += n.size.height + 44;
+    }
+    x += colWidth + 90;
+  }
+  return nodes.length;
+}
+
 async function plannerChat(store, promptText, opts) {
   const modelsData = store.load('models', seedModels());
   const settings = modelsData.agentSettings;
@@ -1408,6 +1534,19 @@ async function plannerChat(store, promptText, opts) {
     fetchImpl: (opts && opts.fetchImpl) || fetch, provider,
     baseUrl: model && model.baseUrl, modelName: model && model.modelName,
     apiKey: keyInfo.key, prompt: promptText,
+  });
+}
+
+// Muse 账号 API 规划：OpenAI 兼容接口（muse2api 一类），只出文本规划，不走生成
+async function museApiChat(promptText, opts) {
+  const env = (opts && opts.env) || process.env;
+  const base = env.MUSE_API_BASE || '';
+  const key = env.MUSE_API_KEY || '';
+  if (!base || !key) throw new ProviderError('未配置 MUSE_API_BASE / MUSE_API_KEY', 0, 'auth');
+  return chatCompletion({
+    fetchImpl: (opts && opts.fetchImpl) || fetch, provider: 'openai',
+    baseUrl: base, modelName: env.MUSE_API_MODEL || 'muse-spark',
+    apiKey: key, prompt: promptText,
   });
 }
 
@@ -1434,6 +1573,7 @@ function createWish(store, text, mode) {
     id: nextId(data, 'w'), text: asStr(text, 4000),
     mode: mode === 'auto' || mode === 'confirm' ? mode : settings.defaultMode,
     status: 'thinking', plan: [], results: [], error: null,
+    plannerUsed: null, plannerLog: [], plannerStage: null, planDeadline: null,
     snapshot: null, stopRequested: false, undoneAt: null,
     createdAt: nowIso(), updatedAt: nowIso(),
   };
@@ -1442,35 +1582,183 @@ function createWish(store, text, mode) {
   return wish;
 }
 
-async function planWish(store, wishId, opts) {
+// 规划日志：哪个大脑接的单、是否兜底切换，都记在这里（前端许愿卡展示）
+function plannerLog(store, wishId, planner, event, detail, nowMs) {
   const data = store.load('jobs', seedJobs());
   const wish = data.wishes.find((w) => w.id === wishId);
   if (!wish) return null;
-  try {
-    const canvas = store.load('canvas', seedCanvas());
-    const settings = store.load('models', seedModels()).agentSettings;
-    const accounts = store.load('accounts', seedAccounts()).accounts;
-    const models = store.load('models', seedModels()).models;
-    const prompt = buildPlanningPrompt(canvas, wish.text, settings, accounts, models);
-    const reply = await plannerChat(store, prompt, opts);
-    const rawActions = parsePlanText(reply);
-    const { actions, dropped } = validatePlan(rawActions, canvas);
-    const results = dropped.map((d) => ({
-      actionType: d.type, targetNodeId: null, outcome: 'skipped',
-      reason: '规划校验丢弃：' + d.reason, description: '',
-    }));
-    const fresh = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
-    if (fresh && fresh.stopRequested) {
-      return updateWish(store, wishId, { status: 'stopped', plan: actions, results });
-    }
-    updateWish(store, wishId, { plan: actions, results, error: null });
-    if (wish.mode === 'confirm') {
-      return updateWish(store, wishId, { status: 'awaitingConfirm' });
-    }
-    return executeWish(store, wishId, opts);
-  } catch (e) {
-    return updateWish(store, wishId, { status: 'failed', error: '规划失败：' + e.message });
+  wish.plannerLog = wish.plannerLog || [];
+  wish.plannerLog.push({ at: nowIso(nowMs), planner, event, detail: detail || '' });
+  wish.updatedAt = nowIso(nowMs);
+  store.save('jobs', data);
+  return wish;
+}
+
+function wishPlanningPrompt(store, wish) {
+  const canvas = store.load('canvas', seedCanvas());
+  const settings = store.load('models', seedModels()).agentSettings;
+  const accounts = store.load('accounts', seedAccounts()).accounts;
+  const models = store.load('models', seedModels()).models;
+  return buildPlanningPrompt(canvas, wish.text, settings, accounts, models);
+}
+
+// 接受一份规划（所有大脑共用）：校验 -> 记 plannerUsed -> confirm 等确认 / auto 待执行
+function acceptPlan(store, wishId, rawActions, plannerName, opts) {
+  const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
+  if (!wish) return null;
+  const canvas = store.load('canvas', seedCanvas());
+  const { actions, dropped } = validatePlan(rawActions, canvas);
+  const results = dropped.map((d) => ({
+    actionType: d.type, targetNodeId: null, outcome: 'skipped',
+    reason: '规划校验丢弃：' + d.reason, description: '',
+  }));
+  plannerLog(store, wishId, plannerName, 'planned', '由' + (PLANNER_LABELS[plannerName] || plannerName) + '规划，共 ' + actions.length + ' 个动作' + (dropped.length ? '，校验丢弃 ' + dropped.length + ' 个' : ''), opts && opts.nowMs);
+  if (wish.stopRequested) {
+    return { wish: updateWish(store, wishId, { status: 'stopped', plan: actions, results, plannerUsed: plannerName, plannerStage: plannerName, planDeadline: null }), execute: false };
   }
+  updateWish(store, wishId, { plan: actions, results, error: null, plannerUsed: plannerName, plannerStage: plannerName, planDeadline: null });
+  if (wish.mode === 'confirm') {
+    return { wish: updateWish(store, wishId, { status: 'awaitingConfirm' }), execute: false };
+  }
+  return { wish: store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId), execute: true };
+}
+
+// 试一个规划器：done=true 表示已规划/已进入等待，不再往下试；done=false 表示失败或跳过，继续下一个
+async function tryPlanner(store, wishId, planner, opts) {
+  const o = opts || {};
+  const nowMs = o.nowMs === undefined ? Date.now() : o.nowMs;
+  const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
+  if (!wish) return { done: true, wish: null };
+  if (wish.stopRequested) return { done: true, wish: updateWish(store, wishId, { status: 'stopped', planDeadline: null }) };
+
+  if (planner === 'muse-bridge') {
+    const settings = store.load('models', seedModels()).agentSettings;
+    const deadline = nowIso(nowMs + (settings.bridgeTimeoutSec || 120) * 1000);
+    plannerLog(store, wishId, 'muse-bridge', 'awaiting', '等待 Muse 接单规划（' + (settings.bridgeTimeoutSec || 120) + ' 秒内未接单自动兜底）', nowMs);
+    const w = updateWish(store, wishId, { status: 'awaitingPlan', plannerStage: 'muse-bridge', planDeadline: deadline });
+    return { done: true, wish: w };
+  }
+
+  if (planner === 'muse-api') {
+    const env = o.env || process.env;
+    if (!env.MUSE_API_BASE || !env.MUSE_API_KEY) {
+      plannerLog(store, wishId, 'muse-api', 'skipped', '未配置 MUSE_API_BASE / MUSE_API_KEY，跳过', nowMs);
+      return { done: false, reason: 'Muse API 未配置' };
+    }
+    try {
+      const reply = await museApiChat(wishPlanningPrompt(store, wish), o);
+      const accepted = acceptPlan(store, wishId, parsePlanText(reply), 'muse-api', o);
+      if (accepted.execute) return { done: true, wish: await executeWish(store, wishId, o) };
+      return { done: true, wish: accepted.wish };
+    } catch (e) {
+      plannerLog(store, wishId, 'muse-api', 'failed', 'Muse API 规划失败：' + e.message, nowMs);
+      return { done: false, reason: e.message };
+    }
+  }
+
+  // deepseek：现有规划实现兜底
+  try {
+    const reply = await plannerChat(store, wishPlanningPrompt(store, wish), o);
+    const accepted = acceptPlan(store, wishId, parsePlanText(reply), 'deepseek', o);
+    if (accepted.execute) return { done: true, wish: await executeWish(store, wishId, o) };
+    return { done: true, wish: accepted.wish };
+  } catch (e) {
+    plannerLog(store, wishId, 'deepseek', 'failed', 'DeepSeek 规划失败：' + e.message, nowMs);
+    return { done: false, reason: e.message };
+  }
+}
+
+async function runPlannerChain(store, wishId, planners, opts) {
+  const reasons = [];
+  for (const planner of planners) {
+    const r = await tryPlanner(store, wishId, planner, opts);
+    if (r.done) return r.wish;
+    reasons.push((PLANNER_LABELS[planner] || planner) + '：' + r.reason);
+  }
+  return updateWish(store, wishId, { status: 'failed', planDeadline: null, error: '所有规划器都失败了（' + reasons.join('；') + '）' });
+}
+
+async function planWish(store, wishId, opts) {
+  const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
+  if (!wish) return null;
+  const settings = store.load('models', seedModels()).agentSettings;
+  const priority = sanitizePlannerPriority(settings.plannerPriority, DEFAULT_PLANNER_PRIORITY);
+  return runPlannerChain(store, wishId, priority, opts);
+}
+
+// 直连桥超时：切到优先级里桥后面的规划器继续
+async function advanceAfterBridgeTimeout(store, wishId, opts) {
+  const o = opts || {};
+  const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
+  if (!wish || wish.status !== 'awaitingPlan') return wish || null;
+  const settings = store.load('models', seedModels()).agentSettings;
+  const priority = sanitizePlannerPriority(settings.plannerPriority, DEFAULT_PLANNER_PRIORITY);
+  const idx = priority.indexOf('muse-bridge');
+  const rest = idx >= 0 ? priority.slice(idx + 1) : priority.filter((p) => p !== 'muse-bridge');
+  plannerLog(store, wishId, 'muse-bridge', 'timeout', 'Muse 未在时限内接单，已兜底切换到' + (rest.length ? rest.map((p) => PLANNER_LABELS[p] || p).join(' / ') : '（无后续规划器）'), o.nowMs);
+  updateWish(store, wishId, { status: 'thinking', planDeadline: null });
+  if (!rest.length) {
+    return updateWish(store, wishId, { status: 'failed', error: 'Muse 未在时限内接单，且没有配置兜底规划器' });
+  }
+  return runPlannerChain(store, wishId, rest, o);
+}
+
+// 定时/惰性检查：awaitingPlan 超过 deadline 的许愿自动兜底
+async function checkBridgeTimeouts(store, opts) {
+  const o = opts || {};
+  const nowMs = o.nowMs === undefined ? Date.now() : o.nowMs;
+  const data = store.load('jobs', seedJobs());
+  const overdue = data.wishes.filter((w) => w.status === 'awaitingPlan' && w.planDeadline && Date.parse(w.planDeadline) <= nowMs);
+  for (const w of overdue) {
+    await advanceAfterBridgeTimeout(store, w.id, o);
+  }
+  return overdue.length;
+}
+
+// Muse 本人经直连桥提交规划
+async function submitBridgePlan(store, wishId, rawActions, opts) {
+  const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
+  if (!wish) throw new ProviderError('许愿不存在', 404, 'provider');
+  if (wish.status !== 'awaitingPlan') throw new ProviderError('这次许愿不在等待 Muse 规划状态（当前：' + wish.status + '）', 400, 'provider');
+  const accepted = acceptPlan(store, wishId, rawActions, 'muse-bridge', opts);
+  if (accepted.execute) return executeWish(store, wishId, opts);
+  return accepted.wish;
+}
+
+function failBridgeWish(store, wishId, reason, opts) {
+  const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
+  if (!wish) throw new ProviderError('许愿不存在', 404, 'provider');
+  plannerLog(store, wishId, 'muse-bridge', 'failed', 'Muse 报告规划失败：' + asStr(reason, 1000), opts && opts.nowMs);
+  return updateWish(store, wishId, { status: 'failed', planDeadline: null, error: 'Muse 规划失败：' + asStr(reason, 1000) });
+}
+
+// 聊天直达：Muse 在聊天里被口头指挥时直接带 plan 建许愿
+async function createWishFromPlan(store, text, mode, rawActions, opts) {
+  const wish = createWish(store, text || '（聊天直达）', mode);
+  plannerLog(store, wish.id, 'muse-chat', 'direct', '由 Muse 在聊天里直接下达规划', opts && opts.nowMs);
+  const accepted = acceptPlan(store, wish.id, rawActions, 'muse-chat', opts);
+  if (accepted.execute) return executeWish(store, wish.id, opts);
+  return accepted.wish;
+}
+
+// 直连桥 pending 上下文：Muse 读完就能出规划（不含任何密钥）
+function buildPendingContext(store, wish) {
+  const canvas = store.load('canvas', seedCanvas());
+  const settings = store.load('models', seedModels()).agentSettings;
+  const accounts = store.load('accounts', seedAccounts()).accounts;
+  const models = store.load('models', seedModels()).models;
+  return {
+    wish: { id: wish.id, text: wish.text, mode: wish.mode, createdAt: wish.createdAt, planDeadline: wish.planDeadline },
+    canvas: {
+      nodes: (canvas.nodes || []).map((n) => ({ id: n.id, nodeType: n.nodeType, title: n.title, prompt: n.prompt, position: n.position, status: n.status })),
+      edges: (canvas.edges || []).map((e) => ({ id: e.id, source: e.source, target: e.target })),
+    },
+    accounts: accounts.map((a) => ({ id: a.id, platform: a.platform, name: a.name, enabled: a.enabled, region: a.region, quotaRemaining: a.quotaRemaining })),
+    models: models.filter((m) => m.enabled).map((m) => ({ id: m.id, provider: m.provider, displayName: m.displayName, modelName: m.modelName })),
+    settings: { defaultMode: settings.defaultMode, defaultFrameCount: settings.defaultFrameCount, systemPrompt: settings.systemPrompt },
+    actionVocabulary: ACTION_VOCABULARY,
+    planningPrompt: buildPlanningPrompt(canvas, wish.text, settings, accounts, models),
+  };
 }
 
 async function executeWish(store, wishId, opts) {
@@ -1493,9 +1781,11 @@ async function executeWish(store, wishId, opts) {
     results.push({ actionType, targetNodeId: targetNodeId || null, outcome, reason: reason || '', description: description || '' });
   };
 
-  // 结构动作先行
+  // 结构动作先行（autoLayout 延后到结构动作全部完成后再排，覆盖最终节点集）
+  let wantAutoLayout = false;
   for (const action of wish.plan) {
     if (action.type === 'triggerGeneration') continue;
+    if (action.type === 'autoLayout') { wantAutoLayout = true; continue; }
     try {
       if (action.type === 'createNode') {
         const content = {};
@@ -1540,10 +1830,31 @@ async function executeWish(store, wishId, opts) {
           if (node) { node.position = { x: p.x, y: p.y }; moved++; }
         }
         pushResult('setNodePositions', null, moved ? 'success' : 'skipped', moved ? '' : '没有可移动的节点', action.description);
+      } else if (action.type === 'deleteNode') {
+        const id = resolveId(action);
+        const idx = id ? canvas.nodes.findIndex((n) => n.id === id) : -1;
+        if (idx < 0) { pushResult('deleteNode', null, 'skipped', '目标节点不存在', action.description); continue; }
+        canvas.nodes.splice(idx, 1);
+        canvas.edges = canvas.edges.filter((e) => e.source !== id && e.target !== id);
+        pushResult('deleteNode', id, 'success', '', action.description);
+      } else if (action.type === 'deleteEdge') {
+        const source = action.sourceId || (action.sourceRef ? refMap[action.sourceRef] : null);
+        const target = action.targetId || (action.targetRef ? refMap[action.targetRef] : null);
+        const before = canvas.edges.length;
+        canvas.edges = canvas.edges.filter((e) => {
+          if (action.edgeId && e.id === action.edgeId) return false;
+          if (source && target && e.source === source && e.target === target) return false;
+          return true;
+        });
+        pushResult('deleteEdge', target || null, canvas.edges.length < before ? 'success' : 'skipped', canvas.edges.length < before ? '' : '要删除的连线不存在', action.description);
       }
     } catch (e) {
       pushResult(action.type, null, 'failed', e.message, action.description);
     }
+  }
+  if (wantAutoLayout) {
+    const count = autoLayoutCanvas(canvas);
+    pushResult('autoLayout', null, 'success', '已排布 ' + count + ' 个节点', '自动整理画布布局');
   }
   store.save('canvas', canvas);
   updateWish(store, wishId, { results });
@@ -1623,8 +1934,11 @@ function undoWish(store, wishId) {
 
 function handleWish(req, res, id, action) {
   if (req.method === 'GET' && !id) {
-    const data = loadJobs();
-    return sendJson(res, 200, { ok: true, wishes: data.wishes.slice(-30).reverse().map(publicWish) });
+    // 惰性超时检查：桥超时未接单的许愿在列表刷新时自动兜底（另有 5 秒定时检查）
+    return checkBridgeTimeouts(store).catch(() => 0).then(() => {
+      const data = loadJobs();
+      sendJson(res, 200, { ok: true, wishes: data.wishes.slice(-30).reverse().map(publicWish) });
+    });
   }
   if (req.method === 'GET' && id) {
     const wish = loadJobs().wishes.find((w) => w.id === id);
@@ -1633,6 +1947,23 @@ function handleWish(req, res, id, action) {
   }
   if (req.method === 'POST' && !id) {
     return readBody(req, res, (body) => {
+      // 聊天直达：带 plan 时直接校验执行（写操作已过 ACCESS_TOKEN 门）
+      if (body.plan !== undefined) {
+        const rawActions = Array.isArray(body.plan) ? body.plan : (body.plan && body.plan.actions);
+        if (!Array.isArray(rawActions)) return sendJson(res, 400, { ok: false, error: 'plan 必须是动作数组或 {actions:[...]}' });
+        const wish = createWish(store, asStr(body.text, 4000).trim() || '（聊天直达）', body.mode);
+        plannerLog(store, wish.id, 'muse-chat', 'direct', '由 Muse 在聊天里直接下达规划');
+        const accepted = acceptPlan(store, wish.id, rawActions, 'muse-chat');
+        sendJson(res, 200, { ok: true, wish: publicWish(accepted.wish) });
+        if (accepted.execute) {
+          setImmediate(() => {
+            executeWish(store, wish.id).catch((e) => {
+              try { updateWish(store, wish.id, { status: 'failed', error: '执行失败：' + e.message }); } catch (e2) { /* 忽略 */ }
+            });
+          });
+        }
+        return;
+      }
       const text = asStr(body.text, 4000).trim();
       if (!text) return sendJson(res, 400, { ok: false, error: '许愿文本不能为空' });
       const wish = createWish(store, text, body.mode);
@@ -1668,13 +1999,73 @@ function handleWish(req, res, id, action) {
     const wish = loadJobs().wishes.find((w) => w.id === id);
     if (!wish) return sendJson(res, 404, { ok: false, error: '许愿不存在' });
     const patch = { stopRequested: true };
-    if (['thinking', 'awaitingConfirm'].includes(wish.status)) patch.status = 'stopped';
+    if (['thinking', 'awaitingConfirm', 'awaitingPlan'].includes(wish.status)) { patch.status = 'stopped'; patch.planDeadline = null; }
     return sendJson(res, 200, { ok: true, wish: publicWish(updateWish(store, id, patch)) });
   }
   return sendJson(res, 405, { ok: false, error: '方法不支持' });
 }
 
-// __ROUTES_EXTRA__
+// ---------------------------------------------------------------------------
+// Muse 直连桥：Muse 本人读 pending 上下文出规划（只出文本与动作，不走生成）
+// 三个端点全部走 ACCESS_TOKEN 门（GET pending 显式校验，不走公开读）
+// ---------------------------------------------------------------------------
+function requireBridgeAuth(req, res) {
+  if (!isAuthorized(req)) {
+    sendJson(res, 401, { ok: false, error: '需要访问令牌：请在请求头带 x-access-token' });
+    return false;
+  }
+  return true;
+}
+
+function handleAgentPending(req, res) {
+  if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: '方法不支持' });
+  if (!requireBridgeAuth(req, res)) return;
+  return checkBridgeTimeouts(store).catch(() => 0).then(() => {
+    const data = loadJobs();
+    const pending = data.wishes
+      .filter((w) => w.status === 'awaitingPlan')
+      .map((w) => buildPendingContext(store, w));
+    sendJson(res, 200, { ok: true, pending });
+  });
+}
+
+function handleAgentWishPlan(req, res, id) {
+  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '方法不支持' });
+  if (!requireBridgeAuth(req, res)) return;
+  return readBody(req, res, (body) => {
+    const rawActions = Array.isArray(body.actions) ? body.actions : (body.plan && body.plan.actions);
+    if (!Array.isArray(rawActions)) return sendJson(res, 400, { ok: false, error: 'body 必须带 actions 数组' });
+    try {
+      const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === id);
+      if (!wish) return sendJson(res, 404, { ok: false, error: '许愿不存在' });
+      if (wish.status !== 'awaitingPlan') return sendJson(res, 400, { ok: false, error: '这次许愿不在等待 Muse 规划状态（当前：' + wish.status + '）' });
+      const accepted = acceptPlan(store, id, rawActions, 'muse-bridge');
+      sendJson(res, 200, { ok: true, wish: publicWish(accepted.wish) });
+      if (accepted.execute) {
+        setImmediate(() => {
+          executeWish(store, id).catch((e) => {
+            try { updateWish(store, id, { status: 'failed', error: '执行失败：' + e.message }); } catch (e2) { /* 忽略 */ }
+          });
+        });
+      }
+    } catch (e) {
+      sendJson(res, e.status || 400, { ok: false, error: e.message });
+    }
+  });
+}
+
+function handleAgentWishFail(req, res, id) {
+  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '方法不支持' });
+  if (!requireBridgeAuth(req, res)) return;
+  return readBody(req, res, (body) => {
+    try {
+      const wish = failBridgeWish(store, id, asStr(body.reason, 1000) || '未说明原因');
+      sendJson(res, 200, { ok: true, wish: publicWish(wish) });
+    } catch (e) {
+      sendJson(res, e.status || 400, { ok: false, error: e.message });
+    }
+  });
+}
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://' + (req.headers.host || 'localhost'));
@@ -1699,6 +2090,11 @@ const server = http.createServer((req, res) => {
   if (m) return handleModels(req, res, decodeURIComponent(m[1]));
   if (pathname === '/api/scheduler/rules') return handleSchedulerRules(req, res);
   if (pathname === '/api/agent/settings') return handleAgentSettings(req, res);
+  if (pathname === '/api/agent/pending') return handleAgentPending(req, res);
+  m = pathname.match(/^\/api\/agent\/wishes\/([^/]+)\/plan$/);
+  if (m) return handleAgentWishPlan(req, res, decodeURIComponent(m[1]));
+  m = pathname.match(/^\/api\/agent\/wishes\/([^/]+)\/fail$/);
+  if (m) return handleAgentWishFail(req, res, decodeURIComponent(m[1]));
   if (pathname === '/api/generate') return handleGenerate(req, res);
   if (pathname === '/api/jobs') return handleJobs(req, res, null);
   m = pathname.match(/^\/api\/jobs\/([^/]+)$/);
@@ -1717,6 +2113,8 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => {
     console.log('创作工作台已启动: http://' + HOST + ':' + PORT + ' (视频 ' + FILES.video + ' / 生图 ' + FILES.image + ' / 画布 ' + FILES.canvas + ')');
   });
+  // 直连桥超时兜底：每 5 秒扫一次 awaitingPlan（另有 GET 时的惰性检查）
+  setInterval(() => { checkBridgeTimeouts(store).catch(() => {}); }, 5000);
 }
 
 // __EXPORTS__
@@ -1734,4 +2132,8 @@ module.exports = {
   createJob, executeJob, attemptSequence, updateNode, updateJob,
   buildPlanningPrompt, parsePlanText, validatePlan, topoOrder,
   createWish, planWish, executeWish, undoWish, publicWish, updateWish, plannerChat,
+  PLANNERS, PLANNER_LABELS, ACTION_TYPES, ACTION_VOCABULARY,
+  sanitizePlannerPriority, autoLayoutCanvas, museApiChat, plannerLog,
+  acceptPlan, tryPlanner, runPlannerChain, advanceAfterBridgeTimeout, checkBridgeTimeouts,
+  submitBridgePlan, failBridgeWish, createWishFromPlan, buildPendingContext,
 };
