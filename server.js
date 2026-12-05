@@ -3248,7 +3248,7 @@ xs[l] = r % 2 === 0? P.originX + prefix: P.originX + maxRowW - prefix - layerW[l
 prefix += layerW[l] + P.hGap;
 });
 });
-comp.forEach(function (u) { u._lx = xs[layer.get(u.id)]; u._row = rowOfLayer.get(layer.get(u.id));});
+comp.forEach(function (u) { u._lx = xs[layer.get(u.id)];});
 // 纵向：初始堆叠中心
 var center = new Map();
 function restack() {
@@ -3296,56 +3296,93 @@ desired.set(u.id, ns.length? cur + (bary(u.id, ns) - cur) * 0.5: cur);
 });
 layers.forEach(function (col) { constrainLayer(col, desired);});
 }
-// 跨层长线避让：中间层节点不压线，冲突时纵向让位后重约束该层
-function segHitsRect(x1, y1, x2, y2, r) {
-for (var t = 0; t <= 24; t++) {
-var px = x1 + (x2 - x1) * t / 24, py = y1 + (y2 - y1) * t / 24;
-if (px > r.x && px < r.x + r.w && py > r.y && py < r.y + r.h) return true;
+// 行带纵向偏移：每行按其层内中心范围定高，行间 rowGap
+function rowOffsets() {
+var offs = [], y = 0;
+rows.forEach(function (row) {
+var mn = Infinity, mx = -Infinity;
+row.forEach(function (l) { layers[l].forEach(function (u) { mn = Math.min(mn, center.get(u.id) - u.h / 2); mx = Math.max(mx, center.get(u.id) + u.h / 2);});});
+offs.push(y - mn);
+y += (mx - mn) + P.rowGap;
+});
+return { offs: offs, height: y - P.rowGap};
 }
-return false;
+function finalRect(u, offs) { return { x: u._lx, y: center.get(u.id) - u.h / 2 + offs[rowOfLayer.get(layer.get(u.id))], w: u.w, h: u.h}; }
+// 与第十六批连线几何一致的采样：分离走三次曲线，重叠/反向/跨行走经纵向间隙的绕行折线
+function wirePts(s, t, offs) {
+var sr = finalRect(s, offs), tr = finalRect(t, offs);
+var sRight = (tr.x + tr.w / 2) >= (sr.x + sr.w / 2);
+var a = { x: sRight? sr.x + sr.w: sr.x, y: sr.y + sr.h / 2};
+var b = { x: sRight? tr.x: tr.x + tr.w, y: tr.y + tr.h / 2};
+var dirA = sRight? 1: -1, dirB = -dirA;
+var separated = dirA > 0? (b.x > a.x + 20): (b.x < a.x - 20);
+var pts = [];
+if (separated) {
+var dx = Math.max(40, Math.abs(b.x - a.x) * 0.45);
+var p1 = { x: a.x + dirA * dx, y: a.y}, p2 = { x: b.x + dirB * dx, y: b.y};
+for (var i = 0; i <= 40; i++) {
+var tt = i / 40, uu = 1 - tt;
+pts.push({ x: uu * uu * uu * a.x + 3 * uu * uu * tt * p1.x + 3 * uu * tt * tt * p2.x + tt * tt * tt * b.x, y: uu * uu * uu * a.y + 3 * uu * uu * tt * p1.y + 3 * uu * tt * tt * p2.y + tt * tt * tt * b.y});
 }
+} else {
+var sBot = sr.y + sr.h, tBot = tr.y + tr.h;
+var gy = tBot < sr.y? (tBot + sr.y) / 2: (sBot < tr.y? (sBot + tr.y) / 2: (a.y + b.y) / 2);
+var raw = [a, { x: a.x + dirA * 48, y: a.y}, { x: a.x + dirA * 48, y: gy}, { x: b.x + dirB * 48, y: gy}, { x: b.x + dirB * 48, y: b.y}, b];
+for (var k = 1; k < raw.length; k++) {
+var l0 = raw[k - 1], l1 = raw[k];
+var steps = Math.max(1, Math.ceil(Math.hypot(l1.x - l0.x, l1.y - l0.y) / 6));
+for (var j = (k === 1? 0: 1); j <= steps; j++) pts.push({ x: l0.x + (l1.x - l0.x) * j / steps, y: l0.y + (l1.y - l0.y) * j / steps});
+}
+}
+return pts;
+}
+function ptsHitRect(pts, r) {
+return pts.some(function (p) { return p.x > r.x && p.x < r.x + r.w && p.y > r.y && p.y < r.y + r.h;});
+}
+function pathYAt(pts, x) {
+var best = pts[0], bd = Infinity;
+pts.forEach(function (p) { var d = Math.abs(p.x - x); if (d < bd) { bd = d; best = p;} });
+return best.y;
+}
+// 长线与跨行线避让：按最终位置采样连线，压到节点时纵向让位后重约束该层
 for (var pass = 0; pass < 10; pass++) {
+var offsNow = rowOffsets().offs;
 var conflict = null;
 for (var ei = 0; ei < comp.length && !conflict; ei++) {
 var s = comp[ei];
 var outs = succs.get(s.id);
 for (var oi = 0; oi < outs.length && !conflict; oi++) {
 var t = byId.get(outs[oi]);
-if (!t || layer.get(t.id) - layer.get(s.id) < 2 || rowOfLayer.get(layer.get(t.id)) !== rowOfLayer.get(layer.get(s.id))) continue;
-var x1 = s._lx + s.w, y1 = center.get(s.id), x2 = t._lx, y2 = center.get(t.id);
+if (!t || !layer.has(t.id)) continue;
+var crossRow = rowOfLayer.get(layer.get(t.id)) !== rowOfLayer.get(layer.get(s.id));
+if (layer.get(t.id) - layer.get(s.id) < 2 && !crossRow) continue;
+var pts = wirePts(s, t, offsNow);
 for (var mi = 0; mi < comp.length; mi++) {
-var m = comp[mi], ml = layer.get(m.id);
-if (ml <= layer.get(s.id) || ml >= layer.get(t.id)) continue;
-var rect = { x: m._lx - P.lineClear, y: center.get(m.id) - m.h / 2 - P.lineClear, w: m.w + P.lineClear * 2, h: m.h + P.lineClear * 2};
-if (segHitsRect(x1, y1, x2, y2, rect)) { conflict = { m: m, x1: x1, y1: y1, x2: x2, y2: y2}; break;}
+var m = comp[mi];
+if (m.id === s.id || m.id === t.id) continue;
+var ml = layer.get(m.id);
+if (!crossRow && (ml <= layer.get(s.id) || ml >= layer.get(t.id))) continue;
+var mr = finalRect(m, offsNow);
+var rect = { x: mr.x - P.lineClear, y: mr.y - P.lineClear, w: mr.w + P.lineClear * 2, h: mr.h + P.lineClear * 2};
+if (ptsHitRect(pts, rect)) { conflict = { m: m, pts: pts}; break;}
 }
 }
 }
 if (!conflict) break;
 var m2 = conflict.m;
-var lineY = conflict.y1 + (conflict.y2 - conflict.y1) * ((m2._lx + m2.w / 2 - conflict.x1) / Math.max(1, conflict.x2 - conflict.x1));
-var upCenter = lineY - P.lineClear - m2.h / 2 - 4;
-var downCenter = lineY + P.lineClear + m2.h / 2 + 4;
-var curC = center.get(m2.id);
-desired.set(m2.id, Math.abs(upCenter - curC) <= Math.abs(downCenter - curC)? upCenter: downCenter);
+var mr2 = finalRect(m2, offsNow);
+var lineY = pathYAt(conflict.pts, mr2.x + mr2.w / 2);
+var curFinalC = mr2.y + mr2.h / 2;
+var upC = lineY - P.lineClear - m2.h / 2 - 4;
+var downC = lineY + P.lineClear + m2.h / 2 + 4;
+var targetFinal = Math.abs(upC - curFinalC) <= Math.abs(downC - curFinalC)? upC: downC;
+desired.set(m2.id, targetFinal - offsNow[rowOfLayer.get(layer.get(m2.id))]);
 comp.forEach(function (u) { if (u.id !== m2.id) desired.set(u.id, center.get(u.id));});
 constrainLayer(layers[layer.get(m2.id)], desired);
 }
-// batch 17: 行内相对纵向不变，行间以 rowGap 堆叠
-var rowMin = {}, rowMax = {};
-comp.forEach(function (u) {
-var top = center.get(u.id) - u.h / 2, bot = center.get(u.id) + u.h / 2;
-if (rowMin[u._row] == null || top < rowMin[u._row]) rowMin[u._row] = top;
-if (rowMax[u._row] == null || bot > rowMax[u._row]) rowMax[u._row] = bot;
-});
-var rowOffset = {}, accY = 0;
-Object.keys(rowMin).map(Number).sort(function (a, b) { return a - b; }).forEach(function (r) {
-rowOffset[r] = accY - rowMin[r];
-accY += (rowMax[r] - rowMin[r]) + P.rowGap;
-});
-var height = accY - P.rowGap;
-comp.forEach(function (u) { u._ly = center.get(u.id) - u.h / 2 + rowOffset[u._row];});
-return height;
+var roFinal = rowOffsets();
+comp.forEach(function (u) { u._ly = center.get(u.id) - u.h / 2 + roFinal.offs[rowOfLayer.get(layer.get(u.id))];});
+return roFinal.height;
 }
 var bandY = P.originY;
 compList.forEach(function (comp) {
@@ -3354,13 +3391,15 @@ comp.forEach(function (u) { out[u.id] = { x: Math.round(u._lx), y: Math.round(ba
 bandY += h + P.compGap;
 });
 if (isolated.length) {
-var ix = P.originX;
+var ix = P.originX, iy = bandY, isoRowH = 0;
 isolated.slice().sort(function (a, b) { return (a.y - b.y) || (a.x - b.x);}).forEach(function (u) {
-out[u.id] = { x: Math.round(ix), y: Math.round(bandY)};
+if (ix > P.originX && ix + u.w - P.originX > P.maxWidth) { ix = P.originX; iy += isoRowH + P.vGap; isoRowH = 0;}
+out[u.id] = { x: Math.round(ix), y: Math.round(iy)};
 ix += u.w + P.isoGap;
+isoRowH = Math.max(isoRowH, u.h);
 });
 }
-items.forEach(function (u) { delete u._lx; delete u._ly; delete u._row;});
+items.forEach(function (u) { delete u._lx; delete u._ly;});
 return out;
 }
 function autoLayoutCanvas(canvas) {
