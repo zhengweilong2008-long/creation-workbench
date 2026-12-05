@@ -131,8 +131,8 @@ test('autoLayoutCanvas: long chain wraps at 4 layers per row with 180px row gap'
   const byId = new Map(canvas.nodes.map((n) => [n.id, n]));
   const minX = Math.min(...canvas.nodes.map((n) => n.position.x));
   const maxRight = Math.max(...canvas.nodes.map((n) => n.position.x + n.size.width));
-  assert.ok(maxRight - minX <= 4 * 264 + 3 * 120 + 1, '总宽不超过 4 层宽');
-  assert.equal(byId.get('c4').position.x, byId.get('c0').position.x, '第 5 层折到下一行行首');
+  assert.ok(maxRight - minX <= 1500 + 1, '总宽不超过 maxWidth 1500');
+  assert.equal(byId.get('c4').position.x, byId.get('c3').position.x, '蛇形续排：第 5 层在第 4 层正下方');
   assert.equal(byId.get('c8').position.x, byId.get('c0').position.x, '第 9 层折到第三行行首');
   const row1Bottom = Math.max(...['c0', 'c1', 'c2', 'c3'].map((id) => byId.get(id).position.y + byId.get(id).size.height));
   assert.ok(byId.get('c4').position.y - row1Bottom >= 179, '行间留空带约 180px');
