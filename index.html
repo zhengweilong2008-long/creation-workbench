@@ -2716,8 +2716,11 @@ function adapter(ls, pid) {
 }
 function makeStore(ls, pid) { return MC.createStore(adapter(ls, pid)); }
 function makeApi(ls, pid) { return MC.mockApi(makeStore(ls, pid)); }
+var SEEDED_KEY = 'ltv:seeded';
+function isSeeded(ls) { try { return ls.get(SEEDED_KEY) === '1'; } catch (e) { return false; } }
+function markSeeded(ls) { try { ls.set(SEEDED_KEY, '1'); } catch (e) {} }
 function loadProjects(ls) {
-  try { var raw = ls.get('ltv:projects'); if (raw) { var p = JSON.parse(raw); if (Array.isArray(p) && p.length) return p; } } catch (e) {}
+  try { var raw = ls.get('ltv:projects'); if (raw) { var p = JSON.parse(raw); if (Array.isArray(p)) return p; } } catch (e) {}
   return null;
 }
 function saveProjects(ls, projects) { try { ls.set('ltv:projects', JSON.stringify(projects)); } catch (e) {} }
@@ -2732,21 +2735,25 @@ function createProject(ls, name, seed) {
   var proj = { id: pid, name: name || '未命名项目', createdAt: Date.now(), updatedAt: Date.now() };
   projects.unshift(proj);
   saveProjects(ls, projects);
+  markSeeded(ls);
   return proj;
 }
 function ensureProjects(ls) {
+  /* 示例项目只在首次运行（存储完全为空且从未种过）时生成一次；
+     种过后打持久标记，用户删光保持空列表，不再重生。 */
   var projects = loadProjects(ls);
-  if (projects) return projects;
+  if (isSeeded(ls)) return projects || [];
+  if (projects) { markSeeded(ls); return projects; } /* 旧存储已有项目（含删光留下的空数组）视为已种 */
   var legacy = null;
   try { legacy = ls.get('canvas-v2-demo:canvas'); } catch (e) {}
   if (legacy) {
     var proj = createProject(ls, '未命名项目', false);
     try { ls.set('ltv:proj:' + proj.id + ':canvas', legacy); } catch (e) {}
-    return loadProjects(ls);
+    return loadProjects(ls) || [];
   }
   createProject(ls, '未命名项目', false);
   createProject(ls, '雨夜酒吧', true);
-  return loadProjects(ls);
+  return loadProjects(ls) || [];
 }
 function renameProject(ls, pid, name) {
   var projects = loadProjects(ls) || [];
@@ -3535,7 +3542,7 @@ function resetAll(ls) {
   projects.forEach(function (p) {
     try { ls.set('ltv:proj:' + p.id + ':canvas', ''); ls.set('ltv:proj:' + p.id + ':jobs', ''); ls.set('ltv:proj:' + p.id + ':groups', ''); } catch (e) {}
   });
-  ['ltv:projects', 'ltv:accounts', 'ltv:models', 'ltv:library', 'ltv:stars'].forEach(function (k) { try { ls.set(k, ''); } catch (e) {} });
+  ['ltv:projects', 'ltv:accounts', 'ltv:models', 'ltv:library', 'ltv:stars', SEEDED_KEY].forEach(function (k) { try { ls.set(k, ''); } catch (e) {} });
   return ensureProjects(ls);
 }
 
@@ -4622,7 +4629,7 @@ function flashEdge(edgeId) {
 var groupSel = null; /* group id */
 var viewMode = 'canvas';
 var chatMode = 'confirm';
-function globalApi() { return DS.makeApi(LS, projects[0].id); }
+function globalApi() { return DS.makeApi(LS, (projects[0] && projects[0].id) || 'global'); }
 function loadGlobals() {
   var api = globalApi();
   return Promise.all([api.getAccounts(), api.getModels(), api.getSettings(), api.getRules()]).then(function (r) {
