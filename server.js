@@ -267,7 +267,7 @@ function seedModels() {
       { id: 'm_seed_antling', provider: 'antling', displayName: '百灵 Ling-3.2-Flash（文本/看图）', modelName: 'Ling-3.2-flash', baseUrl: 'https://api.ant-ling.com/v1', credentialRef: 'ANT_LING_API_KEY', enabled: true },
       { id: 'm_seed_workbuddy_ds', provider: 'workbuddy', displayName: 'DeepSeek-V4.1-Flash（WorkBuddy 免费）', modelName: 'deepseek-v4.1-flash', baseUrl: '', credentialRef: 'WORKBUDDY_API_KEY', enabled: true },
     ],
-    agentSettings: { modelId: 'm_seed_deepseek', defaultMode: 'confirm', defaultFrameCount: 6, systemPrompt: '', planners: defaultPlanners(), bridgeTimeoutSec: 120 },
+    agentSettings: { modelId: 'm_seed_workbuddy_ds', defaultMode: 'confirm', defaultFrameCount: 6, systemPrompt: '', planners: defaultPlanners(), bridgeTimeoutSec: 120 },
     counters: {},
   };
 }
@@ -301,6 +301,12 @@ function ensureDolaSeeds(store) {
   if (Array.isArray(modelsData.models)) {
     const seeds = seedModels().models.filter((m) => ['dola', 'antling', 'workbuddy'].includes(m.provider) && !modelsData.models.some((x) => x.id === m.id));
     if (seeds.length) { modelsData.models = seeds.concat(modelsData.models); store.save('models', modelsData); }
+  }
+  // 默认模型迁移：旧默认是付费 DeepSeek 官方，2026-12-05 起默认走 WorkBuddy 免费 DeepSeek
+  if (modelsData.agentSettings && modelsData.agentSettings.modelId === 'm_seed_deepseek'
+      && modelsData.models.some((x) => x.id === 'm_seed_workbuddy_ds')) {
+    modelsData.agentSettings.modelId = 'm_seed_workbuddy_ds';
+    store.save('models', modelsData);
   }
 }
 
