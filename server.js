@@ -1038,10 +1038,10 @@ function sendJson(res, code, obj) {
   res.end(body);
 }
 
-function serveFile(res, filePath, contentType) {
+function serveFile(res, filePath, contentType, headers) {
   fs.readFile(filePath, (err, data) => {
     if (err) { res.writeHead(404); res.end('Not found'); return; }
-    res.writeHead(200, { 'Content-Type': contentType });
+    res.writeHead(200, Object.assign({ 'Content-Type': contentType }, headers || {}));
     res.end(data);
   });
 }
@@ -1477,6 +1477,36 @@ function handleAssets(req, res, id, url) {
     return sendJson(res, 200, { ok: true });
   }
   return sendJson(res, 405, { ok: false, error: '方法不支持' });
+}
+
+function handleAssetMove(req, res) {
+  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '方法不支持' });
+  return readBody(req, res, (body) => {
+    const ids = Array.isArray(body && body.ids) ? body.ids.map((x) => asStr(x, 100)).filter(Boolean) : [];
+    if (!ids.length) return sendJson(res, 400, { ok: false, error: '先选要移动的素材' });
+    if (ids.length > 1000) return sendJson(res, 400, { ok: false, error: '一次最多移动 1000 个素材' });
+    const folderId = body && body.folderId ? asStr(body.folderId, 100) : null;
+    const fresh = loadAssets();
+    if (folderId && !fresh.folders.some((f) => f.id === folderId)) {
+      return sendJson(res, 400, { ok: false, error: '目标文件夹不存在，请重新选择' });
+    }
+    const set = new Set(ids);
+    const now = nowIso();
+    let moved = 0;
+    fresh.assets.forEach((a) => {
+      if (!set.has(a.id)) return;
+      a.folderId = folderId;
+      a.updatedAt = now;
+      moved++;
+    });
+    if (!moved) return sendJson(res, 404, { ok: false, error: '选中的素材不存在' });
+    store.save('assets', fresh);
+    return sendJson(res, 200, {
+      ok: true, moved, folderId,
+      assets: fresh.assets.filter((a) => set.has(a.id)).map(publicAsset),
+      folders: fresh.folders.map((f) => publicFolder(f, fresh.assets)),
+    });
+  });
 }
 
 function handleAssetUpload(req, res) {
@@ -4743,23 +4773,34 @@ function handleUpload(req, res) {
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://' + (req.headers.host || 'localhost'));
   const pathname = url.pathname;
+  let m;
 
   if (!requireAuth(req, res)) return;
 
   if (req.method === 'GET' && pathname === '/') {
-    return serveFile(res, path.join(PUBLIC_DIR, 'index.html'), 'text/html; charset=utf-8');
+    return serveFile(res, path.join(PUBLIC_DIR, 'index.html'), 'text/html; charset=utf-8', { 'Cache-Control': 'no-cache' });
+  }
+  if (req.method === 'GET' && pathname === '/manifest.webmanifest') {
+    return serveFile(res, path.join(PUBLIC_DIR, 'manifest.webmanifest'), 'application/manifest+json; charset=utf-8', { 'Cache-Control': 'no-cache' });
+  }
+  if (req.method === 'GET' && pathname === '/sw.js') {
+    return serveFile(res, path.join(PUBLIC_DIR, 'sw.js'), 'text/javascript; charset=utf-8', { 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/' });
+  }
+  m = pathname.match(/^\/icons\/(icon-192|icon-512|maskable-512|apple-touch-icon)\.png$/);
+  if (req.method === 'GET' && m) {
+    return serveFile(res, path.join(PUBLIC_DIR, 'icons', m[1] + '.png'), 'image/png', { 'Cache-Control': 'public, max-age=86400' });
   }
   if (req.method === 'GET' && pathname === '/api/health') {
     return sendJson(res, 200, { ok: true, time: new Date().toISOString() });
   }
   if (pathname === '/api/video/state') return handleState(req, res, 'video');
   if (pathname === '/api/image/state') return handleState(req, res, 'image');
-  let m;
   if (pathname === '/api/projects') return handleProjects(req, res, null);
   m = pathname.match(/^\/api\/projects\/([^/]+)$/);
   if (m) return handleProjects(req, res, decodeURIComponent(m[1]));
   if (pathname === '/api/canvas/state') return handleCanvasState(req, res, url);
   if (pathname === '/api/upload') return handleUpload(req, res);
+  if (pathname === '/api/assets/move') return handleAssetMove(req, res);
   if (pathname === '/api/assets/upload') return handleAssetUpload(req, res);
   if (pathname === '/api/assets/tags') return handleAssetTags(req, res);
   if (pathname === '/api/assets/folders') return handleAssetFolders(req, res, null);

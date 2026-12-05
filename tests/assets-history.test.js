@@ -174,6 +174,26 @@ test('assets/history HTTP: CRUD, upload, filters, star and token gate', async ()
     const aid = up.data.asset.id;
     const list = await req('GET', '/api/assets?type=image&tag=人物&folderId=' + fid + '&star=1&q=女主');
     assert.equal(list.data.assets.length, 1);
+    // 批量移入文件夹：一次请求原子移动多项；目标文件夹不存在时整批不落盘
+    const up2 = await req('POST', '/api/assets/upload', { filename: '酒吧.png', dataUrl: png, tags: ['场景'] });
+    const aid2 = up2.data.asset.id;
+    const badMove = await req('POST', '/api/assets/move', { ids: [aid, aid2], folderId: 'folder_missing' });
+    assert.equal(badMove.status, 400);
+    const afterBadMove = await req('GET', '/api/assets?folderId=' + fid);
+    assert.equal(afterBadMove.data.assets.length, 1, '坏目标不产生部分移动');
+    const moved = await req('POST', '/api/assets/move', { ids: [aid, aid2], folderId: fid });
+    assert.equal(moved.status, 200);
+    assert.equal(moved.data.moved, 2);
+    const inFolder = await req('GET', '/api/assets?folderId=' + fid);
+    assert.equal(inFolder.data.assets.length, 2, '两项都在目标文件夹');
+    const atRoot = await req('GET', '/api/assets?folderId=none');
+    assert.equal(atRoot.data.assets.length, 0, '移入后根目录不再有这两项');
+    const movedBack = await req('POST', '/api/assets/move', { ids: [aid2], folderId: null });
+    assert.equal(movedBack.data.moved, 1);
+    const rootAgain = await req('GET', '/api/assets?folderId=none');
+    assert.equal(rootAgain.data.assets[0].id, aid2, '可移回根目录');
+    const delAsset2 = await req('DELETE', '/api/assets/' + aid2);
+    assert.equal(delAsset2.status, 200);
     const renamed = await req('PUT', '/api/assets/' + aid, { name: '女主定版图', tags: ['人物', '定版'] });
     assert.equal(renamed.data.asset.name, '女主定版图');
     const tags = await req('GET', '/api/assets/tags');
