@@ -1,0 +1,99 @@
+{
+  "nodes": [
+    {
+      "id": "n_seed_1",
+      "nodeType": "text",
+      "title": "写分镜提示词",
+      "position": {
+        "x": 60,
+        "y": 120
+      },
+      "size": {
+        "width": 300,
+        "height": 196
+      },
+      "prompt": "雨夜霓虹酒吧，女主坐在吧台边冷眼看着倒地的男人，写一段 10 秒视频的分镜提示词",
+      "content": "{}",
+      "status": "idle",
+      "result": null,
+      "error": null
+    },
+    {
+      "id": "n_seed_2",
+      "nodeType": "image",
+      "title": "生参考图",
+      "position": {
+        "x": 440,
+        "y": 120
+      },
+      "size": {
+        "width": 300,
+        "height": 300
+      },
+      "prompt": "",
+      "content": "{}",
+      "status": "idle",
+      "result": null,
+      "error": null
+    },
+    {
+      "id": "n_seed_3",
+      "nodeType": "video",
+      "title": "图生视频",
+      "position": {
+        "x": 820,
+        "y": 120
+      },
+      "size": {
+        "width": 340,
+        "height": 380
+      },
+      "prompt": "",
+      "content": "{\"platform\":\"zhipu\"}",
+      "status": "idle",
+      "result": null,
+      "error": null
+    },
+    {
+      "id": "n_seed_4",
+      "nodeType": "storyboard",
+      "title": "分镜 1",
+      "position": {
+        "x": 440,
+        "y": 500
+      },
+      "size": {
+        "width": 360,
+        "height": 340
+      },
+      "prompt": "",
+      "content": "{\"shotNumber\":1,\"description\":\"全景：雨夜酒吧，女主坐在吧台边，男人倒在地上\",\"dialogue\":\"\",\"durationSeconds\":5,\"referenceImage\":null,\"groupId\":\"seed\"}",
+      "status": "idle",
+      "result": null,
+      "error": null
+    }
+  ],
+  "edges": [
+    {
+      "id": "e_seed_1",
+      "source": "n_seed_1",
+      "target": "n_seed_2"
+    },
+    {
+      "id": "e_seed_2",
+      "source": "n_seed_2",
+      "target": "n_seed_3"
+    },
+    {
+      "id": "e_seed_3",
+      "source": "n_seed_4",
+      "target": "n_seed_3"
+    }
+  ],
+  "viewport": {
+    "offsetX": 0,
+    "offsetY": 0,
+    "zoom": 1
+  },
+  "counters": {}
+}

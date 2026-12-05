@@ -1,1 +1,17 @@
-{"description":"创作工作台 — AI 视频 + 生图执行工作台（二合一：视频项目/分镜/生成任务/成片 + 生图项目/任务/画廊），手机友好，零依赖。只记录，不生成。","engines":{"node":">=18"},"license":"MIT","main":"server.js","name":"creation-workbench","scripts":{"start":"node server.js"},"version":"1.0.0"}
+{
+  "description": "创作工作台 — AI 视频 + 生图 + 无限画布工作台（三合一：视频项目/分镜/成片 + 生图项目/画廊 + 无限画布/账号池调度/真实生成/许愿代理），手机友好，零依赖。",
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "main": "server.js",
+  "name": "creation-workbench",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "ffmpeg-static": "^5.2.0"
+  },
+  "version": "1.0.0"
+}
