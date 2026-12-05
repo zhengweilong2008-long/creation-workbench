@@ -2862,6 +2862,18 @@ async function executeJob(store, jobId, opts) {
   let res = await attemptSequence(store, job, plan, pinnedId, o, false);
   if (res.ok) return succeedJob(store, job, plan, res.result, res.accountId);
 
+  // 降级：音频智谱全灭（额度/故障）-> Edge TTS 兜底（固定账号不降级，fail-closed）
+  if (!res.pinned && plan.kind === 'audio' && plan.platform === 'zhipu') {
+    const edgePlan = Object.assign({}, plan, { platform: 'edge', provider: 'edge' });
+    updateJob(store, job.id, { degradedFrom: 'zhipu', platform: 'edge', progress: 60 });
+    try {
+      const result = await runAdapter(edgePlan, '', o, null);
+      return succeedJob(store, job, edgePlan, result, null);
+    } catch (e) {
+      return failJob(store, job, res.reason + '；Edge TTS 兜底也失败：' + e.message);
+    }
+  }
+
   // 降级：视频主平台全灭 -> 一次性降级智谱（固定账号不降级，fail-closed）
   if (!res.pinned && plan.kind === 'video' && VIDEO_FALLBACK[plan.platform]) {
     const fallbackPlatform = VIDEO_FALLBACK[plan.platform];
@@ -3263,14 +3275,20 @@ var shift = want - got;
 col.forEach(function (u, j) { center.set(u.id, tops[j] + shift + u.h / 2);});
 }
 var desired = new Map(center);
-function relaxCenters(n) {
+function relaxCenters(n, pinned) {
 for (var it = 0; it < n; it++) {
-comp.forEach(function (u) {
-var ns = preds.get(u.id).concat(succs.get(u.id));
+var before = new Map(center);
+layers.forEach(function (col) {
+col.forEach(function (u) {
+var ns = preds.get(u.id).concat(succs.get(u.id)).filter(function (n) { return !(pinned && pinned.has(n) && layer.get(n) > layer.get(u.id));});
 var cur = center.get(u.id);
-desired.set(u.id, ns.length? cur + (bary(u.id, ns) - cur) * 0.5: cur);
+desired.set(u.id, (pinned && pinned.has(u.id))? cur: (ns.length? cur + (bary(u.id, ns) - cur) * 0.5: cur));
 });
-layers.forEach(function (col) { constrainLayer(col, desired);});
+constrainLayer(col, desired);
+});
+var maxDelta = 0;
+comp.forEach(function (u) { maxDelta = Math.max(maxDelta, Math.abs(center.get(u.id) - before.get(u.id)));});
+if (maxDelta < 0.05) break;
 }
 }
 relaxCenters(48);
@@ -3350,6 +3368,14 @@ pts.push({ x: uu * uu * uu * a.x + 3 * uu * uu * tt * p1.x + 3 * uu * tt * tt * 
 } else {
 var sBot = sr.y + sr.h, tBot = tr.y + tr.h;
 var gy = tBot < sr.y? (tBot + sr.y) / 2: (sBot < tr.y? (sBot + tr.y) / 2: (a.y + b.y) / 2);
+if (sBot < tr.y || tBot < sr.y) {
+var obs = comp.filter(function (u) { return u.id !== s.id && u.id !== t.id;}).map(function (u) { var r = finalRect(u, offs); return { x: r.x - 8, y: r.y - 8, w: r.w + 16, h: r.h + 16};});
+var ex1 = a.x + dirA * 48, ex2 = b.x + dirB * 48;
+var hC = function (y) { return !obs.some(function (r) { return y > r.y && y < r.y + r.h && Math.max(ex1, ex2) > r.x && Math.min(ex1, ex2) < r.x + r.w;});};
+var vC = function (x, ya, yb) { return !obs.some(function (r) { return x > r.x && x < r.x + r.w && Math.max(ya, yb) > r.y && Math.min(ya, yb) < r.y + r.h;});};
+var cands = sBot < tr.y? [sBot + 24, tr.y - 24, gy]: [tBot + 24, sr.y - 24, gy];
+for (var ci = 0; ci < cands.length; ci++) { if (hC(cands[ci]) && vC(ex1, a.y, cands[ci]) && vC(ex2, cands[ci], b.y)) { gy = cands[ci]; break;} }
+}
 var raw = [a, { x: a.x + dirA * 48, y: a.y}, { x: a.x + dirA * 48, y: gy}, { x: b.x + dirB * 48, y: gy}, { x: b.x + dirB * 48, y: b.y}, b];
 for (var k = 1; k < raw.length; k++) {
 var l0 = raw[k - 1], l1 = raw[k];
@@ -3369,6 +3395,7 @@ return best.y;
 }
 // 长线与跨行线避让：按最终位置采样连线，压到节点时纵向让位后重约束该层；返回是否仍有冲突
 function avoidPasses() {
+var nudged = new Set();
 for (var pass = 0; pass < 10; pass++) {
 var offsNow = rowOffsets().offs;
 var conflict = null;
@@ -3392,19 +3419,22 @@ if (ptsHitRect(pts, rect)) { conflict = { m: m, pts: pts}; break;}
 }
 }
 }
-if (!conflict) return false;
+if (!conflict) return nudged;
 var m2 = conflict.m;
 var mr2 = finalRect(m2, offsNow);
-var lineY = pathYAt(conflict.pts, mr2.x + mr2.w / 2);
+var spanPts = conflict.pts.filter(function (p) { return p.x >= mr2.x && p.x <= mr2.x + mr2.w;});
+var lineYMin = spanPts.length? Math.min.apply(null, spanPts.map(function (p) { return p.y;})): pathYAt(conflict.pts, mr2.x + mr2.w / 2);
+var lineYMax = spanPts.length? Math.max.apply(null, spanPts.map(function (p) { return p.y;})): lineYMin;
 var curFinalC = mr2.y + mr2.h / 2;
-var upC = lineY - P.lineClear - m2.h / 2 - 4;
-var downC = lineY + P.lineClear + m2.h / 2 + 4;
+var upC = lineYMin - P.lineClear - m2.h / 2 - 4;
+var downC = lineYMax + P.lineClear + m2.h / 2 + 4;
 var targetFinal = Math.abs(upC - curFinalC) <= Math.abs(downC - curFinalC)? upC: downC;
+layers[layer.get(m2.id)].forEach(function (u) { nudged.add(u.id);});
 desired.set(m2.id, targetFinal - offsNow[rowOfLayer.get(layer.get(m2.id))]);
 comp.forEach(function (u) { if (u.id !== m2.id) desired.set(u.id, center.get(u.id));});
 constrainLayer(layers[layer.get(m2.id)], desired);
 }
-return true;
+return nudged;
 }
 function findConflict() {
 var offsNow = rowOffsets().offs;
@@ -3430,10 +3460,11 @@ if (ptsHitRect(pts, rect)) return { m: m, pts: pts};
 }
 return null;
 }
-for (var round2 = 0; round2 < 6; round2++) {
-relaxCenters(20);
+var pinnedNodes = new Set();
+for (var round2 = 0; round2 < 8; round2++) {
+relaxCenters(600, pinnedNodes);
 if (!findConflict()) break;
-avoidPasses();
+avoidPasses().forEach(function (id) { pinnedNodes.add(id);});
 }
 if (findConflict()) avoidPasses();
 var roFinal = rowOffsets();

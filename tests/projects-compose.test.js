@@ -206,6 +206,34 @@ test('audio: missing zhipu key falls back to Edge TTS path (mocked at adapter se
   assert.ok(clientFrame[1] & 0x80, '客户端帧带掩码');
 });
 
+test('audio: zhipu TTS quota failure degrades to Edge TTS fallback', async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-audio-degrade-'));
+  const fetchImpl = async (url) => {
+    assert.ok(url.includes('/audio/speech'));
+    return {
+      ok: false, status: 429,
+      headers: { get: () => 'application/json' },
+      arrayBuffer: async () => new ArrayBuffer(0),
+      text: async () => JSON.stringify({ error: { message: '余额不足或无可用资源包' } }),
+    };
+  };
+  const canvas = {
+    nodes: [node('au2', 'audio', { prompt: '降级测试' })],
+    edges: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {},
+  };
+  const store = makeStore(canvas);
+  const job = S.createJob(store, 'au2');
+  const done = await S.executeJob(store, job.id, { fetchImpl, env: ENV, nowMs: NOW, outputsDir: outDir, sleep: async () => {}, timeoutMs: 3000 });
+  // Edge 真网络在测试环境可能通也可能不通：通则降级成功，不通则错误里必须带兜底痕迹
+  if (done.status === 'success') {
+    assert.equal(done.degradedFrom, 'zhipu');
+    assert.equal(done.platform, 'edge');
+  } else {
+    assert.match(done.error || '', /Edge TTS 兜底也失败/);
+  }
+  fs.rmSync(outDir, { recursive: true, force: true });
+});
+
 test('groups: sanitize round-trip with id remap and member filtering', () => {
   const input = {
     nodes: [
