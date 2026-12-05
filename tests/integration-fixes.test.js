@@ -119,6 +119,33 @@ test('autoLayoutCanvas: branches banded, isolated below, groups move as units, n
   }
 });
 
+test('autoLayoutCanvas: long chain wraps at 4 layers per row with 180px row gap', () => {
+  const nodes = [];
+  const edges = [];
+  for (let i = 0; i < 9; i++) {
+    nodes.push(node('c' + i, 'text', { position: { x: i * 10, y: i * 10 } }));
+    if (i > 0) edges.push({ id: 'ce' + i, source: 'c' + (i - 1), target: 'c' + i });
+  }
+  const canvas = { nodes, edges, groups: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {} };
+  S.autoLayoutCanvas(canvas);
+  const byId = new Map(canvas.nodes.map((n) => [n.id, n]));
+  const minX = Math.min(...canvas.nodes.map((n) => n.position.x));
+  const maxRight = Math.max(...canvas.nodes.map((n) => n.position.x + n.size.width));
+  assert.ok(maxRight - minX <= 4 * 264 + 3 * 120 + 1, '总宽不超过 4 层宽');
+  assert.equal(byId.get('c4').position.x, byId.get('c0').position.x, '第 5 层折到下一行行首');
+  assert.equal(byId.get('c8').position.x, byId.get('c0').position.x, '第 9 层折到第三行行首');
+  const row1Bottom = Math.max(...['c0', 'c1', 'c2', 'c3'].map((id) => byId.get(id).position.y + byId.get(id).size.height));
+  assert.ok(byId.get('c4').position.y - row1Bottom >= 179, '行间留空带约 180px');
+  const rects = canvas.nodes.map((n) => ({ id: n.id, x: n.position.x, y: n.position.y, w: n.size.width, h: n.size.height + 24 }));
+  for (let i = 0; i < rects.length; i++) {
+    for (let j = i + 1; j < rects.length; j++) {
+      const a = rects[i], b = rects[j];
+      const overlap = a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+      assert.equal(overlap, false, a.id + ' 与 ' + b.id + ' 不重叠');
+    }
+  }
+});
+
 test('publicProject: nodeCount and textThumb', () => {
   const store = makeStore({
     nodes: [node('t1', 'text', { status: 'success', result: '一段文本摘要内容' }), node('i1', 'image')],

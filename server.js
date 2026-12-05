@@ -3168,7 +3168,7 @@ function topoOrder(ids, edges) {
 // 列内按节点高逐个堆叠，保证任意两个节点矩形不重叠；循环依赖节点排到最后几层。
 // 分层图布局（与演示第十四批同一算法与参数）：弱连通分量分带、最长路径分层、
 // barycenter 两轮、坐标松弛 48 轮阻尼 0.5、跨层长线避让 10 轮、孤立节点在下方横排
-const LAYOUT_PARAMS = { originX: 60, originY: 60, hGap: 120, vGap: 56, compGap: 160, isoGap: 64, lineClear: 14 };
+const LAYOUT_PARAMS = { originX: 60, originY: 60, hGap: 120, vGap: 56, compGap: 160, isoGap: 64, lineClear: 14, maxLayersPerRow: 4, rowGap: 180 };
 function layeredLayout(items, edges, opts) {
 var P = Object.assign({}, LAYOUT_PARAMS, opts || {});
 var out = {};
@@ -3224,13 +3224,16 @@ ids.forEach(function (id) { if (!layer.has(id)) { maxL += 1; layer.set(id, maxL)
 var layers = [];
 comp.forEach(function (u) { var l = layer.get(u.id); if (!layers[l]) layers[l] = []; layers[l].push(u);});
 layers.forEach(function (col) { col.sort(function (a, b) { return (a.y - b.y) || (a.x - b.x);});});
-// x：层宽 + hGap 累进
-var xs = [], cx = P.originX;
+// x：层宽 + hGap 累进；batch 17: 每行最多 maxLayersPerRow 层，超宽折行（行内 x 从 originX 续排）
+function rowOfLayer(l) { return Math.floor(l / P.maxLayersPerRow); }
+var xs = [], rowCx = {};
 layers.forEach(function (col, l) {
-xs[l] = cx;
-cx += Math.max.apply(null, col.map(function (u) { return u.w;})) + P.hGap;
+var r = rowOfLayer(l);
+if (rowCx[r] == null) rowCx[r] = P.originX;
+xs[l] = rowCx[r];
+rowCx[r] += Math.max.apply(null, col.map(function (u) { return u.w;})) + P.hGap;
 });
-comp.forEach(function (u) { u._lx = xs[layer.get(u.id)];});
+comp.forEach(function (u) { u._lx = xs[layer.get(u.id)]; u._row = rowOfLayer(layer.get(u.id));});
 // 纵向：初始堆叠中心
 var center = new Map();
 function restack() {
@@ -3293,7 +3296,7 @@ var s = comp[ei];
 var outs = succs.get(s.id);
 for (var oi = 0; oi < outs.length && !conflict; oi++) {
 var t = byId.get(outs[oi]);
-if (!t || layer.get(t.id) - layer.get(s.id) < 2) continue;
+if (!t || layer.get(t.id) - layer.get(s.id) < 2 || rowOfLayer(layer.get(t.id)) !== rowOfLayer(layer.get(s.id))) continue;
 var x1 = s._lx + s.w, y1 = center.get(s.id), x2 = t._lx, y2 = center.get(t.id);
 for (var mi = 0; mi < comp.length; mi++) {
 var m = comp[mi], ml = layer.get(m.id);
@@ -3313,9 +3316,20 @@ desired.set(m2.id, Math.abs(upCenter - curC) <= Math.abs(downCenter - curC)? upC
 comp.forEach(function (u) { if (u.id !== m2.id) desired.set(u.id, center.get(u.id));});
 constrainLayer(layers[layer.get(m2.id)], desired);
 }
-var minTop = Math.min.apply(null, comp.map(function (u) { return center.get(u.id) - u.h / 2;}));
-var height = Math.max.apply(null, comp.map(function (u) { return center.get(u.id) + u.h / 2;})) - minTop;
-comp.forEach(function (u) { u._ly = center.get(u.id) - u.h / 2 - minTop;});
+// batch 17: 行内相对纵向不变，行间以 rowGap 堆叠
+var rowMin = {}, rowMax = {};
+comp.forEach(function (u) {
+var top = center.get(u.id) - u.h / 2, bot = center.get(u.id) + u.h / 2;
+if (rowMin[u._row] == null || top < rowMin[u._row]) rowMin[u._row] = top;
+if (rowMax[u._row] == null || bot > rowMax[u._row]) rowMax[u._row] = bot;
+});
+var rowOffset = {}, accY = 0;
+Object.keys(rowMin).map(Number).sort(function (a, b) { return a - b; }).forEach(function (r) {
+rowOffset[r] = accY - rowMin[r];
+accY += (rowMax[r] - rowMin[r]) + P.rowGap;
+});
+var height = accY - P.rowGap;
+comp.forEach(function (u) { u._ly = center.get(u.id) - u.h / 2 + rowOffset[u._row];});
 return height;
 }
 var bandY = P.originY;
@@ -3325,13 +3339,16 @@ comp.forEach(function (u) { out[u.id] = { x: Math.round(u._lx), y: Math.round(ba
 bandY += h + P.compGap;
 });
 if (isolated.length) {
-var ix = P.originX;
+var ix = P.originX, iy = bandY, rowH = 0;
+var isoCap = P.originX + P.maxLayersPerRow * 384;
 isolated.slice().sort(function (a, b) { return (a.y - b.y) || (a.x - b.x);}).forEach(function (u) {
-out[u.id] = { x: Math.round(ix), y: Math.round(bandY)};
+if (ix > P.originX && ix + u.w > isoCap) { ix = P.originX; iy += rowH + P.vGap; rowH = 0; }
+out[u.id] = { x: Math.round(ix), y: Math.round(iy)};
 ix += u.w + P.isoGap;
+rowH = Math.max(rowH, u.h);
 });
 }
-items.forEach(function (u) { delete u._lx; delete u._ly;});
+items.forEach(function (u) { delete u._lx; delete u._ly; delete u._row;});
 return out;
 }
 function autoLayoutCanvas(canvas) {
