@@ -391,10 +391,11 @@ body.wire-drag #fabAdd,body.wire-drag #capsule,body.wire-drag #nodeBar,body.wire
 .multi-mode .check-ring{display:flex}
 .hist-card.picked .check-ring,.lib-card.picked .check-ring{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 .hist-card.picked,.lib-card.picked{outline:2px solid var(--accent)}
-.batch-bar{position:fixed;left:12px;right:12px;bottom:calc(84px + env(safe-area-inset-bottom));z-index:35;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:10px 12px;display:none;align-items:center;gap:8px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.batch-bar{position:fixed;left:12px;right:12px;bottom:calc(84px + env(safe-area-inset-bottom));z-index:35;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:10px 12px;display:none;align-items:center;gap:8px;box-shadow:0 10px 30px rgba(0,0,0,.35);flex-wrap:wrap}
 .batch-bar.on{display:flex}
 .batch-bar .cnt{font-size:13px;color:var(--muted);flex:none}
-.batch-bar button{flex:1;height:40px;border-radius:10px;background:var(--card2);font-size:13px;display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.batch-bar button{flex:1 1 64px;height:40px;border-radius:10px;background:var(--card2);font-size:13px;display:inline-flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap}
+.batch-bar button.primary{flex:1.5 1 132px;background:var(--text);color:var(--bg);font-weight:600}
 .batch-bar button.danger{color:var(--danger)}
 .batch-bar svg.ic{width:15px;height:15px}
 .lib-list{display:flex;flex-direction:column;gap:2px;padding:10px 16px 24px;max-width:760px;margin:0 auto;width:100%}
@@ -743,7 +744,7 @@ try { var raw = st.get('demo:' + name); if (raw) return JSON.parse(raw);} catch 
 if (name === 'canvas') return { nodes: [], edges: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {} };
 return SEEDS[name]();
 },
-save: function (name, data) { try { st.set('demo:' + name, JSON.stringify(data));} catch (e) {}},
+save: function (name, data) { var ok = st.set('demo:' + name, JSON.stringify(data)); if (ok === false) { var e = new Error('浏览器存储已满，这次操作没有保存。请删除一些大素材或旧项目后重试。'); e.code = 'STORAGE_FULL'; throw e; } },
 reset: function () { ['canvas', 'accounts', 'models', 'jobs'].forEach(function (n) { try { st.set('demo:' + n, '');} catch (e) {}});}
 };
 }
@@ -1032,10 +1033,10 @@ var allowed = PLATFORM_ALLOWED_REGIONS[platform];
 if (allowed) {
 if (!allowed.includes(account.region)) return false;
 if (taskRegion && account.region!== taskRegion) return false;
-return nudged;
+return true;
 }
 if (taskRegion && account.region && account.region!== taskRegion) return false;
-return nudged;
+return true;
 }
 function accountUsable(account, platform, taskRegion, nowMs) {
 if (!account.enabled) return false;
@@ -1043,7 +1044,7 @@ if (account.platform!== platform) return false;
 if (!regionOk(account, platform, taskRegion)) return false;
 if (account.quotaRemaining!== null && account.quotaRemaining!== undefined && account.quotaRemaining <= 0) return false;
 if (account.cooldownUntil && Date.parse(account.cooldownUntil) > nowMs) return false;
-return nudged;
+return true;
 }
 function selectCandidates(accounts, opts) {
 var nowMs = opts.nowMs === undefined? Date.now(): opts.nowMs;
@@ -2412,7 +2413,7 @@ var ebefore = canvas.edges.length;
 canvas.edges = canvas.edges.filter(function (e) {
 if (action.edgeId && e.id === action.edgeId) return false;
 if (es && et && e.source === es && e.target === et) return false;
-return nudged;
+return true;
 });
 pushResult('deleteEdge', et || null, canvas.edges.length < ebefore? 'success': 'skipped', canvas.edges.length < ebefore? '': '要删除的连线不存在', action.description);
 }
@@ -2490,10 +2491,12 @@ function fail(msg) { return Promise.reject(new Error(msg));}
 return {
 getCanvas: function () { return ok({ state: publicCanvas(store.load('canvas'))}).then(function (r) { return r.state;});},
 saveCanvas: function (doc) {
+try {
 var existing = store.load('canvas');
 var res = sanitizeCanvas(doc, existing);
 store.save('canvas', res.canvas);
 return ok({ idMap: res.idMap, droppedEdges: res.droppedEdges, state: publicCanvas(res.canvas)});
+} catch (e) { return fail(e.message); }
 },
 getAccounts: function () { return ok({ accounts: store.load('accounts').accounts.map(function (a) { return maskAccount(a);})});},
 saveAccount: function (input, id) {
@@ -2718,7 +2721,7 @@ function adapter(ls, pid) {
   }
   return {
     get: function (k) { try { return ls.get(key(k)); } catch (e) { return null; } },
-    set: function (k, v) { try { ls.set(key(k), v); } catch (e) {} }
+    set: function (k, v) { try { return ls.set(key(k), v); } catch (e) { return false; } }
   };
 }
 function makeStore(ls, pid) { return MC.createStore(adapter(ls, pid)); }
@@ -2730,7 +2733,7 @@ function loadProjects(ls) {
   try { var raw = ls.get('ltv:projects'); if (raw) { var p = JSON.parse(raw); if (Array.isArray(p)) return p; } } catch (e) {}
   return null;
 }
-function saveProjects(ls, projects) { try { ls.set('ltv:projects', JSON.stringify(projects)); } catch (e) {} }
+function saveProjects(ls, projects) { var ok = ls.set('ltv:projects', JSON.stringify(projects)); if (ok === false) { var e = new Error('浏览器存储已满，这次操作没有保存。请删除一些大素材或旧项目后重试。'); e.code = 'STORAGE_FULL'; throw e; } }
 function newPid() { return 'p' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36); }
 function emptyCanvas() { return { nodes: [], edges: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {} }; }
 function createProject(ls, name, seed) {
@@ -2879,27 +2882,38 @@ function typeTitle(state, type, extra) {
   return base + ' ' + n;
 }
 function isMerge(node) { return !!node && node.nodeType === 'video' && !!MC.parseContent(node).merge; }
-function addNode(state, type, pos, extra) {
+function buildNode(state, type, pos, extra, index) {
   extra = extra || {};
   var isMergeType = type === 'merge';
   if (isMergeType) { type = 'video'; extra.content = Object.assign({ merge: true }, extra.content || {}); if (!extra.title) extra.title = typeTitle(state, 'merge', extra); }
-  snapshot(state);
-  var tmpId = 'tmp_' + Date.now().toString(36) + Math.floor(Math.random() * 1e5).toString(36);
+  var tmpId = 'tmp_' + Date.now().toString(36) + '_' + (index || 0) + '_' + Math.floor(Math.random() * 1e6).toString(36);
   var size = UISIZE[type] || { w: 240, h: 140 };
-  var node = {
+  return {
     id: tmpId, nodeType: type, title: extra.title || typeTitle(state, type, extra),
     position: { x: Math.round(pos.x - size.w / 2), y: Math.round(pos.y - (size.h + TITLE_H) / 2) },
     size: { width: size.w, height: size.h }, prompt: extra.prompt || '',
     content: JSON.stringify(Object.assign(defaultContent(type, extra.accounts), extra.content || {})),
-    status: 'idle', result: extra.result || null, error: null
+    status: extra.status || 'idle', result: extra.result || null, error: null
   };
+}
+function addNodes(state, items) {
+  items = items || [];
+  if (!items.length) return Promise.resolve([]);
+  snapshot(state);
   var doc = clone({ nodes: state.canvas.nodes, edges: state.canvas.edges });
-  doc.nodes.push(node);
-  (extra.edges || []).forEach(function (e) { doc.edges.push(e); });
-  return applyDoc(state, doc).then(function (res) {
-    var realId = (res.idMap && res.idMap[tmpId]) || tmpId;
-    return findNode(state, realId);
+  var tmpIds = [];
+  items.forEach(function (item, i) {
+    var node = buildNode(state, item.type, item.pos, item.extra || {}, i);
+    tmpIds.push(node.id);
+    doc.nodes.push(node);
+    ((item.extra && item.extra.edges) || []).forEach(function (e) { doc.edges.push(e); });
   });
+  return applyDoc(state, doc).then(function (res) {
+    return tmpIds.map(function (tmpId) { return findNode(state, (res.idMap && res.idMap[tmpId]) || tmpId); }).filter(Boolean);
+  });
+}
+function addNode(state, type, pos, extra) {
+  return addNodes(state, [{ type: type, pos: pos, extra: extra || {} }]).then(function (nodes) { return nodes[0] || null; });
 }
 function connect(state, sourceId, targetId) {
   if (!sourceId || !targetId) return Promise.resolve({ ok: false, reason: '没有选到目标节点' });
@@ -3414,7 +3428,7 @@ function clearNodeResult(ls, pid, nodeId) {
   store.save('canvas', c);
   var stars = loadStars(ls); delete stars[starKey(pid, nodeId)]; saveStars(ls, stars);
   touchProject(ls, pid);
-  return nudged;
+  return true;
 }
 /* ---------- asset library （资产库） ---------- */
 var LIB_PRESET_TAGS = ['人物', '场景', '物品', '风格', '音效', '3D-BOX'];
@@ -3429,7 +3443,7 @@ function loadLibrary(ls) {
   } catch (e) {}
   return { folders: [], assets: [], tags: [] };
 }
-function saveLibrary(ls, lib) { try { ls.set('ltv:library', JSON.stringify(lib)); } catch (e) {} return lib; }
+function saveLibrary(ls, lib) { var ok = ls.set('ltv:library', JSON.stringify(lib)); if (ok === false) { var e = new Error('浏览器存储已满，这次操作没有保存。请删除一些大素材或旧项目后重试。'); e.code = 'STORAGE_FULL'; throw e; } return lib; }
 function libAllTags(lib) {
   var seen = {};
   var out = [];
@@ -3489,10 +3503,13 @@ function libTagAsset(ls, assetId, tags) {
 }
 function libMoveAssets(ls, ids, folderId) {
   var lib = loadLibrary(ls);
+  var target = folderId || null;
+  if (target && !lib.folders.some(function (f) { return f.id === target; })) throw new Error('目标文件夹不存在，请重新选择');
   var set = {}; (ids || []).forEach(function (id) { set[id] = true; });
-  lib.assets.forEach(function (a) { if (set[a.id]) a.folderId = folderId || null; });
+  var moved = 0;
+  lib.assets.forEach(function (a) { if (set[a.id]) { a.folderId = target; moved++; } });
   saveLibrary(ls, lib);
-  return lib;
+  return { lib: lib, moved: moved, folderId: target };
 }
 function libDeleteAssets(ls, ids) {
   var lib = loadLibrary(ls);
@@ -3585,7 +3602,7 @@ function loadGroups(ls, pid) {
   try { var raw = ls.get('ltv:proj:' + pid + ':groups'); if (raw) { var g = JSON.parse(raw); if (Array.isArray(g)) return g; } } catch (e) {}
   return [];
 }
-function saveGroups(ls, pid, groups) { try { ls.set('ltv:proj:' + pid + ':groups', JSON.stringify(groups || [])); } catch (e) {} }
+function saveGroups(ls, pid, groups) { var ok = ls.set('ltv:proj:' + pid + ':groups', JSON.stringify(groups || [])); if (ok === false) { var e = new Error('浏览器存储已满，这次操作没有保存。请删除一些大素材或旧项目后重试。'); e.code = 'STORAGE_FULL'; throw e; } }
 function groupMembers(state, gid) {
   return (state.canvas.nodes || []).filter(function (n) { return MC.parseContent(n).groupId === gid; });
 }
@@ -3647,7 +3664,7 @@ function dissolveIfSmall(state, doc, gid, excludeId) {
   if (remaining.length >= 2) return false;
   remaining.forEach(function (n) { var c = MC.parseContent(n); c.groupId = ''; n.content = JSON.stringify(c); });
   state.groups = (state.groups || []).filter(function (g) { return g.id !== gid; });
-  return nudged;
+  return true;
 }
 function removeFromGroup(state, nodeId) {
   var g = groupOfNode(state, nodeId);
@@ -4500,7 +4517,7 @@ return {
   projectCanvas: projectCanvas, projectThumb: projectThumb,
   openProject: openProject, reloadCanvas: reloadCanvas,
   snapshot: snapshot, applyDoc: applyDoc, undo: undo, redo: redo,
-  findNode: findNode, addNode: addNode, connect: connect, disconnect: disconnect,
+  findNode: findNode, addNode: addNode, addNodes: addNodes, connect: connect, disconnect: disconnect,
   deleteNodes: deleteNodes, duplicateNodes: duplicateNodes, moveNodes: moveNodes,
   setNodeFields: setNodeFields, generateNode: generateNode,
   autoLayout: autoLayout, tidyCanvas: tidyCanvas, fitViewport: fitViewport, scanAssets: scanAssets,
@@ -4537,8 +4554,12 @@ if (typeof module !== 'undefined' && module.exports) module.exports = DemoState;
 var DS = DemoState, MC = MockCore;
 var TITLE_H = DS.TITLE_H, PORT_OFFSET = DS.PORT_OFFSET;
 var LS = {
+  lastError: null,
   get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
-  set: function (k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) {} }
+  set: function (k, v) {
+    try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); LS.lastError = null; return true; }
+    catch (e) { LS.lastError = e; return false; }
+  }
 };
 function $(id) { return document.getElementById(id); }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -4589,6 +4610,24 @@ function toast(msg) {
   var t = $('toast'); t.textContent = msg; t.classList.add('on');
   clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.classList.remove('on'); }, 2400);
 }
+function isStorageFullError(e) {
+  return !!e && (e.code === 'STORAGE_FULL' || /存储已满|QuotaExceeded|quota/i.test(String(e.message || e.name || '')));
+}
+function showStorageFull() {
+  openSheet('<h3>存储空间已满</h3><div class="note" style="padding:4px 2px 12px">这次操作没有保存，原来的数据还在。请删除一些大素材或旧项目，腾出空间后再试。</div><button class="btn primary block" data-storage-ok="1">知道了</button>');
+  var b = document.querySelector('[data-storage-ok]');
+  if (b) b.onclick = closeSheet;
+}
+function handleOpError(e) {
+  if (isStorageFullError(e)) { showStorageFull(); return; }
+  toast((e && e.message) || String(e || '操作失败'));
+}
+window.addEventListener('unhandledrejection', function (ev) {
+  if (isStorageFullError(ev.reason)) { ev.preventDefault(); showStorageFull(); }
+});
+window.addEventListener('error', function (ev) {
+  if (isStorageFullError(ev.error || ev.message)) { ev.preventDefault(); showStorageFull(); }
+});
 function toastUndo(msg) {
   var t = $('toast');
   t.innerHTML = '<span>' + esc(msg) + '</span><button class="toast-undo" id="toastUndoBtn">撤销</button>';
@@ -7222,15 +7261,16 @@ function openHistFilterPop() {
 }
 /* ---------- library ---------- */
 function libVisibleAssets(lib) {
+  var searching = !!libQuery || libCat !== 'all' || (libFilter.tags && libFilter.tags.length) || (libFilter.kinds && libFilter.kinds.length);
+  var folderOpt = libFolder !== null ? libFolder
+    : (libFilter.folderId && libFilter.folderId !== 'all' ? libFilter.folderId
+    : (searching ? 'all' : null));
   return DS.libFilterAssets(lib, {
-    folderId: libFolder === null ? 'all' : libFolder,
+    folderId: folderOpt,
     category: libCat,
     tags: libFilter.tags,
     kinds: libFilter.kinds,
     query: libQuery
-  }).filter(function (a) {
-    if (libFilter.folderId && libFilter.folderId !== 'all' && libFolder === null && a.folderId !== libFilter.folderId) return false;
-    return true;
   });
 }
 function renderLibrary() {
@@ -7264,7 +7304,7 @@ function renderLibrary() {
   }
   if (!assets.length) {
     html += '<div class="assets-empty">' + ic('folder') + '<div>' +
-      (libFolder !== null ? '文件夹为空，上传或新建文件夹后会显示在这里' : '暂无资产，上传或新建文件夹后会显示在这里') + '</div></div>';
+      (libFolder !== null ? '文件夹为空，可在素材操作里把它移进来' : (lib.folders.length ? '根目录暂无散素材，点上方文件夹查看已归档素材' : '暂无资产，上传或新建文件夹后会显示在这里')) + '</div></div>';
     body.innerHTML = html;
     bindFolderRows();
     return;
@@ -7348,10 +7388,12 @@ $('libUploadInput').addEventListener('change', function (e) {
   reader.readAsDataURL(file);
 });
 function saveLibUpload(file, kind, dataUrl) {
-  DS.libAddAsset(LS, {
-    name: file.name.replace(/\.[^.]+$/, '').slice(0, 40) || '未命名素材',
-    kind: kind, dataUrl: dataUrl, folderId: libFolder, size: file.size
-  });
+  try {
+    DS.libAddAsset(LS, {
+      name: file.name.replace(/\.[^.]+$/, '').slice(0, 40) || '未命名素材',
+      kind: kind, dataUrl: dataUrl, folderId: libFolder, size: file.size
+    });
+  } catch (e) { handleOpError(e); return; }
   renderAssets();
   toast('素材已存入资产库');
 }
@@ -7447,7 +7489,9 @@ $('folderCancel').addEventListener('click', closeFolderDialog);
 $('folderDialogMask').addEventListener('click', closeFolderDialog);
 $('folderOk').addEventListener('click', function () {
   var name = $('folderNameInput').value.trim() || '未命名文件夹';
-  DS.libCreateFolder(LS, name);
+  try {
+    DS.libCreateFolder(LS, name);
+  } catch (e) { handleOpError(e); return; }
   closeFolderDialog();
   libFolder = null;
   renderAssets();
@@ -7529,28 +7573,111 @@ function openTagSheet(ids) {
 }
 function openMoveSheet(ids) {
   var lib = DS.loadLibrary(LS);
+  var current = {};
+  (ids || []).forEach(function (id) {
+    var a = lib.assets.find(function (x) { return x.id === id; });
+    if (a) current[a.folderId || ''] = true;
+  });
+  var currentIds = Object.keys(current);
+  var singleCurrent = currentIds.length === 1 ? currentIds[0] : null;
   openSheet('<h3>移入文件夹</h3>' +
-    '<button class="menu-item" data-mv-folder="">' + ic('folder') + '根目录（不归文件夹）</button>' +
+    '<button class="menu-item" data-mv-folder="">' + ic('folder') + '根目录（散素材）' + (singleCurrent === '' ? '<span class="tail">当前</span>' : '') + '</button>' +
     lib.folders.map(function (f) {
-      return '<button class="menu-item" data-mv-folder="' + f.id + '">' + ic('folder') + esc(f.name) + '</button>';
+      var cnt = lib.assets.filter(function (a) { return a.folderId === f.id; }).length;
+      return '<button class="menu-item" data-mv-folder="' + f.id + '">' + ic('folder') + esc(f.name) + '<span class="tail">' + cnt + ' 个素材' + (singleCurrent === f.id ? ' · 当前' : '') + '</span></button>';
     }).join('') +
     (lib.folders.length ? '' : '<div class="note" style="padding:10px">还没有文件夹，先在右上菜单新建一个</div>'));
   document.querySelectorAll('[data-mv-folder]').forEach(function (b) {
     b.onclick = function () {
-      DS.libMoveAssets(LS, ids, b.dataset.mvFolder || null);
+      var targetId = b.dataset.mvFolder || null;
+      var target = targetId ? lib.folders.find(function (f) { return f.id === targetId; }) : null;
+      var res;
+      try { res = DS.libMoveAssets(LS, ids, targetId); }
+      catch (e) { handleOpError(e); return; }
+      libPicked = {};
+      libMulti = false;
       closeSheet();
       renderAssets();
-      toast('已移动');
+      toast(target ? '已移入「' + target.name + '」（' + res.moved + ' 个）' : '已移到根目录（' + res.moved + ' 个）');
     };
   });
 }
-function insertAssetToCanvas(assetId) {
+
+function assetInsertPositions(count) {
+  var cols = count <= 3 ? Math.max(1, count) : Math.ceil(Math.sqrt(count * 1.4));
+  var rows = Math.ceil(count / cols);
+  var cellW = 324, cellH = 344;
+  var gridW = cols * cellW, gridH = rows * cellH;
+  var nodes = (S && S.canvas && S.canvas.nodes) || [];
+  var left, top;
+  if (nodes.length) {
+    var minY = Infinity, maxX = -Infinity;
+    nodes.forEach(function (n) {
+      var r = nodeRect(n);
+      minY = Math.min(minY, r.y);
+      maxX = Math.max(maxX, r.x + r.w);
+    });
+    left = maxX + 160;
+    top = minY;
+  } else {
+    var r = $('surface').getBoundingClientRect();
+    var c = screenToWorld(r.left + r.width / 2, r.top + r.height / 2);
+    left = c.x - gridW / 2;
+    top = c.y - gridH / 2;
+  }
+  var out = [];
+  for (var i = 0; i < count; i++) {
+    out.push({ x: left + (i % cols) * cellW + cellW / 2, y: top + Math.floor(i / cols) * cellH + cellH / 2 });
+  }
+  return out;
+}
+function fitInsertedNodes(nodes) {
+  if (!nodes || !nodes.length) return;
+  var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  nodes.forEach(function (n) {
+    var r = nodeRect(n);
+    minX = Math.min(minX, r.x); minY = Math.min(minY, r.y);
+    maxX = Math.max(maxX, r.x + r.w); maxY = Math.max(maxY, r.y + r.h);
+  });
+  var rect = $('surface').getBoundingClientRect();
+  var w = Math.max(1, maxX - minX), h = Math.max(1, maxY - minY);
+  var zoom = Math.max(0.1, Math.min(1, Math.min(rect.width / (w + 96), rect.height / (h + 180))));
+  animateViewportTo({
+    x: rect.width / 2 - (minX + w / 2) * zoom,
+    y: rect.height / 2 - (minY + h / 2) * zoom,
+    zoom: zoom
+  });
+}
+
+function createUploadNodes(assets) {
+  var positions = assetInsertPositions(assets.length);
+  var items = assets.map(function (a, i) {
+    var type = a.kind === 'video' ? 'video' : a.kind === 'audio' ? 'model' : a.kind === 'text' ? 'text' : 'image';
+    var content = { platform: 'upload', genAt: Date.now(), assetId: a.id };
+    if (a.kind === 'audio') content.kind = 'audio';
+    return { type: type, pos: positions[i], extra: { title: String(a.name || '上传素材').slice(0, 24), result: a.kind === 'text' ? (a.text || a.dataUrl || '') : a.dataUrl, status: 'success', content: content } };
+  });
+  return DS.addNodes(S, items).then(function (nodes) {
+    S.selection = nodes.map(function (n) { return n.id; });
+    renderCanvas();
+    fitInsertedNodes(nodes);
+    return nodes;
+  });
+}
+function insertAssetsToCanvas(assetIds) {
   /* 每次插入都让用户选项目：不自动选定、不默认塞最新/当前项目 */
   var lib = DS.loadLibrary(LS);
-  var a = lib.assets.find(function (x) { return x.id === assetId; });
-  if (!a) return;
+  var seen = {}, assets = [];
+  (assetIds || []).forEach(function (id) {
+    if (seen[id]) return;
+    seen[id] = true;
+    var a = lib.assets.find(function (x) { return x.id === id; });
+    if (a) assets.push(a);
+  });
+  if (!assets.length) { toast('先选要插入的素材'); return; }
+  var ids = assets.map(function (a) { return a.id; });
   var projects = DS.loadProjects(LS) || [];
-  openSheet('<h3>插入到哪个项目？</h3>' +
+  openSheet('<h3>把 ' + assets.length + ' 个素材插入到哪个项目？</h3>' +
     projects.map(function (p) {
       var t = DS.projectThumb(LS, p.id);
       return '<button class="menu-item" data-ins-proj="' + p.id + '">' + ic('folder') + esc(p.name) + '<span class="tail">' + t.nodeCount + ' 个节点' + (S && S.pid === p.id ? ' · 当前打开' : '') + '</span></button>';
@@ -7558,24 +7685,33 @@ function insertAssetToCanvas(assetId) {
     '<button class="menu-item" data-ins-new="1">' + ic('plus') + '新建项目</button>' +
     (projects.length ? '' : '<div class="note" style="padding:8px 10px">还没有项目，点「新建项目」建一个再插入</div>'));
   document.querySelectorAll('[data-ins-proj]').forEach(function (b) {
-    b.onclick = function () { doInsertAsset(assetId, b.dataset.insProj); };
+    b.onclick = function () { doInsertAssets(ids, b.dataset.insProj); };
   });
   document.querySelector('[data-ins-new]').onclick = function () {
-    var p = DS.createProject(LS, '未命名项目' + ((DS.loadProjects(LS) || []).length + 1), false);
-    doInsertAsset(assetId, p.id);
+    var p;
+    try { p = DS.createProject(LS, '未命名项目' + ((DS.loadProjects(LS) || []).length + 1), false); }
+    catch (e) { handleOpError(e); return; }
+    doInsertAssets(ids, p.id);
   };
 }
-function doInsertAsset(assetId, pid) {
+function insertAssetToCanvas(assetId) { insertAssetsToCanvas([assetId]); }
+function doInsertAssets(assetIds, pid) {
   var lib = DS.loadLibrary(LS);
-  var a = lib.assets.find(function (x) { return x.id === assetId; });
-  if (!a || !pid) return;
+  var assets = (assetIds || []).map(function (id) { return lib.assets.find(function (x) { return x.id === id; }); }).filter(Boolean);
+  if (!assets.length || !pid) return Promise.resolve([]);
   closeSheet();
-  openCanvas(pid).then(function () {
-    var r = $('surface').getBoundingClientRect();
-    var w = screenToWorld(r.left + r.width / 2, r.top + r.height / 2);
-    return createUploadNode(a.kind, a.dataUrl, a.name, { pos: w, assetId: a.id });
-  }).then(function () { toast('已插入并保存到该项目'); });
+  libPicked = {};
+  libMulti = false;
+  renderAssets();
+  return openCanvas(pid).then(function () {
+    return createUploadNodes(assets);
+  }).then(function (nodes) {
+    toast('已插入 ' + nodes.length + ' 个素材并保存到该项目');
+    return nodes;
+  }).catch(function (e) { handleOpError(e); return []; });
 }
+function doInsertAsset(assetId, pid) { return doInsertAssets([assetId], pid); }
+
 function createUploadNode(kind, dataUrl, name, pend) {
   pend = pend || {};
   var type = kind === 'video' ? 'video' : kind === 'audio' ? 'model' : 'image';
@@ -7629,15 +7765,18 @@ function renderBatchBar() {
   if (assetsSeg === 'library' && libMulti) {
     var ids = Object.keys(libPicked);
     bar.innerHTML = '<span class="cnt">已选 ' + ids.length + ' 项</span>' +
+      '<button class="primary" data-bb-lib-insert="1">' + ic('plus') + '插入画布（' + ids.length + '）</button>' +
       '<button data-bb-lib-tags="1">' + ic('tag') + '打标签</button>' +
       '<button data-bb-lib-move="1">' + ic('folder') + '移动</button>' +
       '<button class="danger" data-bb-lib-del="1">' + ic('trash') + '删除</button>' +
       '<button data-bb-cancel="1">取消</button>';
     bar.classList.add('on');
+    bar.querySelector('[data-bb-lib-insert]').onclick = function () { if (ids.length) insertAssetsToCanvas(ids.slice()); else toast('先选要插入的素材'); };
     bar.querySelector('[data-bb-lib-tags]').onclick = function () { if (ids.length) openTagSheet(ids); };
     bar.querySelector('[data-bb-lib-move]').onclick = function () { if (ids.length) openMoveSheet(ids); };
     bar.querySelector('[data-bb-lib-del]').onclick = function () {
-      DS.libDeleteAssets(LS, ids);
+      try { DS.libDeleteAssets(LS, ids); }
+      catch (e) { handleOpError(e); return; }
       libPicked = {};
       renderAssets();
       toast('已删除 ' + ids.length + ' 项');
