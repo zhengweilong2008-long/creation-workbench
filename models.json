@@ -1,6 +1,51 @@
 {
   "models": [
     {
+      "id": "m_seed_workbuddy_glm",
+      "provider": "workbuddy",
+      "displayName": "GLM-5.3-Flash（WorkBuddy 看图）",
+      "modelName": "glm-5.3-flash",
+      "baseUrl": "",
+      "credentialRef": "WORKBUDDY_API_KEY",
+      "enabled": true
+    },
+    {
+      "id": "m_seed_dola_image",
+      "provider": "dola",
+      "displayName": "Dola Seedream（生图）",
+      "modelName": "seedream-4.5",
+      "baseUrl": "",
+      "credentialRef": "DOLA_GATEWAY_URL",
+      "enabled": true
+    },
+    {
+      "id": "m_seed_dola_video",
+      "provider": "dola",
+      "displayName": "Dola Seedance 2.0（生视频）",
+      "modelName": "seedance-2.0-fast",
+      "baseUrl": "",
+      "credentialRef": "DOLA_GATEWAY_URL",
+      "enabled": true
+    },
+    {
+      "id": "m_seed_antling",
+      "provider": "antling",
+      "displayName": "百灵 Ling-3.2-Flash（文本/看图）",
+      "modelName": "Ling-3.2-flash",
+      "baseUrl": "https://api.ant-ling.com/v1",
+      "credentialRef": "ANT_LING_API_KEY",
+      "enabled": true
+    },
+    {
+      "id": "m_seed_workbuddy_ds",
+      "provider": "workbuddy",
+      "displayName": "DeepSeek-V4.1-Flash（WorkBuddy 免费）",
+      "modelName": "deepseek-v4.1-flash",
+      "baseUrl": "",
+      "credentialRef": "WORKBUDDY_API_KEY",
+      "enabled": true
+    },
+    {
       "id": "m_seed_deepseek",
       "provider": "deepseek",
       "displayName": "DeepSeek Flash",
@@ -38,7 +83,7 @@
     }
   ],
   "agentSettings": {
-    "modelId": "m_seed_deepseek",
+    "modelId": "m_seed_workbuddy_ds",
     "defaultMode": "confirm",
     "defaultFrameCount": 6,
     "systemPrompt": ""

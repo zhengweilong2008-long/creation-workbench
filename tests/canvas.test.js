@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const S = require('../server.js');
 
 const NOW = Date.parse('2026-12-04T12:00:00Z');
-const ENV = { DEEPSEEK_API_KEY: 'test-key', ZHIPU_API_KEY: 'test-key' };
+const ENV = { DEEPSEEK_API_KEY: 'test-key', ZHIPU_API_KEY: 'test-key', WORKBUDDY_API_KEY: 'test-key', WORKBUDDY_GATEWAY_URL: 'http://127.0.0.1:8788/v1' };
 
 function makeAccount(over) {
   return Object.assign({
@@ -153,8 +153,8 @@ test('classifyError + cooldowns', () => {
 // ---------------------------------------------------------------------------
 test('executeJob: quota error cools down first account and succeeds on next', async () => {
   const accounts = [
-    makeAccount({ id: 'a_first', name: '先试的', callCount: 0 }),
-    makeAccount({ id: 'a_second', name: '后备的', callCount: 1 }),
+    makeAccount({ id: 'a_first', name: '先试的', callCount: 0, platform: 'workbuddy', credentialRef: 'WORKBUDDY_API_KEY' }),
+    makeAccount({ id: 'a_second', name: '后备的', callCount: 1, platform: 'workbuddy', credentialRef: 'WORKBUDDY_API_KEY' }),
   ];
   const store = makeStore(null, { accounts });
   let calls = 0;
@@ -235,14 +235,14 @@ function textRouteFetch(deepseekReply, zhipuReply, seen) {
   return async (url, options) => {
     const body = options && options.body ? JSON.parse(options.body) : {};
     if (seen) seen.push({ url, model: body.model });
-    if (url.includes('api.deepseek.com')) return deepseekReply(body);
+    if (url.includes('api.deepseek.com') || url.includes('127.0.0.1:8788')) return deepseekReply(body);
     if (url.includes('open.bigmodel.cn')) return zhipuReply(body);
     return jsonResponse(404, { error: { message: 'unknown url' } });
   };
 }
 const zhipuOk = () => jsonResponse(200, { choices: [{ message: { content: '智谱免费文本结果' } }] });
 
-test('executeJob: text falls back to zhipu glm-4-flash when deepseek fails (insufficient balance)', async () => {
+test('executeJob: text falls back to zhipu glm-4-flash when workbuddy deepseek fails', async () => {
   const store = makeStore();
   const seen = [];
   const fetchImpl = textRouteFetch(
@@ -253,7 +253,7 @@ test('executeJob: text falls back to zhipu glm-4-flash when deepseek fails (insu
   const job = S.createJob(store, 'n_seed_1');
   const done = await S.executeJob(store, job.id, fastOpts(fetchImpl));
   assert.equal(done.status, 'success');
-  assert.equal(done.degradedFrom, 'deepseek');
+  assert.equal(done.degradedFrom, 'workbuddy');
   assert.equal(done.result, '智谱免费文本结果');
   const zhipuCall = seen.find((s) => s.url.includes('open.bigmodel.cn'));
   assert.ok(zhipuCall, 'zhipu endpoint called');
@@ -293,13 +293,13 @@ test('executeJob: text fails honestly when deepseek and zhipu both fail', async 
   assert.equal(node.result, null);
 });
 
-test('executeJob: pinned deepseek account failure does not degrade to zhipu (fail-closed)', async () => {
+test('executeJob: pinned workbuddy account failure does not degrade to zhipu (fail-closed)', async () => {
   const store = makeStore();
   const canvas = S.loadCanvasOf(store);
   canvas.nodes.push({
     id: 'n_acc_ds', nodeType: 'account', title: '账号', position: { x: 0, y: 0 },
     size: { width: 300, height: 220 }, prompt: '',
-    content: JSON.stringify({ accountId: 'a_seed_deepseek' }), status: 'idle', result: null, error: null,
+    content: JSON.stringify({ accountId: 'a_seed_workbuddy' }), status: 'idle', result: null, error: null,
   });
   canvas.edges.push({ id: 'e_acc_ds', source: 'n_acc_ds', target: 'n_seed_1' });
   S.saveCanvasOf(store, null, canvas);

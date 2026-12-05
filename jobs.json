@@ -1,5 +1,128 @@
 {
-  "jobs": [],
+  "jobs": [
+    {
+      "id": "j_1_fc6d86",
+      "nodeId": "t1",
+      "projectId": "p_1_0814df",
+      "kind": "text",
+      "platform": "deepseek",
+      "status": "failed",
+      "progress": 100,
+      "attempts": 0,
+      "accountIdsTried": [],
+      "accountId": null,
+      "attemptLog": [
+        {
+          "accountId": "a_seed_deepseek",
+          "accountName": "DeepSeek 默认账号",
+          "outcome": "no-key",
+          "reason": "未配置密钥：环境变量 DEEPSEEK_API_KEY 为空"
+        },
+        {
+          "accountId": "a_seed_zhipu",
+          "accountName": "智谱默认账号",
+          "outcome": "no-key",
+          "reason": "未配置密钥：环境变量 ZHIPU_API_KEY 为空"
+        }
+      ],
+      "result": null,
+      "error": "未配置密钥：文本生成需要 DEEPSEEK_API_KEY 或 ZHIPU_API_KEY（智谱 glm-4-flash 免费），请在服务端环境变量设置后重试",
+      "reason": null,
+      "degradedFrom": "deepseek",
+      "createdAt": "2026-12-05T22:14:38.370Z",
+      "updatedAt": "2026-12-05T22:14:38.391Z"
+    },
+    {
+      "id": "j_2_a8fc23",
+      "nodeId": "t1",
+      "projectId": "p_1_0814df",
+      "kind": "text",
+      "platform": "workbuddy",
+      "status": "success",
+      "progress": 100,
+      "attempts": 1,
+      "accountIdsTried": [
+        "a_seed_workbuddy"
+      ],
+      "accountId": "a_seed_workbuddy",
+      "attemptLog": [
+        {
+          "accountId": "a_seed_workbuddy",
+          "accountName": "WorkBuddy 网关（免费 DeepSeek/GLM）",
+          "outcome": "success",
+          "reason": ""
+        }
+      ],
+      "result": "**10-Second Image-to-Video Prompt:**\n\nA cinematic slow push-in shot starting from a medium close-up of a young East Asian woman with long dark hair and bangs, gazing directly into the camera with a calm, mysterious expression in a dimly lit bar. Over 10 seconds, the camera slowly dollies in toward her face, ending on an intimate close-up, with a subtle slow tilt upward. Soft red neon light flickers gently in the blurred background, casting warm crimson rim light along her hair and shoulders, pulsing subtly like a living glow. Cool soft key light from the front-left gradually dims as warm red ambient light intensifies, creating a moody chiaroscuro transition. Her eyes blink naturally once; strands of hair sway faintly as if stirred by a light breeze. Shallow depth of field maintained throughout, bokeh neon reflections shimmer softly behind her. Photorealistic, 4K, cinematic color grading with teal-red contrast, film grain, 24fps.\n\n**中文对照要点：** 缓慢推镜（dolly in）→ 由中景推至面部特写；红色霓虹背景光影闪烁、 rim light 勾勒发丝轮廓；前侧冷光渐暗、红光渐强形成明暗过渡；自然眨眼与发丝微动；浅景深 + 电影感调色。",
+      "error": null,
+      "reason": null,
+      "degradedFrom": null,
+      "createdAt": "2026-12-05T22:14:53.256Z",
+      "updatedAt": "2026-12-05T22:15:04.138Z"
+    },
+    {
+      "id": "j_3_f7af63",
+      "nodeId": "t2",
+      "projectId": "p_1_0814df",
+      "kind": "text",
+      "platform": "deepseek",
+      "status": "failed",
+      "progress": 100,
+      "attempts": 0,
+      "accountIdsTried": [],
+      "accountId": null,
+      "attemptLog": [
+        {
+          "accountId": "a_seed_deepseek",
+          "accountName": "DeepSeek 默认账号",
+          "outcome": "no-key",
+          "reason": "未配置密钥：环境变量 DEEPSEEK_API_KEY 为空"
+        },
+        {
+          "accountId": "a_seed_zhipu",
+          "accountName": "智谱默认账号",
+          "outcome": "no-key",
+          "reason": "未配置密钥：环境变量 ZHIPU_API_KEY 为空"
+        }
+      ],
+      "result": null,
+      "error": "未配置密钥：文本生成需要 DEEPSEEK_API_KEY 或 ZHIPU_API_KEY（智谱 glm-4-flash 免费），请在服务端环境变量设置后重试",
+      "reason": null,
+      "degradedFrom": "deepseek",
+      "createdAt": "2026-12-05T22:15:09.723Z",
+      "updatedAt": "2026-12-05T22:15:09.729Z"
+    },
+    {
+      "id": "j_4_58c226",
+      "nodeId": "t2",
+      "projectId": "p_1_0814df",
+      "kind": "text",
+      "platform": "workbuddy",
+      "status": "success",
+      "progress": 100,
+      "attempts": 1,
+      "accountIdsTried": [
+        "a_seed_workbuddy"
+      ],
+      "accountId": "a_seed_workbuddy",
+      "attemptLog": [
+        {
+          "accountId": "a_seed_workbuddy",
+          "accountName": "WorkBuddy 网关（免费 DeepSeek/GLM）",
+          "outcome": "success",
+          "reason": ""
+        }
+      ],
+      "result": "**主推（悬疑钩子型）：**\n\n> “雨下到第三杯的时候我才知道——这家酒馆的老板，三年前就已经死了。”\n\n**备选，按不同气质：**\n\n- **情感虐恋型：** “那年雨夜，我在城南酒馆等一个人，等到打烊才明白：有些门推开是重逢，有些门推开，是一辈子。”\n- **复仇爽剧型：** “雨夜、酒馆、一杯没人敢接的酒——三年前他们把我扔进这条巷子，今晚，我回来收账。”\n- **宿命文艺型：** “这座城的人都说，雨夜里进酒馆的，不是躲雨，是躲命。”\n\n要我按你剧的具体人设（性别、身份、第一场戏的动作）再改一版更贴的开场吗？",
+      "error": null,
+      "reason": null,
+      "degradedFrom": null,
+      "createdAt": "2026-12-05T22:17:52.241Z",
+      "updatedAt": "2026-12-05T22:17:56.784Z"
+    }
+  ],
   "wishes": [],
-  "counters": {}
+  "counters": {
+    "j": 4
+  }
 }

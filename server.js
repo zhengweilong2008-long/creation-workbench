@@ -241,6 +241,8 @@ function seedAccounts() {
       Object.assign({}, base, { id: 'a_seed_dola', name: 'Dola 池（dola-1）', platform: 'dola', credentialKind: 'platformLogin', credentialRef: 'DOLA_GATEWAY_URL', region: 'DE', note: 'Seedream 生图 / Seedance 生视频，经本机 Dola 池网关' }),
       Object.assign({}, base, { id: 'a_seed_deepseek', name: 'DeepSeek 默认账号', platform: 'deepseek', credentialRef: 'DEEPSEEK_API_KEY' }),
       Object.assign({}, base, { id: 'a_seed_zhipu', name: '智谱默认账号', platform: 'zhipu', credentialRef: 'ZHIPU_API_KEY' }),
+      Object.assign({}, base, { id: 'a_seed_workbuddy', name: 'WorkBuddy 网关（免费 DeepSeek/GLM）', platform: 'workbuddy', credentialRef: 'WORKBUDDY_API_KEY', note: '经 Tailscale 固定地址调用本机网关' }),
+      Object.assign({}, base, { id: 'a_seed_antling', name: '蚂蚁百灵默认账号', platform: 'antling', credentialRef: 'ANT_LING_API_KEY' }),
       Object.assign({}, base, { id: 'a_seed_kaggle', name: 'Kaggle（wilmazhang）', platform: 'kaggle', credentialKind: 'platformLogin', credentialRef: '', note: 'GPU 后端待接入（Muse 驱动）' }),
       Object.assign({}, base, { id: 'a_seed_modelscope', name: '魔搭 ModelScope（Williamlong）', platform: 'modelscope', credentialKind: 'platformLogin', credentialRef: '', note: 'GPU 后端待接入（Muse 驱动）' }),
       Object.assign({}, base, { id: 'a_seed_colab', name: 'Colab（主号 Drive）', platform: 'colab', credentialKind: 'platformLogin', credentialRef: '', note: 'GPU 后端待接入（Muse 驱动）；待手机点连接确认 GPU' }),
@@ -266,6 +268,7 @@ function seedModels() {
       { id: 'm_seed_zhipu_tts', provider: 'zhipu', displayName: '智谱 GLM-TTS（语音合成）', modelName: 'glm-tts', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
       { id: 'm_seed_antling', provider: 'antling', displayName: '百灵 Ling-3.2-Flash（文本/看图）', modelName: 'Ling-3.2-flash', baseUrl: 'https://api.ant-ling.com/v1', credentialRef: 'ANT_LING_API_KEY', enabled: true },
       { id: 'm_seed_workbuddy_ds', provider: 'workbuddy', displayName: 'DeepSeek-V4.1-Flash（WorkBuddy 免费）', modelName: 'deepseek-v4.1-flash', baseUrl: '', credentialRef: 'WORKBUDDY_API_KEY', enabled: true },
+      { id: 'm_seed_workbuddy_glm', provider: 'workbuddy', displayName: 'GLM-5.3-Flash（WorkBuddy 看图）', modelName: 'glm-5.3-flash', baseUrl: '', credentialRef: 'WORKBUDDY_API_KEY', enabled: true },
     ],
     agentSettings: { modelId: 'm_seed_workbuddy_ds', defaultMode: 'confirm', defaultFrameCount: 6, systemPrompt: '', planners: defaultPlanners(), bridgeTimeoutSec: 120 },
     counters: {},
@@ -293,9 +296,9 @@ function ensureDataFiles(store) {
 // 旧数据迁移：补 Dola 池账号与 Seedream/Seedance 模型种子（已存在则不动）
 function ensureDolaSeeds(store) {
   const accountsData = store.load('accounts', seedAccounts());
-  if (Array.isArray(accountsData.accounts) && !accountsData.accounts.some((a) => a.platform === 'dola')) {
-    const seed = seedAccounts().accounts.find((a) => a.id === 'a_seed_dola');
-    if (seed) { accountsData.accounts.unshift(seed); store.save('accounts', accountsData); }
+  if (Array.isArray(accountsData.accounts)) {
+    const missing = seedAccounts().accounts.filter((a) => ['dola', 'workbuddy', 'antling'].includes(a.platform) && !accountsData.accounts.some((x) => x.id === a.id));
+    if (missing.length) { accountsData.accounts = missing.concat(accountsData.accounts); store.save('accounts', accountsData); }
   }
   const modelsData = store.load('models', seedModels());
   if (Array.isArray(modelsData.models)) {
@@ -1995,7 +1998,7 @@ async function chatCompletion(opts) {
     if (provider === 'deepseek') base = 'https://api.deepseek.com';
     else if (provider === 'zhipu') base = 'https://open.bigmodel.cn/api/paas/v4';
     else if (provider === 'antling') base = 'https://api.ant-ling.com/v1';
-    else if (provider === 'workbuddy') base = process.env.WORKBUDDY_GATEWAY_URL || '';
+    else if (provider === 'workbuddy') base = (opts.env || process.env).WORKBUDDY_GATEWAY_URL || '';
     if (!base) throw new ProviderError('该模型未配置 baseUrl，无法调用', 0, 'provider');
   }
   const model = modelName || (provider === 'deepseek' ? 'deepseek-flash' : provider === 'zhipu' ? 'glm-4-flash' : '');
@@ -2340,6 +2343,8 @@ function resolveKey(account, model, platform, provider, env) {
 function providerPlatform(provider) {
   if (provider === 'deepseek') return 'deepseek';
   if (provider === 'zhipu') return 'zhipu';
+  if (provider === 'workbuddy') return 'workbuddy';
+  if (provider === 'antling') return 'antling';
   if (provider === 'muse') return 'muse';
   if (provider === 'dreamina') return 'dreamina';
   return 'other';
@@ -2402,19 +2407,26 @@ function planGeneration(store, node, kind, projectId) {
     voice: content.voice || 'tongtong',
   };
   if (kind === 'text' || kind === 'model') {
-    // 看图分支：上游有图片时走视觉模型（智谱 GLM-4V），无智谱可用时 executeJob 兜底纯文本
+    // 看图分支：上游有图片时走视觉模型。2026-12-05 实测排序：WorkBuddy GLM-5.3-Flash（质量最好、0.01分/次）
+    // → 百灵 Ling-3.2-Flash → 智谱 GLM-4V 兜底；无视觉模型可用时 executeJob 兜底纯文本
     const img = upstreamImage(canvas, node.id);
-    const visionModel = pickModel(models, (m) => m.provider === 'zhipu' && /glm-4v/i.test(m.modelName || ''));
+    const isVisionModel = (m) => (m.provider === 'workbuddy' && /glm-5\.3-flash/i.test(m.modelName || ''))
+      || (m.provider === 'antling' && /ling-3\.2/i.test(m.modelName || ''))
+      || (m.provider === 'zhipu' && /glm-4v/i.test(m.modelName || ''));
+    const visionModel = pickModel(models, (m) => m.provider === 'workbuddy' && /glm-5\.3-flash/i.test(m.modelName || ''))
+      || pickModel(models, (m) => m.provider === 'antling' && /ling-3\.2/i.test(m.modelName || ''))
+      || pickModel(models, (m) => m.provider === 'zhipu' && /glm-4v/i.test(m.modelName || ''));
     if (img && (visionModel || true)) {
       plan.visionImage = img;
-      plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId && /glm-4v/i.test(m.modelName || '')))
+      plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId && isVisionModel(m)))
         || visionModel
         || { id: 'adhoc_glm4v', provider: 'zhipu', displayName: '智谱 GLM-4V-Flash（看图）', modelName: 'glm-4v-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true };
-      plan.provider = 'zhipu';
-      plan.platform = 'zhipu';
+      plan.provider = plan.model.provider;
+      plan.platform = providerPlatform(plan.provider);
       plan.prompt = node.prompt || upstreamText(canvas, node.id) || '描述这张图片的内容';
     } else {
       plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId))
+        || pickModel(models, (m) => m.provider === 'workbuddy' && /deepseek/i.test(m.modelName || ''))
         || pickModel(models, (m) => m.provider === 'deepseek');
       plan.provider = plan.model ? plan.model.provider : 'deepseek';
       plan.platform = providerPlatform(plan.provider);
@@ -2422,6 +2434,7 @@ function planGeneration(store, node, kind, projectId) {
     }
   } else if (kind === 'compress') {
     plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId))
+      || pickModel(models, (m) => m.provider === 'workbuddy' && /deepseek/i.test(m.modelName || ''))
       || pickModel(models, (m) => m.provider === 'deepseek');
     plan.provider = plan.model ? plan.model.provider : 'deepseek';
     plan.platform = providerPlatform(plan.provider);
@@ -2805,13 +2818,14 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
       throw new ProviderError('该供应商暂未接入真实生成（待 Muse 驱动）', 0, 'provider');
     }
     if (plan.visionImage) {
+      const visionBase = model.baseUrl || (plan.provider === 'workbuddy' ? (((opts && opts.env) || process.env).WORKBUDDY_GATEWAY_URL || '') : '');
       return zhipuVisionChat({
-        fetchImpl, baseUrl: model.baseUrl, modelName: model.modelName,
+        fetchImpl, baseUrl: visionBase, modelName: model.modelName,
         apiKey, prompt: plan.prompt, imageUrl: plan.visionImage,
       });
     }
     return chatCompletion({
-      fetchImpl, provider: plan.provider, baseUrl: model.baseUrl,
+      fetchImpl, provider: plan.provider, baseUrl: model.baseUrl, env: opts.env,
       modelName: model.modelName, apiKey, prompt: plan.prompt,
     });
   }
@@ -3059,14 +3073,15 @@ async function executeJob(store, jobId, opts) {
     return failJob(store, job, '提示词为空：请填写节点提示词或连接上游节点');
   }
 
-  // 看图兜底：智谱无可用账号/密钥时，降级为纯文本生成并在提示词里注明图片引用
+  // 看图兜底：视觉模型无可用密钥时，降级为纯文本生成并在提示词里注明图片引用
   if (plan.visionImage) {
     const accountsData = store.load('accounts', seedAccounts());
     const nowMs = o.nowMs === undefined ? Date.now() : o.nowMs;
-    const zhipuCandidates = selectCandidates(accountsData.accounts, {
-      platform: 'zhipu', region: plan.region, rules: accountsData.schedulerRules, tried: [], nowMs, rrCursor: accountsData.rrCursor,
+    const candidates = selectCandidates(accountsData.accounts, {
+      platform: plan.platform, region: plan.region, rules: accountsData.schedulerRules, tried: [], nowMs, rrCursor: accountsData.rrCursor,
     });
-    const anyKey = zhipuCandidates.some((a) => resolveKey(a, plan.model, 'zhipu', 'zhipu', o.env).key);
+    const anyKey = !!resolveKey(null, plan.model, plan.platform, plan.provider, o.env).key
+      || candidates.some((a) => resolveKey(a, plan.model, plan.platform, plan.provider, o.env).key);
     if (!anyKey) {
       const modelsData = store.load('models', seedModels());
       plan.model = pickModel(modelsData.models, (m) => m.provider === 'deepseek');

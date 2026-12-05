@@ -339,7 +339,7 @@ test('groups: sanitize round-trip with id remap and member filtering', () => {
   assert.equal(c2.nodes[0].modelId, 'm_x');
 });
 
-test('vision: text node with upstream image plans GLM-4V; no zhipu key falls back to text', async () => {
+test('vision: text node with upstream image plans WorkBuddy GLM-5.3-Flash; no vision key falls back to text', async () => {
   const canvas = {
     nodes: [
       node('i1', 'image', { status: 'success', result: 'https://x/pic.png' }),
@@ -351,17 +351,17 @@ test('vision: text node with upstream image plans GLM-4V; no zhipu key falls bac
   const store = makeStore(canvas);
   const plan = S.planGeneration(store, canvas.nodes[1], 'text');
   assert.equal(plan.visionImage, 'https://x/pic.png');
-  assert.equal(plan.platform, 'zhipu');
-  assert.match(plan.model.modelName, /glm-4v/i);
+  assert.equal(plan.platform, 'workbuddy');
+  assert.match(plan.model.modelName, /glm-5\.3-flash/i);
   // 有密钥：走视觉接口
   const fetchVision = async (url, options) => {
     const body = JSON.parse(options.body);
-    assert.equal(body.model, 'glm-4v-flash');
+    assert.equal(body.model, 'glm-5.3-flash');
     assert.equal(body.messages[0].content[0].type, 'image_url');
     return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: '图里有一只猫' } }] }) };
   };
   const job = S.createJob(store, 't1');
-  const done = await S.executeJob(store, job.id, { fetchImpl: fetchVision, env: ENV, nowMs: NOW, sleep: async () => {} });
+  const done = await S.executeJob(store, job.id, { fetchImpl: fetchVision, env: { ...ENV, WORKBUDDY_API_KEY: 'wb-key', WORKBUDDY_GATEWAY_URL: 'http://127.0.0.1:8788/v1' }, nowMs: NOW, sleep: async () => {} });
   assert.equal(done.status, 'success');
   assert.equal(done.result, '图里有一只猫');
   // 无智谱密钥：兜底 DeepSeek 纯文本并注明
