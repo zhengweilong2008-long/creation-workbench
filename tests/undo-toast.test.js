@@ -141,24 +141,24 @@ test('缩放上限 800%：pinch/wheel clamp 8、存档不截断', () => {
   assert.equal(lo.canvas.viewport.zoom, 0.1, '下限 10%');
 });
 
-test('节点默认尺寸 x1.3：尺寸表放大、存档往返不漂移、整理不动点', async () => {
+test('节点默认尺寸改回原档（图片宽 240）：存档往返不漂移、整理不动点', async () => {
   const { DS, state } = await openState();
   const wh = (s) => s.w + 'x' + s.h;
-  assert.equal(wh(DS.UISIZE.text), '312x153');
-  assert.equal(wh(DS.UISIZE.video), '343x192');
-  assert.equal(wh(DS.UISIZE.image), '187x333');
-  assert.equal(wh(DS.nodeSize({ nodeType: 'video', content: JSON.stringify({ ratio: '16:9' }) })), '343x192');
-  assert.equal(wh(DS.nodeSize({ nodeType: 'image', content: JSON.stringify({ ratio: '9:16' }) })), '187x333');
-  assert.equal(wh(DS.nodeSize({ nodeType: 'image', content: JSON.stringify({ ratio: '1:1' }) })), '286x286');
-  assert.equal(wh(DS.nodeSize({ nodeType: 'text', content: '{}' })), '312x153');
+  assert.equal(wh(DS.UISIZE.text), '240x118');
+  assert.equal(wh(DS.UISIZE.video), '264x148');
+  assert.equal(wh(DS.UISIZE.image), '144x256');
+  assert.equal(wh(DS.nodeSize({ nodeType: 'video', content: JSON.stringify({ ratio: '16:9' }) })), '264x148');
+  assert.equal(wh(DS.nodeSize({ nodeType: 'image', content: JSON.stringify({ ratio: '9:16' }) })), '144x256');
+  assert.equal(wh(DS.nodeSize({ nodeType: 'image', content: JSON.stringify({ ratio: '1:1' }) })), '220x220');
+  assert.equal(wh(DS.nodeSize({ nodeType: 'text', content: '{}' })), '240x118');
   const pos = () => JSON.stringify(state.canvas.nodes.map((n) => [n.id, n.position.x, n.position.y]));
   await DS.tidyCanvas(state);
   const p1 = pos();
   await DS.tidyCanvas(state);
   assert.equal(pos(), p1, '新尺寸下整理仍是不动点');
   const S = require('../server.js');
-  const out = S.sanitizeCanvas({ nodes: [{ id: 'x1', nodeType: 'image', position: { x: 0, y: 0 }, size: { width: 187, height: 333 }, content: '{}', ratio: '9:16' }], edges: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 } }, S.seedCanvas());
-  assert.deepEqual(out.canvas.nodes[0].size, { width: 187, height: 333 }, '存档尺寸往返不漂移');
+  const out = S.sanitizeCanvas({ nodes: [{ id: 'x1', nodeType: 'image', position: { x: 0, y: 0 }, size: { width: 144, height: 256 }, content: '{}', ratio: '9:16' }], edges: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 } }, S.seedCanvas());
+  assert.deepEqual(out.canvas.nodes[0].size, { width: 144, height: 256 }, '存档尺寸往返不漂移');
 });
 
 test('撤销真恢复：剪切（原节点消失、撤销恢复、粘贴可用）', async () => {

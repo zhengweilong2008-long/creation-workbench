@@ -178,6 +178,16 @@ test('assets/history HTTP: CRUD, upload, filters, star and token gate', async ()
     assert.equal(renamed.data.asset.name, '女主定版图');
     const tags = await req('GET', '/api/assets/tags');
     assert.ok(tags.data.tags.includes('定版'));
+    // 删自定义标签：从资产上摘掉并持久；系统标签不可删
+    const delTag = await req('DELETE', '/api/assets/tags', { tag: '定版' });
+    assert.equal(delTag.status, 200);
+    assert.equal(delTag.data.affected, 1);
+    assert.ok(!delTag.data.tags.includes('定版'));
+    const listAfterTag = await req('GET', '/api/assets');
+    const assetAfterTag = listAfterTag.data.assets.find((a) => a.id === aid);
+    assert.ok(assetAfterTag && !(assetAfterTag.tags || []).includes('定版'), '删标签后资产上消失');
+    const delPreset = await req('DELETE', '/api/assets/tags', { tag: '人物' });
+    assert.equal(delPreset.status, 400, '系统标签不可删');
     // 写一个已生成节点进画布，历史应聚合到
     const projects = await req('GET', '/api/projects');
     const pid = projects.data.projects[0].id;

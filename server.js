@@ -41,12 +41,12 @@ const NODE_TYPE_LABELS = {
 };
 /* default node sizes scaled x1.3 (user 2026-12-05) */
 const NODE_DEFAULT_SIZE = {
-  text: { width: 390, height: 255 }, image: { width: 390, height: 390 },
-  video: { width: 442, height: 494 }, model: { width: 416, height: 338 },
-  compress: { width: 416, height: 390 }, storyboard: { width: 468, height: 442 },
-  account: { width: 390, height: 286 },
-  audio: { width: 390, height: 208 }, compose: { width: 468, height: 390 },
-  upload: { width: 390, height: 338 },
+  text: { width: 300, height: 196 }, image: { width: 300, height: 300 },
+  video: { width: 340, height: 380 }, model: { width: 320, height: 260 },
+  compress: { width: 320, height: 300 }, storyboard: { width: 360, height: 340 },
+  account: { width: 300, height: 220 },
+  audio: { width: 300, height: 160 }, compose: { width: 360, height: 300 },
+  upload: { width: 300, height: 260 },
 };
 const NODE_STATUSES = ['idle', 'running', 'success', 'failed'];
 const GENERATABLE = ['text', 'model', 'compress', 'image', 'video', 'audio', 'compose'];
@@ -660,8 +660,8 @@ function sanitizeNode(raw, canvasData, idMap, usedIds) {
       y: clampNum(raw && raw.position && raw.position.y, -100000, 100000, 0),
     },
     size: {
-      width: customSize ? customSize.w : clampNum(raw && raw.size && raw.size.width, 156, 1600, size.width),
-      height: customSize ? customSize.h : clampNum(raw && raw.size && raw.size.height, 104, 1600, size.height),
+      width: customSize ? customSize.w : clampNum(raw && raw.size && raw.size.width, 120, 1600, size.width),
+      height: customSize ? customSize.h : clampNum(raw && raw.size && raw.size.height, 80, 1600, size.height),
     },
     customSize,
     prompt: asStr(raw && raw.prompt, 20000),
@@ -1554,6 +1554,21 @@ function handleAssetTags(req, res) {
       registerAssetTags(fresh, [tag]);
       store.save('assets', fresh);
       sendJson(res, 200, { ok: true, tag, tags: allAssetTags(fresh), presetTags: ASSET_PRESET_TAGS.slice(), customTags: fresh.tags.slice() });
+    });
+  }
+  if (req.method === 'DELETE') {
+    return readBody(req, res, (body) => {
+      const tag = asStr(body && (body.tag || body.name), 40).trim();
+      if (!tag) return sendJson(res, 400, { ok: false, error: '标签不能为空' });
+      if (ASSET_PRESET_TAGS.includes(tag)) return sendJson(res, 400, { ok: false, error: '系统标签不能删' });
+      const fresh = loadAssets();
+      let affected = 0;
+      fresh.tags = (fresh.tags || []).filter((t) => t !== tag);
+      (fresh.assets || []).forEach((a) => {
+        if ((a.tags || []).includes(tag)) { a.tags = a.tags.filter((t) => t !== tag); affected++; }
+      });
+      store.save('assets', fresh);
+      sendJson(res, 200, { ok: true, tag, affected, tags: allAssetTags(fresh), presetTags: ASSET_PRESET_TAGS.slice(), customTags: fresh.tags.slice() });
     });
   }
   return sendJson(res, 405, { ok: false, error: '方法不支持' });
