@@ -39,13 +39,14 @@ const NODE_TYPE_LABELS = {
   compress: '文本压缩', storyboard: '分镜脚本', account: '账号',
   audio: '音频生成', compose: '视频合成', upload: '上传素材',
 };
+/* default node sizes scaled x1.3 (user 2026-12-05) */
 const NODE_DEFAULT_SIZE = {
-  text: { width: 300, height: 196 }, image: { width: 300, height: 300 },
-  video: { width: 340, height: 380 }, model: { width: 320, height: 260 },
-  compress: { width: 320, height: 300 }, storyboard: { width: 360, height: 340 },
-  account: { width: 300, height: 220 },
-  audio: { width: 300, height: 160 }, compose: { width: 360, height: 300 },
-  upload: { width: 300, height: 260 },
+  text: { width: 390, height: 255 }, image: { width: 390, height: 390 },
+  video: { width: 442, height: 494 }, model: { width: 416, height: 338 },
+  compress: { width: 416, height: 390 }, storyboard: { width: 468, height: 442 },
+  account: { width: 390, height: 286 },
+  audio: { width: 390, height: 208 }, compose: { width: 468, height: 390 },
+  upload: { width: 390, height: 338 },
 };
 const NODE_STATUSES = ['idle', 'running', 'success', 'failed'];
 const GENERATABLE = ['text', 'model', 'compress', 'image', 'video', 'audio', 'compose'];
@@ -640,8 +641,8 @@ function sanitizeNode(raw, canvasData, idMap, usedIds) {
       y: clampNum(raw && raw.position && raw.position.y, -100000, 100000, 0),
     },
     size: {
-      width: customSize ? customSize.w : clampNum(raw && raw.size && raw.size.width, 120, 1600, size.width),
-      height: customSize ? customSize.h : clampNum(raw && raw.size && raw.size.height, 80, 1600, size.height),
+      width: customSize ? customSize.w : clampNum(raw && raw.size && raw.size.width, 156, 1600, size.width),
+      height: customSize ? customSize.h : clampNum(raw && raw.size && raw.size.height, 104, 1600, size.height),
     },
     customSize,
     prompt: asStr(raw && raw.prompt, 20000),
@@ -767,7 +768,7 @@ function sanitizeCanvas(input, existing) {
   canvasData.viewport = {
     offsetX: clampNum(vp.offsetX, -1000000, 1000000, 0),
     offsetY: clampNum(vp.offsetY, -1000000, 1000000, 0),
-    zoom: clampNum(vp.zoom, 0.25, 2.5, 1),
+    zoom: clampNum(vp.zoom, 0.1, 8, 1),
   };
   return { canvas: canvasData, idMap, droppedEdges, illegalEdges };
 }

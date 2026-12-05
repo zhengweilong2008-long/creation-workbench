@@ -118,7 +118,7 @@ html[data-theme="paper"] .proj-meta{background:linear-gradient(transparent,rgba(
 .player-ctl{display:flex;justify-content:center;gap:14px;padding:8px 0 2px}
 .player-ctl button{width:52px;height:52px;border-radius:50%;background:rgba(255,255,255,.14);color:#fff;display:flex;align-items:center;justify-content:center}
 #toast{display:flex;align-items:center;gap:12px}
-#toast .toast-undo{color:var(--accent);font-weight:600;padding:4px 2px}
+#toast .toast-undo{color:var(--accent);font-weight:600;padding:12px 18px;margin:-8px -10px -8px 0;border-radius:999px;min-height:44px}
 .node-title{display:flex;align-items:center;gap:6px;height:24px;font-size:13px;color:var(--muted);padding:0 2px;white-space:nowrap;overflow:hidden}
 .node-title svg.ic{width:15px;height:15px}
 .node-title .t{overflow:hidden;text-overflow:ellipsis;color:var(--text)}
@@ -1728,12 +1728,13 @@ var GROUP_COLORS = [
 ];
 var PORT_OFFSET = 18; /* + center sits 18 world px outside the card edge; 36px hot zone inner edge flush with card edge */
 var GROUP_PAD_DEFAULT = 18, GROUP_STRIP = 20;
+/* default node sizes scaled x1.3 (user 2026-12-05); aspect ratios preserved */
 var UISIZE = {
-  video: { w: 264, h: 148 }, image: { w: 144, h: 256 }, text: { w: 240, h: 118 },
-  model: { w: 240, h: 118 }, compress: { w: 240, h: 104 }, storyboard: { w: 240, h: 148 },
-  account: { w: 220, h: 88 }, audio: { w: 240, h: 84 }, compose: { w: 264, h: 148 }, upload: { w: 220, h: 160 }
+  video: { w: 343, h: 192 }, image: { w: 187, h: 333 }, text: { w: 312, h: 153 },
+  model: { w: 312, h: 153 }, compress: { w: 312, h: 135 }, storyboard: { w: 312, h: 192 },
+  account: { w: 286, h: 114 }, audio: { w: 312, h: 109 }, compose: { w: 343, h: 192 }, upload: { w: 286, h: 208 }
 };
-var RATIO_SIZE = { '16:9': { w: 264, h: 148 }, '9:16': { w: 144, h: 256 }, '1:1': { w: 220, h: 220 }, '4:3': { w: 240, h: 180 }, '3:4': { w: 180, h: 240 } };
+var RATIO_SIZE = { '16:9': { w: 343, h: 192 }, '9:16': { w: 187, h: 333 }, '1:1': { w: 286, h: 286 }, '4:3': { w: 312, h: 234 }, '3:4': { w: 234, h: 312 } };
 
 function clone(x) { return x == null ? x : JSON.parse(JSON.stringify(x)); }
 function nodeSizeFromRatio(size, baseWidth, baseHeight) {
@@ -1745,17 +1746,17 @@ function nodeSizeFromRatio(size, baseWidth, baseHeight) {
 }
 function fitNodeSize(width, height, maxWidth, maxHeight) {
   var w = Math.max(1, width), h = Math.max(1, height);
-  var scale = Math.min(1, (maxWidth || 280) / w, (maxHeight || 280) / h);
-  return { w: Math.max(96, Math.round(w * scale)), h: Math.max(72, Math.round(h * scale)) };
+  var scale = Math.min(1, (maxWidth || 364) / w, (maxHeight || 364) / h);
+  return { w: Math.max(125, Math.round(w * scale)), h: Math.max(94, Math.round(h * scale)) };
 }
-var RATIO_BASE = { video: { w: 264, h: 148 }, image: { w: 240, h: 240 } };
+var RATIO_BASE = { video: { w: 343, h: 192 }, image: { w: 312, h: 312 } };
 function nodeSize(node) {
-  if (!node) return { w: 240, h: 140 };
+  if (!node) return { w: 312, h: 182 };
   var c = MC.parseContent(node);
   var kind = MC.nodeKind(node);
-  if (kind === 'merge') return { w: 264, h: 148 };
-  if (kind === 'upload-video') return { w: 264, h: 148 };
-  if (kind === 'upload-audio') return { w: 240, h: 84 };
+  if (kind === 'merge') return { w: 343, h: 192 };
+  if (kind === 'upload-video') return { w: 343, h: 192 };
+  if (kind === 'upload-audio') return { w: 312, h: 109 };
   if (kind === 'audio') return UISIZE.audio;
   if (node.nodeType === 'video' || node.nodeType === 'image' || kind === 'upload-image') {
     var base = RATIO_BASE[node.nodeType === 'video' ? 'video' : 'image'];
@@ -1767,10 +1768,10 @@ function nodeSize(node) {
     if (kind !== 'upload-image' && ratioStr && RATIO_SIZE[ratioStr]) return { w: RATIO_SIZE[ratioStr].w, h: RATIO_SIZE[ratioStr].h };
     var sized = nodeSizeFromRatio(ratioStr, base.w, base.h);
     if (sized) return sized;
-    if (kind === 'upload-image') return { w: 144, h: 256 };
+    if (kind === 'upload-image') return { w: 187, h: 333 };
   }
-  if (c.naturalWidth && c.naturalHeight) return fitNodeSize(c.naturalWidth, c.naturalHeight, 280, 280);
-  return UISIZE[node.nodeType] || { w: 240, h: 140 };
+  if (c.naturalWidth && c.naturalHeight) return fitNodeSize(c.naturalWidth, c.naturalHeight, 364, 364);
+  return UISIZE[node.nodeType] || { w: 312, h: 182 };
 }
 function mediaUrl(url) {
   if (!url) return url;
@@ -2624,7 +2625,7 @@ function fitViewport(state, viewW, viewH) {
   });
   var bw = Math.max(1, maxX - minX), bh = Math.max(1, maxY - minY);
   var zoom = Math.min(viewW / (bw + 80), viewH / (bh + 80), 1.4);
-  zoom = Math.max(0.25, Math.min(2.5, zoom));
+  zoom = Math.max(0.1, Math.min(2.5, zoom));
   return {
     zoom: zoom,
     x: viewW / 2 - (minX + bw / 2) * zoom,
@@ -3897,7 +3898,7 @@ function toastUndo(msg) {
   var t = $('toast');
   t.innerHTML = '<span>' + esc(msg) + '</span><button class="toast-undo" id="toastUndoBtn">撤销</button>';
   t.classList.add('on');
-  clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.classList.remove('on'); }, 4200);
+  clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.classList.remove('on'); }, 6000);
   $('toastUndoBtn').onclick = function () { t.classList.remove('on'); DS.undo(S).then(function (ok) { renderCanvas(); if (!ok) toast('没有可撤销的了'); }); };
 }
 /* ---------- global state ---------- */
@@ -4138,7 +4139,7 @@ function doPaste() {
 function doClearConfirm() {
   openSheet('<h3>清空这个画布？</h3><div class="note">所有节点和连线都会删掉，可以用撤销恢复。</div>' +
     '<button class="btn danger block" id="mClearYes">清空</button><div style="height:8px"></div><button class="btn block" id="mClearNo">取消</button>');
-  $('mClearYes').onclick = function () { closeSheet(); DS.snapshot(S); DS.applyDoc(S, { nodes: [], edges: [] }).then(function () { S.selection = []; renderCanvas(); toast('已清空'); }).catch(errToast); };
+  $('mClearYes').onclick = function () { closeSheet(); DS.snapshot(S); DS.applyDoc(S, { nodes: [], edges: [] }).then(function () { S.selection = []; renderCanvas(); toastUndo('已清空'); }).catch(errToast); };
   $('mClearNo').onclick = closeSheet;
 }
 function wireVisSheet() {
@@ -5022,16 +5023,14 @@ function onPointerDown(e) {
     var nid = nodeEl.dataset.node;
     /* hit normalization: any child of the node card (media/title/content) counts as this node;
        port buttons were already handled above and keep wire priority.
-       Second tap is decided at pointerdown (not pointerup) so a fast second press
-       cannot be swallowed by drag-start, deselect, or player timers. */
-    if (!wireCtx && isDoubleTap(nid, e)) {
-      clearLastTap(); cancelPendingDeselect(); cancelPlayerTimer(); clearLong();
-      S.selection = [nid]; edgeSel = null; groupSel = null;
-      gesture = Object.assign({}, base, { mode: 'dbl', nodeId: nid });
-      renderCanvas(); openPromptCard(nid);
-      return;
-    }
-    gesture = Object.assign({}, base, { mode: 'node', nodeId: nid, wasSelected: S.selection.includes(nid), snapTaken: false });
+       Double-tap candidacy is decided at pointerdown (second press inside the
+       0..400ms / 48px window), but the prompt card only opens at pointerup if
+       the press stayed a tap: movement past DRAG_DEAD cancels the double-tap
+       and the press becomes a drag, so tap-then-press-drag never pops the
+       panel mid-drag. */
+    var dblCand = !wireCtx && isDoubleTap(nid, e);
+    if (dblCand) { cancelPendingDeselect(); cancelPlayerTimer(); }
+    gesture = Object.assign({}, base, { mode: 'node', nodeId: nid, wasSelected: S.selection.includes(nid), snapTaken: false, dblCandidate: dblCand });
     armPressFeedback(gesture, nid);
     longTimer = setTimeout(function () {
       if (gesture && gesture.mode === 'node' && gesture.dist <= LONG_TOL && !gesture.snapTaken && !wireCtx) { gesture.mode = 'long'; buzz(); clearLong(); clearLastTap(); cancelPendingDeselect(); cancelPlayerTimer(); nodeMenu(nid); }
@@ -5077,7 +5076,7 @@ function onPointerMove(e) {
     var d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
     var mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
     var r = $('surface').getBoundingClientRect();
-    var zoom = Math.max(0.1, Math.min(3, gesture.zoom0 * (d / Math.max(1, gesture.d0))));
+    var zoom = Math.max(0.1, Math.min(8, gesture.zoom0 * (d / Math.max(1, gesture.d0))));
     var wx = (gesture.mid0.x - r.left - gesture.x0) / gesture.zoom0;
     var wy = (gesture.mid0.y - r.top - gesture.y0) / gesture.zoom0;
     viewport.zoom = zoom;
@@ -5086,7 +5085,6 @@ function onPointerMove(e) {
     applyViewport();
     return;
   }
-  if (gesture.mode === 'dbl') return; /* consumed by double-tap open at pointerdown */
   var dx = e.clientX - gesture.sx, dy = e.clientY - gesture.sy;
   var dist = Math.hypot(dx, dy);
   gesture.dist = Math.max(gesture.dist || 0, dist);
@@ -5166,7 +5164,6 @@ function onPointerUp(e) {
   if (g.mode === 'pinch') { if (pointers.size === 0) { gesture = null; setPortsHidden(false); } return; }
   gesture = null;
   setPortsHidden(false);
-  if (g.mode === 'dbl') return; /* prompt card already opened at pointerdown */
   var w = screenToWorld(e.clientX, e.clientY);
   if (g.mode === 'gresize') { var gg3 = S.groups.find(function (x) { return x.id === g.gid; }); DS.setGroupPad(S, g.gid, gg3 ? DS.groupPadOf(S, gg3) : g.pad0, true); renderCanvas(); return; }
   if (g.mode === 'gadd') {
@@ -5231,9 +5228,10 @@ function onPointerUp(e) {
       return;
     }
     if (g.moved) { cancelPendingDeselect(); cancelPlayerTimer(); clearLastTap(); startInertia(g); return; }
+    /* double-tap opens here, at pointerup, only when the second press never
+       turned into a drag (movement stayed within DRAG_DEAD) */
+    if (g.dblCandidate && (g.dist || 0) <= DRAG_DEAD) { clearLastTap(); cancelPendingDeselect(); cancelPlayerTimer(); S.selection = [g.nodeId]; edgeSel = null; groupSel = null; renderCanvas(); openPromptCard(g.nodeId); return; }
     if (!isTap(g, e)) { clearLastTap(); return; }
-    var dbl = isDoubleTap(g.nodeId, e);
-    if (dbl) { clearLastTap(); cancelPendingDeselect(); cancelPlayerTimer(); S.selection = [g.nodeId]; edgeSel = null; groupSel = null; renderCanvas(); openPromptCard(g.nodeId); return; }
     recordTap(g.nodeId, e);
     if (S.multiMode) {
       cancelPendingDeselect();
@@ -5288,7 +5286,7 @@ function onWheel(e) {
   e.preventDefault();
   stopViewportReturn();
   var r = $('surface').getBoundingClientRect();
-  var zoom = Math.max(0.1, Math.min(3, viewport.zoom * Math.pow(1.1, -e.deltaY / 100)));
+  var zoom = Math.max(0.1, Math.min(8, viewport.zoom * Math.pow(1.1, -e.deltaY / 100)));
   var wx = (e.clientX - r.left - viewport.x) / viewport.zoom;
   var wy = (e.clientY - r.top - viewport.y) / viewport.zoom;
   viewport.zoom = zoom;
@@ -5346,7 +5344,7 @@ $('multiCopy').addEventListener('click', function () {
 });
 $('multiDelete').addEventListener('click', function () {
   if (!S.selection.length) return toast('先点选几个节点');
-  DS.deleteNodes(S, S.selection.slice()).then(function () { renderCanvas(); toast('已删除'); });
+  DS.deleteNodes(S, S.selection.slice()).then(function () { renderCanvas(); toastUndo('已删除'); });
 });
 $('multiGroup').addEventListener('click', function () {
   if (S.selection.length < 2) return toast('编组至少选 2 个节点');
@@ -5399,9 +5397,9 @@ function nodeMenu(nodeId) {
   bindGroupMenuItems(nodeId);
   $('nmGroup').onclick = function () { closeSheet(); toggleMulti(true); multiConfirmed = true; S.selection = [nodeId]; renderCanvas(); toast('再点选要编组的节点'); };
   $('nmPrompt').onclick = function () { closeSheet(); openPromptCard(nodeId); };
-  $('nmCut').onclick = function () { closeSheet(); DS.cutNodes(S, [nodeId]).then(function () { S.selection = []; renderCanvas(); toast('已剪切，在画布菜单里粘贴'); }); };
+  $('nmCut').onclick = function () { closeSheet(); DS.cutNodes(S, [nodeId]).then(function () { S.selection = []; renderCanvas(); toastUndo('已剪切，可在…菜单粘贴'); }); };
   $('nmCopy').onclick = function () { closeSheet(); DS.duplicateNodes(S, [nodeId]).then(function (ids) { S.selection = ids; renderCanvas(); toast('已复制'); }); };
-  $('nmDelete').onclick = function () { closeSheet(); DS.deleteNodes(S, [nodeId]).then(function () { renderCanvas(); toast('已删除'); }); };
+  $('nmDelete').onclick = function () { closeSheet(); DS.deleteNodes(S, [nodeId]).then(function () { renderCanvas(); toastUndo('已删除'); }); };
 }
 function addNodeAt(type, w) {
   closeSheet();
@@ -5515,7 +5513,7 @@ $('nbEdit').addEventListener('click', function () { var n = selectedNode(); if (
 $('nbPrompt').addEventListener('click', function () { var n = selectedNode(); if (n) openPromptCard(n.id); });
 $('nbCut').addEventListener('click', function () {
   var n = selectedNode(); if (!n) return;
-  DS.cutNodes(S, [n.id]).then(function () { S.selection = []; renderCanvas(); toast('已剪切，在画布菜单里粘贴'); });
+  DS.cutNodes(S, [n.id]).then(function () { S.selection = []; renderCanvas(); toastUndo('已剪切，可在…菜单粘贴'); });
 });
 $('nbCopy').addEventListener('click', function () {
   var n = selectedNode(); if (!n) return;
@@ -5523,7 +5521,7 @@ $('nbCopy').addEventListener('click', function () {
 });
 $('nbDelete').addEventListener('click', function () {
   var n = selectedNode(); if (!n) return;
-  DS.deleteNodes(S, [n.id]).then(function () { S.selection = []; renderCanvas(); toast('已删除'); });
+  DS.deleteNodes(S, [n.id]).then(function () { S.selection = []; renderCanvas(); toastUndo('已删除'); });
 });
 $('nbMore').addEventListener('click', function () {
   var n = selectedNode(); if (!n) return;
@@ -5734,7 +5732,9 @@ function openSheet(html) {
   $('sheetWrap').classList.add('on');
 }
 function closeSheet() { $('sheetWrap').classList.remove('on'); }
-$('sheetMask').addEventListener('click', closeSheet);
+/* mask clicks inside the 300ms open-guard are the opening gesture's own
+   retargeted click (touch target replaced by re-render) — ignore them */
+$('sheetMask').addEventListener('click', function () { if (Date.now() < overlayGuardUntil) return; closeSheet(); });
 /* ---------- prompt card ---------- */
 var promptNodeId = null;
 function upstreamOf(nodeId) { return MC.upstreamNodes(S.canvas, nodeId); }
@@ -5978,7 +5978,7 @@ if (window.visualViewport) {
   window.visualViewport.addEventListener('resize', adjustPromptForKeyboard);
   window.visualViewport.addEventListener('scroll', adjustPromptForKeyboard);
 }
-$('promptMask').addEventListener('click', closePromptCard);
+$('promptMask').addEventListener('click', function () { if (Date.now() < overlayGuardUntil) return; closePromptCard(); });
 function updateMention(ta, nodeId) {
   var box = $('mentionList'); if (!box) return;
   var pos = ta.selectionStart || 0;
