@@ -159,13 +159,14 @@ html[data-theme="paper"] .node-badge{background:rgba(43,38,32,.55)}
 .node-check svg.ic{width:14px;height:14px}
 .node.msel .node-check{display:flex}
 .node.msel .node-card{border-color:var(--sel)}
-.fab-add{position:absolute;left:16px;bottom:calc(20px + env(safe-area-inset-bottom));width:56px;height:56px;border-radius:50%;background:var(--capsule);backdrop-filter:blur(10px);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;z-index:12}
+#canvasView{--barLift:0px}#canvasView.bar-on{--barLift:80px}
+.fab-add{position:absolute;left:16px;bottom:calc(20px + var(--barLift,0px) + env(safe-area-inset-bottom));transition:bottom .18s var(--ease);width:56px;height:56px;border-radius:50%;background:var(--capsule);backdrop-filter:blur(10px);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;z-index:12}
 .fab-add svg.ic{width:24px;height:24px}
-.capsule{position:absolute;right:16px;bottom:calc(20px + env(safe-area-inset-bottom));display:flex;align-items:center;background:var(--capsule);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:999px;padding:4px;z-index:12}
+.capsule{position:absolute;right:16px;bottom:calc(20px + var(--barLift,0px) + env(safe-area-inset-bottom));transition:bottom .18s var(--ease);display:flex;align-items:center;background:var(--capsule);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:999px;padding:4px;z-index:12}
 .capsule button{width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center}
 .capsule button:disabled{opacity:.32}
 .capsule .sep{width:1px;height:22px;background:var(--line);margin:0 2px}
-.fan-menu{position:absolute;left:16px;bottom:calc(20px + env(safe-area-inset-bottom));width:164px;z-index:14;background:var(--capsule);backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:22px;padding:10px;display:none;flex-direction:column;gap:2px;box-shadow:0 14px 34px rgba(0,0,0,.4)}
+.fan-menu{position:absolute;left:16px;bottom:calc(20px + var(--barLift,0px) + env(safe-area-inset-bottom));width:164px;z-index:14;background:var(--capsule);backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:22px;padding:10px;display:none;flex-direction:column;gap:2px;box-shadow:0 14px 34px rgba(0,0,0,.4)}
 .fan-menu.on{display:flex;animation:fanUp .18s var(--ease)}
 @keyframes fanUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
 .fan-item{display:flex;align-items:center;gap:10px;min-height:44px;padding:4px 6px;border-radius:12px;font-size:14px;text-align:left;width:100%}
@@ -184,7 +185,7 @@ html[data-theme="paper"] .node-badge{background:rgba(43,38,32,.55)}
 .mt-txt small{color:var(--muted);font-size:11px}
 .fan-close{align-self:flex-start;width:48px;height:48px;border-radius:50%;background:var(--card2);display:flex;align-items:center;justify-content:center;margin-top:6px}
 .fan-close svg.ic{width:20px;height:20px}
-.more-menu{position:absolute;right:16px;bottom:calc(84px + env(safe-area-inset-bottom));width:200px;z-index:14;background:var(--capsule);backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:20px;padding:8px;display:none;flex-direction:column;gap:2px;box-shadow:0 14px 34px rgba(0,0,0,.4)}
+.more-menu{position:absolute;right:16px;bottom:calc(84px + var(--barLift,0px) + env(safe-area-inset-bottom));width:200px;z-index:14;background:var(--capsule);backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:20px;padding:8px;display:none;flex-direction:column;gap:2px;box-shadow:0 14px 34px rgba(0,0,0,.4)}
 .more-menu.on{display:flex;animation:fanUp .18s var(--ease)}
 .more-item{display:flex;align-items:center;gap:11px;min-height:44px;padding:6px 10px;border-radius:12px;font-size:14.5px;text-align:left;width:100%}
 .more-item:active{background:var(--card2)}
@@ -207,7 +208,7 @@ html[data-theme="paper"] .node-badge{background:rgba(43,38,32,.55)}
 .multi-banner{position:absolute;top:calc(66px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:12;background:var(--capsule);border:1px solid var(--line);border-radius:999px;padding:8px 16px;font-size:13px;display:none}
 .multi-banner.on{display:block}
 /* sheets */
-.sheet-wrap{position:fixed;inset:0;z-index:40;display:none}
+.sheet-wrap{position:fixed;inset:0;z-index:44;display:none}
 .sheet-wrap.on{display:block}
 .sheet-mask{position:absolute;inset:0;background:rgba(0,0,0,.5)}
 html[data-theme="paper"] .sheet-mask{background:rgba(43,38,32,.35)}
@@ -345,7 +346,7 @@ html[data-theme="paper"]{--cyan:#0e7d99}
 .node.wire-hover-no{opacity:.7}
 .node.wire-hover-no .node-title{color:var(--faint)}
 .node.wire-hover-no .node-card{border-color:transparent;box-shadow:none}
-body.wiring #fabAdd,body.wiring #capsule,body.wiring #nodeBar,body.wiring #edgeBar,body.wiring #groupBar{display:none!important}
+body.wire-drag #fabAdd,body.wire-drag #capsule,body.wire-drag #nodeBar,body.wire-drag #edgeBar,body.wire-drag #groupBar{display:none!important}
 @keyframes wireOkPulse{0%{box-shadow:0 0 0 0 rgba(31,200,232,.5)}100%{box-shadow:0 0 0 12px rgba(31,200,232,0)}}
 .node.wire-hover .node-card{border-color:var(--cyan);box-shadow:0 0 0 1px var(--cyan)}
 /* ---- batch 11: assets （生成历史 / 资产库） ---- */
@@ -648,6 +649,8 @@ html[data-theme="paper"] .color-row .dot{border-color:rgba(43,38,32,.3)}
 <div id="playerWrap"><div class="player-top"><button class="circle-btn" id="playerBack" aria-label="返回" style="width:40px;height:40px"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button><span id="playerTitle" style="font-size:15px;font-weight:600"></span></div><div class="player-stage" id="playerStage"></div><div class="player-bottom"><div class="player-ctl"><button id="playerToggle" aria-label="播放暂停"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M8 5v14M16 5v14"/></svg></button></div><button class="player-input" id="playerInput">点击输入你的生成想法</button></div></div>
 <div id="toast"></div>
 <input type="file" id="uploadInput" accept="image/*,video/*,audio/*" style="display:none">
+<input type="file" id="refUploadInput" accept="image/*,video/*,audio/*" style="display:none">
+<input type="file" id="nodeUploadInput" style="display:none">
 <script>
 /*MOCK-CORE-START*/
 var MockCore = (function () {
@@ -734,6 +737,7 @@ var st = storage || { get: function (k) { return mem[k] || null;}, set: function
 return {
 load: function (name) {
 try { var raw = st.get('demo:' + name); if (raw) return JSON.parse(raw);} catch (e) {}
+if (name === 'canvas') return { nodes: [], edges: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {} };
 return SEEDS[name]();
 },
 save: function (name, data) { try { st.set('demo:' + name, JSON.stringify(data));} catch (e) {}},
@@ -4917,7 +4921,7 @@ function closeFan() {
   m.classList.remove('on');
   m.setAttribute('aria-hidden', 'true');
   m.innerHTML = '';
-  if (S && currentBarMode() === 'idle') $('fabAdd').style.display = 'flex';
+  $('fabAdd').style.display = 'flex';
 }
 /* ---------- vertical more menu (bottom-right ...) ---------- */
 var moreOpen = false;
@@ -5089,13 +5093,18 @@ function nodeBodyHTML(n) {
   }
   var badge = n.result ? '<span class="node-badge">演示模拟生成</span>' : '';
   if (n.nodeType === 'video') {
-    var inner = n.result ? '<img draggable="false" src="' + n.result + '" alt="">' : ic('play');
+    var isRealVideo = n.result && (/^data:video/.test(n.result) || /\.(mp4|webm|mov)($|\?)/.test(n.result));
+    var inner = n.result ? (isRealVideo ? '<video muted playsinline preload="metadata" src="' + n.result + '"></video>' : '<img draggable="false" src="' + n.result + '" alt="">') : ic('play');
     var mergeMeta = DS.isMerge(n) ? '<div class="node-status">' + (c.totalDuration ? '共 ' + esc(c.segmentCount || '') + ' 段 · 总时长 ' + esc(c.totalDuration) + ' 秒' : '连上游视频后点开合成') + '</div>' : '';
     return '<div class="node-media">' + inner + '</div>' + badge + (statusHTML || mergeMeta);
   }
   if (n.nodeType === 'image') {
     var inner2 = n.result ? '<img draggable="false" src="' + n.result + '" alt="">' : ic('image');
     return '<div class="node-media">' + inner2 + '</div>' + badge + statusHTML;
+  }
+  if (c.kind === 'audio') {
+    var ameta = n.result ? (c.platform === 'upload' ? '已上传，点开播放' : '已生成，点开播放') : '点开写语音文本';
+    return '<div class="node-media">' + ic('audio') + '</div>' + badge + (statusHTML || '<div class="node-status">' + esc(ameta) + '</div>');
   }
   if (n.nodeType === 'storyboard') {
     return '<div class="sb-shot">镜 ' + esc(c.shotNumber || 1) + '</div><div class="sb-desc">' + esc(c.description || '点开写画面描述') + '</div>' +
@@ -5288,17 +5297,31 @@ function renderMinimap() {
     applyViewport();
     renderMinimap();
   }
-  mm.addEventListener('pointerdown', function (e) { e.preventDefault(); e.stopPropagation(); mm.setPointerCapture(e.pointerId); dragging = true; nav(e); });
+  mm.addEventListener('pointerdown', function (e) { e.preventDefault(); e.stopPropagation(); try { mm.setPointerCapture(e.pointerId); } catch (err) {} dragging = true; nav(e); });
   mm.addEventListener('pointermove', function (e) { if (dragging) nav(e); });
   mm.addEventListener('pointerup', function () { dragging = false; rememberGoodViewport(); });
 })();
+function pruneStaleState() {
+  if (!S || !S.canvas) return;
+  var ids = {};
+  (S.canvas.nodes || []).forEach(function (n) { ids[n.id] = true; });
+  S.selection = (S.selection || []).filter(function (id) { return ids[id]; });
+  if (edgeSel && !(S.canvas.edges || []).some(function (e) { return e.id === edgeSel; })) { edgeSel = null; edgeCut = null; }
+  if (groupSel && !(S.groups || []).some(function (g) { return g.id === groupSel; })) groupSel = null;
+  if (wireCtx && !wireCtx.groupId && !ids[wireCtx.nodeId]) wireCtx = null;
+  if (wireCtx && wireCtx.groupId && !(S.groups || []).some(function (g) { return g.id === wireCtx.groupId; })) wireCtx = null;
+}
 function renderBars() {
+  pruneStaleState();
   var mode = currentBarMode();
   if (mode === 'wire' && prevBarMode !== 'wire') armOverlayGuard();
   prevBarMode = mode;
   if (mode !== 'idle') { closeFan(); closeMore(); }
-  $('fabAdd').style.display = mode === 'idle' && !fanOpen ? 'flex' : 'none';
-  $('capsule').style.display = mode === 'idle' ? 'flex' : 'none';
+  /* bottom controls stay visible in every state; a state bar lifts them up instead of replacing them */
+  $('canvasView').classList.toggle('bar-on', mode !== 'idle');
+  $('fabAdd').style.display = !fanOpen ? 'flex' : 'none';
+  $('capsule').style.display = 'flex';
+  applyWireDim();
   $('nodeBar').classList.toggle('on', mode === 'node');
   $('edgeBar').classList.toggle('on', mode === 'edge');
   $('groupBar').classList.toggle('on', mode === 'group');
@@ -5424,6 +5447,8 @@ function activeWireForDim() {
 function applyWireDim() {
   var info = wireDimInfo(activeWireForDim());
   document.body.classList.toggle('wiring', !!info);
+  /* hide bottom controls only during an actual port drag, never in tap-to-connect wire mode */
+  document.body.classList.toggle('wire-drag', !!(gesture && gesture.mode === 'port' && gesture.moved));
   document.querySelectorAll('.node').forEach(function (el) {
     var id = el.dataset.node;
     el.classList.remove('wire-dim', 'wire-ok-in', 'wire-ok-out');
@@ -5447,6 +5472,7 @@ function clearWireHover() {
 }
 function clearWireDimState() {
   document.body.classList.remove('wiring');
+  document.body.classList.remove('wire-drag');
   wireCtx = null; dropWire = null;
   clearWireHover();
   document.querySelectorAll('.node.wire-dim,.node.wire-ok-in,.node.wire-ok-out').forEach(function (el) {
@@ -5502,21 +5528,27 @@ function isDoubleTap(nodeId, e) {
     Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) <= DBL_DIST;
 }
 function recordTap(nodeId, e) { lastTap = { t: Date.now(), x: e.clientX, y: e.clientY, nodeId: nodeId }; }
-/* overlay input guard: gesture-opened layers ignore presses for 300ms */
-var overlayGuardUntil = 0, overlayGuardSetAt = 0, lastPressAt = 0;
+/* overlay input guard: swallow only the opening gesture's own retargeted
+   synthetic click (press began before the layer opened, click lands on a
+   different element). A genuine tap that starts after the layer is open —
+   even within 300ms — always goes through. */
+var overlayGuardUntil = 0, overlayGuardSetAt = 0, lastPressAt = 0, lastPressEl = null;
 var GUARDED_SEL = '#sheetWrap button, #wireBar button, #promptWrap button, #fanMenu button, #moreMenu button, #moreTypesPop button, [data-add], [data-add-more], [data-wire-type], [data-drop-type], [data-fan-add], [data-mt-add], [data-gcolor]';
 function armOverlayGuard() { overlayGuardSetAt = Date.now(); overlayGuardUntil = overlayGuardSetAt + 300; }
+function isRetargetedClick(clickEl) {
+  var now = Date.now();
+  if (lastPressEl && clickEl && lastPressEl === clickEl) return false; /* press and click on same button = real tap */
+  return lastPressAt > 0 && lastPressAt < overlayGuardSetAt && now < overlayGuardUntil + 400;
+}
 document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 document.addEventListener('pointerdown', function (e) {
   lastPressAt = Date.now();
-  if (Date.now() < overlayGuardUntil && e.target.closest && e.target.closest(GUARDED_SEL)) e.stopPropagation();
+  lastPressEl = e.target.closest ? e.target.closest(GUARDED_SEL) : null;
 }, true);
 document.addEventListener('click', function (e) {
-  if (e.target.closest && e.target.closest(GUARDED_SEL)) {
-    var now = Date.now();
-    if (now < overlayGuardUntil || (lastPressAt >= overlayGuardSetAt && lastPressAt < overlayGuardUntil)) {
-      e.stopPropagation(); e.preventDefault();
-    }
+  var el = e.target.closest ? e.target.closest(GUARDED_SEL) : null;
+  if (el && isRetargetedClick(el)) {
+    e.stopPropagation(); e.preventDefault();
   }
 }, true);
 /* pan inertia */
@@ -5615,7 +5647,7 @@ function onPointerDown(e) {
   stopViewportReturn();
   updateEmptyViewPill();
   var surf = $('surface');
-  surf.setPointerCapture(e.pointerId);
+  try { surf.setPointerCapture(e.pointerId); } catch (err) {}
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pointers.size === 2) {
     clearLong();
@@ -5988,7 +6020,7 @@ $('multiCopy').addEventListener('click', function () {
 });
 $('multiDelete').addEventListener('click', function () {
   if (!S.selection.length) return toast('先点选几个节点');
-  DS.deleteNodes(S, S.selection.slice()).then(function () { renderCanvas(); toastUndo('已删除'); });
+  DS.deleteNodes(S, S.selection.slice()).then(function () { S.selection = []; multiConfirmed = false; renderCanvas(); toastUndo('已删除'); });
 });
 $('multiGroup').addEventListener('click', function () {
   if (S.selection.length < 2) return toast('编组至少选 2 个节点');
@@ -6125,17 +6157,12 @@ function openLibPickSheet(onPick) {
     };
   });
 }
-$('uploadInput').addEventListener('change', function (e) {
-  var file = e.target.files && e.target.files[0];
-  e.target.value = '';
+function readPickedFile(file, done) {
   if (!file) return;
   if (file.size > DS.LIB_MAX_BYTES) { toast('文件太大了，演示上限 8MB'); return; }
   var kind = file.type.indexOf('video') === 0 ? 'video' : file.type.indexOf('audio') === 0 ? 'audio' : 'image';
   var reader = new FileReader();
   reader.onload = function () {
-    var r = $('surface').getBoundingClientRect();
-    var pend = pendingUpload; pendingUpload = null;
-    var w = (pend && pend.pos) || screenToWorld(r.left + r.width / 2, r.top + r.height / 2);
     var name = file.name.replace(/\.[^.]+$/, '').slice(0, 24) || '上传素材';
     if (kind === 'image') {
       var img = new Image();
@@ -6144,12 +6171,60 @@ $('uploadInput').addEventListener('change', function (e) {
         var cv = document.createElement('canvas');
         cv.width = Math.round(img.width * scale); cv.height = Math.round(img.height * scale);
         cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-        createUploadNode('image', cv.toDataURL('image/jpeg', 0.82), name, { pos: w, wire: pend && pend.wire });
+        done('image', cv.toDataURL('image/jpeg', 0.82), name);
       };
+      img.onerror = function () { done('image', reader.result, name); };
       img.src = reader.result;
-    } else createUploadNode(kind, reader.result, name, { pos: w, wire: pend && pend.wire });
+    } else done(kind, reader.result, name);
   };
   reader.readAsDataURL(file);
+}
+$('uploadInput').addEventListener('change', function (e) {
+  var file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  readPickedFile(file, function (kind, dataUrl, name) {
+    var r = $('surface').getBoundingClientRect();
+    var pend = pendingUpload; pendingUpload = null;
+    var w = (pend && pend.pos) || screenToWorld(r.left + r.width / 2, r.top + r.height / 2);
+    createUploadNode(kind, dataUrl, name, { pos: w, wire: pend && pend.wire });
+  });
+});
+var pendingRefNodeId = null;
+$('refUploadInput').addEventListener('change', function (e) {
+  var file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  var targetId = pendingRefNodeId; pendingRefNodeId = null;
+  if (!targetId) return;
+  readPickedFile(file, function (kind, dataUrl, name) {
+    var target = DS.findNode(S, targetId);
+    var pos = target ? { x: target.position.x - 380, y: target.position.y + 80 } : { x: 200, y: 200 };
+    createUploadNode(kind, dataUrl, name, { pos: pos }).then(function (node) {
+      if (!node) return;
+      DS.connect(S, node.id, targetId).then(function (r) {
+        renderCanvas();
+        if (r.ok) { openPromptCard(targetId); toast('已添加参考'); } else toast('素材已放上画布，但没连上：' + r.reason);
+      });
+    });
+  });
+});
+var pendingSelfNodeId = null;
+$('nodeUploadInput').addEventListener('change', function (e) {
+  var file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  var nodeId = pendingSelfNodeId; pendingSelfNodeId = null;
+  if (!nodeId) return;
+  readPickedFile(file, function (kind, dataUrl, name) {
+    var n = DS.findNode(S, nodeId);
+    if (!n) return;
+    var want = n.nodeType === 'video' ? 'video' : n.nodeType === 'image' ? 'image' : 'audio';
+    if (kind !== want) { toast('这个节点只能上传' + (want === 'video' ? '视频' : want === 'image' ? '图片' : '音频')); return; }
+    DS.snapshot(S);
+    var content = { platform: 'upload', genAt: Date.now() };
+    if (want === 'audio') content.kind = 'audio';
+    DS.setNodeFields(S, nodeId, { result: dataUrl, status: 'success', error: null, content: content }).then(function () {
+      renderCanvas(); openPromptCard(nodeId); toast('已上传替换');
+    });
+  });
 });
 /* ---------- action bars / list view ---------- */
 function selectedNode() { return S && S.selection.length === 1 ? DS.findNode(S, S.selection[0]) : null; }
@@ -6366,7 +6441,7 @@ function openSheet(html) {
 function closeSheet() { $('sheetWrap').classList.remove('on'); }
 /* mask clicks inside the 300ms open-guard are the opening gesture's own
    retargeted click (touch target replaced by re-render) — ignore them */
-$('sheetMask').addEventListener('click', function () { if (Date.now() < overlayGuardUntil) return; closeSheet(); });
+$('sheetMask').addEventListener('click', function () { if (isRetargetedClick(null)) return; closeSheet(); });
 /* ---------- prompt card ---------- */
 var promptNodeId = null;
 function upstreamOf(nodeId) { return MC.upstreamNodes(S.canvas, nodeId); }
@@ -6455,6 +6530,7 @@ function openPromptCard(nodeId) {
     feedHtml +
     '<div class="ref-row"><button class="ref-tile" id="addRefBtn">' + ic('plus') + '<span>添加参考</span></button>' + refTiles + '</div>' +
     (ups.length ? '<button class="btn" id="refClearBtn" style="margin:0 0 10px">取消引用</button>' : '') +
+    ((n.nodeType === 'image' || n.nodeType === 'video' || DS.kindOfNode(n) === 'audio') ? '<button class="btn" id="nodeUploadBtn" style="margin:0 0 10px">' + ic('upload') + (n.nodeType === 'video' ? '上传视频替换' : n.nodeType === 'image' ? '上传图片替换' : '上传音频替换') + '</button>' : '') +
     mainHTML +
     '<div class="field" style="margin-top:10px"><label>节点名称</label><input type="text" id="nodeTitleInput" value="' + esc(n.title) + '"></div>' +
     '<div class="pill-pop" id="pillPop" aria-hidden="true"></div>' +
@@ -6510,6 +6586,12 @@ function openPromptCard(nodeId) {
     }).then(function () { renderCanvas(); openPromptCard(nodeId); toast('已取消全部引用'); });
   };
   $('addRefBtn').onclick = function () { openRefPicker(nodeId); };
+  var nub = $('nodeUploadBtn');
+  if (nub) nub.onclick = function () {
+    pendingSelfNodeId = nodeId;
+    $('nodeUploadInput').accept = n.nodeType === 'video' ? 'video/*' : n.nodeType === 'image' ? 'image/*' : 'audio/*';
+    $('nodeUploadInput').click();
+  };
   if (!isSb && !isAcc && !isMerge) {
     $('optimizeBtn').onclick = function () {
       var r = DS.optimizePrompt($('promptText').value, settings);
@@ -6563,7 +6645,7 @@ if (window.visualViewport) {
   window.visualViewport.addEventListener('resize', adjustPromptForKeyboard);
   window.visualViewport.addEventListener('scroll', adjustPromptForKeyboard);
 }
-$('promptMask').addEventListener('click', function () { if (Date.now() < overlayGuardUntil) return; closePromptCard(); });
+$('promptMask').addEventListener('click', function () { if (isRetargetedClick(null)) return; closePromptCard(); });
 function updateMention(ta, nodeId) {
   var box = $('mentionList'); if (!box) return;
   var pos = ta.selectionStart || 0;
@@ -6593,8 +6675,8 @@ function openRefPicker(nodeId) {
   var others = (S.canvas.nodes || []).filter(function (n) { return n.id !== nodeId; });
   var lib = DS.loadLibrary(LS);
   var libAssets = lib.assets.filter(function (a) { return a.kind === 'image' || a.kind === 'video'; });
-  if (!others.length && !libAssets.length) { toast('画布上还没有别的节点，资产库也没有素材'); return; }
-  var html = '<h3>添加参考（连为上游）</h3>';
+  var html = '<h3>添加参考（连为上游）</h3>' +
+    '<button class="menu-item" data-ref-file="1">' + ic('upload') + '从文件上传<span class="tail">图片 / 视频 / 音频</span></button>';
   if (others.length) {
     html += '<div class="note" style="padding:2px 8px 6px">画布节点</div>' + others.map(function (n) {
       return '<button class="menu-item" data-ref-pick="' + n.id + '">' + ic(TYPE_ICON[n.nodeType] || 'text') + esc(n.title) + '<span class="tail">' + esc(TYPE_LABEL[n.nodeType] || '') + '</span></button>';
@@ -6607,6 +6689,7 @@ function openRefPicker(nodeId) {
     }).join('');
   }
   openSheet(html);
+  document.querySelector('[data-ref-file]').onclick = function () { pendingRefNodeId = nodeId; closeSheet(); $('refUploadInput').click(); };
   document.querySelectorAll('[data-ref-pick]').forEach(function (b) {
     b.onclick = function () {
       DS.connect(S, b.dataset.refPick, nodeId).then(function (r) {
