@@ -771,19 +771,18 @@ return node.nodeType;
 var KIND_LABELS = { text: '文本', storyboard: '分镜', image: '图片', video: '视频', audio: '音频', merge: '视频合成', account: '账号', model: '模型', compress: '压缩', 'upload-image': '图片素材', 'upload-video': '视频素材', 'upload-audio': '音频素材'};
 /* LibTV 网页实测校准（2026-12-05，实际拉线）：音频->图片/文本拒连、视频->图片拒连、
    视频->音频可连（提取音轨）、图片/音频/文本->分镜可连、视频->分镜拒连（最终实测 9 次全拒+菜单禁用）、合成->视频/文本/图片/音频/分镜拒连、
-   合成->合成可连（成片续接）。图片->音频：网页实测能连、用户口径不能连，pending 待用户裁定，
-   暂按不能连（矩阵不含 audio）。分镜上游=文本/图片/音频；分镜产出保留图片/视频/文本。音频->音频可连（音色参考，最终实测）；成环在连线时拒连（最终实测两节点环与长环均拒）。 */
+   合成->合成可连（成片续接）。图片->音频可连（网页实测能连，2026-12-05 用户裁定跟 LibTV 一样改成能连，音频面板显示图片参考）。分镜上游=文本/图片/音频；分镜产出保留图片/视频/文本。音频->音频可连（音色参考，最终实测）；成环在连线时拒连（最终实测两节点环与长环均拒）。 */
 var DOWNSTREAM_MATRIX = {
 text: ['image', 'video', 'audio', 'storyboard', 'text'],
 storyboard: ['image', 'video', 'text'],
-image: ['video', 'image', 'merge', 'text', 'storyboard'],
+image: ['video', 'image', 'merge', 'text', 'storyboard', 'audio'],
 video: ['video', 'merge', 'text', 'audio'],
 audio: ['video', 'merge', 'storyboard', 'audio'],
 merge: ['merge'],
 account: ['image', 'video', 'audio', 'text'],
 model: ['text'],
 compress: ['text'],
-'upload-image': ['video', 'image', 'storyboard'],
+'upload-image': ['video', 'image', 'storyboard', 'audio'],
 'upload-video': ['merge', 'video'],
 'upload-audio': ['merge', 'video', 'storyboard', 'audio']
 };
@@ -855,6 +854,8 @@ var map = {
 'audio>video': { feed: 'audioTrack', label: '加音轨：取上游音频作音轨'},
 'upload-audio>video': { feed: 'audioTrack', label: '加音轨：取素材音频作音轨'},
 'video>audio': { feed: 'audioTrack', label: '提取音轨：取上游视频音轨作参考'},
+'image>audio': { feed: 'imageRef', label: '图片参考：取上游图作配乐/音效氛围参考'},
+'upload-image>audio': { feed: 'imageRef', label: '图片参考：取素材图作配乐/音效氛围参考'},
 'image>storyboard': { feed: 'refShot', label: '参考定镜：取上游图定镜头'},
 'upload-image>storyboard': { feed: 'refShot', label: '参考定镜：取素材图定镜头'},
 'audio>storyboard': { feed: 'dialogueShot', label: '台词定镜：取上游音频台词定镜'},
@@ -4382,7 +4383,7 @@ function completeWire(state, wire, targetId) {
 }
 var DOWNSTREAM_BRANCHES = {
   video: [{ type: 'video', use: '续接' }, { type: 'text', use: '反推描述' }, { type: 'merge', use: '拼成片' }, { type: 'audio', use: '提取音轨' }],
-  image: [{ type: 'video', use: '图生视频' }, { type: 'image', use: '图生图改图' }, { type: 'text', use: '看图说话' }, { type: 'merge', use: '作封面' }, { type: 'storyboard', use: '参考定镜' }],
+  image: [{ type: 'video', use: '图生视频' }, { type: 'image', use: '图生图改图' }, { type: 'text', use: '看图说话' }, { type: 'merge', use: '作封面' }, { type: 'storyboard', use: '参考定镜' }, { type: 'audio', use: '图片参考配乐' }],
   text: [{ type: 'image', use: '文生图' }, { type: 'video', use: '文生视频' }, { type: 'audio', use: '配音' }, { type: 'storyboard', use: '拆镜' }, { type: 'text', use: '续写' }],
   storyboard: [{ type: 'image', use: '逐镜参考图' }, { type: 'video', use: '逐镜生成' }, { type: 'text', use: '台词' }],
   audio: [{ type: 'video', use: '加音轨' }, { type: 'merge', use: '进成片音轨' }, { type: 'storyboard', use: '台词定镜' }, { type: 'audio', use: '音色参考' }],
@@ -4390,7 +4391,7 @@ var DOWNSTREAM_BRANCHES = {
   account: [{ type: 'image', use: '固定账号生成' }, { type: 'video', use: '固定账号生成' }, { type: 'audio', use: '固定账号生成' }, { type: 'text', use: '固定账号生成' }],
   model: [{ type: 'text', use: '模型输出' }],
   compress: [{ type: 'text', use: '压缩后' }],
-  'upload-image': [{ type: 'video', use: '图生视频' }, { type: 'image', use: '图生图改图' }, { type: 'storyboard', use: '参考定镜' }],
+  'upload-image': [{ type: 'video', use: '图生视频' }, { type: 'image', use: '图生图改图' }, { type: 'storyboard', use: '参考定镜' }, { type: 'audio', use: '图片参考配乐' }],
   'upload-video': [{ type: 'merge', use: '拼成片' }, { type: 'video', use: '续接' }],
   'upload-audio': [{ type: 'merge', use: '进成片音轨' }, { type: 'video', use: '加音轨' }, { type: 'storyboard', use: '台词定镜' }, { type: 'audio', use: '音色参考' }]
 };
@@ -4399,7 +4400,7 @@ var UPSTREAM_BRANCHES = {
   video: [{ type: 'text', use: '文生视频' }, { type: 'image', use: '图生视频' }, { type: 'video', use: '续接' }, { type: 'storyboard', use: '逐镜生成' }, { type: 'audio', use: '加音轨' }],
   text: [{ type: 'text', use: '续写' }, { type: 'image', use: '看图说话' }, { type: 'storyboard', use: '台词' }, { type: 'video', use: '反推描述' }],
   storyboard: [{ type: 'text', use: '拆镜' }, { type: 'image', use: '参考定镜' }, { type: 'audio', use: '台词定镜' }],
-  audio: [{ type: 'text', use: '配音' }, { type: 'video', use: '提取音轨' }, { type: 'audio', use: '音色参考' }],
+  audio: [{ type: 'text', use: '配音' }, { type: 'video', use: '提取音轨' }, { type: 'image', use: '图片参考' }, { type: 'audio', use: '音色参考' }],
   merge: [{ type: 'video', use: '成段' }, { type: 'audio', use: '成片音轨' }, { type: 'image', use: '作封面' }, { type: 'merge', use: '成片续接' }],
   account: [],
   model: [{ type: 'text', use: '输入文本' }, { type: 'image', use: '看图输入' }],
