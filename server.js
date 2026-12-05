@@ -538,8 +538,43 @@ function validateConnectionTypes(sourceNode, targetNode) {
   };
 }
 
+function reachableIds(edges, startId) {
+  const seen = new Set();
+  const stack = [startId];
+  while (stack.length) {
+    const cur = stack.pop();
+    (edges || []).forEach((e) => {
+      if (e.source === cur && !seen.has(e.target)) { seen.add(e.target); stack.push(e.target); }
+    });
+  }
+  seen.delete(startId);
+  return seen;
+}
+
+// batch 20: transitive-reachability rejection applies ONLY to the image<->video
+// pair (user scope, pending LibTV pair calibration). If the target is already
+// reachable from the source through existing wires, or the source is already
+// reachable from the target, this pair is already connected through the chain
+// and must not be wired again from either side. The direct edge itself is
+// excluded so duplicate reporting stays with the callers. Other pairs keep
+// only the direct-duplicate rejection.
+function transitivePairBlock(edges, sourceId, targetId, sourceType, targetType) {
+  const pair = (sourceType === 'image' && targetType === 'video') || (sourceType === 'video' && targetType === 'image');
+  if (!pair) return null;
+  const rest = (edges || []).filter((e) => !(e.source === sourceId && e.target === targetId));
+  if (reachableIds(rest, sourceId).has(targetId)) return '已经连上了：它已经是你的下游';
+  if (reachableIds(rest, targetId).has(sourceId)) return '已经连上了：它已经在你的上游链里';
+  return null;
+}
+
 function validateConnection(canvas, sourceId, targetId) {
-  return validateConnectionTypes(findNode(canvas, sourceId), findNode(canvas, targetId));
+  const sourceNode = findNode(canvas, sourceId);
+  const targetNode = findNode(canvas, targetId);
+  const v = validateConnectionTypes(sourceNode, targetNode);
+  if (!v.ok) return v;
+  const block = transitivePairBlock(canvas.edges || [], sourceId, targetId, sourceNode.nodeType, targetNode.nodeType);
+  if (block) return { ok: false, reason: block };
+  return v;
 }
 
 // 生成前校验：该节点的全部上游连线必须合法（旧画布里的非法连线在此明确报错，不静默）
@@ -568,6 +603,21 @@ function sanitizeNode(raw, canvasData, idMap, usedIds) {
   let content = '{}';
   if (raw && typeof raw.content === 'string') content = raw.content;
   else if (raw && raw.content && typeof raw.content === 'object') content = serializeContent(raw.content);
+  // customSize (batch 22 node resize): accept node.customSize or content.customSize,
+  // clamp, and keep both representations in sync so the frontend reads either.
+  let customSize = null;
+  const rawCs = (raw && raw.customSize && typeof raw.customSize === 'object') ? raw.customSize : null;
+  const contentObj = parseContent({ content });
+  const contentCs = (contentObj.customSize && typeof contentObj.customSize === 'object') ? contentObj.customSize : null;
+  const csSrc = rawCs || contentCs;
+  if (csSrc && Number.isFinite(csSrc.w) && Number.isFinite(csSrc.h)) {
+    customSize = { w: clampNum(csSrc.w, 120, 1600, size.width), h: clampNum(csSrc.h, 84, 1600, size.height) };
+    contentObj.customSize = customSize;
+    content = serializeContent(contentObj);
+  } else if (contentCs) {
+    delete contentObj.customSize;
+    content = serializeContent(contentObj);
+  }
   return {
     id,
     nodeType,
@@ -577,9 +627,10 @@ function sanitizeNode(raw, canvasData, idMap, usedIds) {
       y: clampNum(raw && raw.position && raw.position.y, -100000, 100000, 0),
     },
     size: {
-      width: clampNum(raw && raw.size && raw.size.width, 120, 1600, size.width),
-      height: clampNum(raw && raw.size && raw.size.height, 80, 1600, size.height),
+      width: customSize ? customSize.w : clampNum(raw && raw.size && raw.size.width, 120, 1600, size.width),
+      height: customSize ? customSize.h : clampNum(raw && raw.size && raw.size.height, 80, 1600, size.height),
     },
+    customSize,
     prompt: asStr(raw && raw.prompt, 20000),
     content,
     ratio: NODE_RATIOS.includes(raw && raw.ratio) ? raw.ratio : null,
@@ -689,6 +740,7 @@ function sanitizeCanvas(input, existing) {
     const key = source + '->' + target;
     if (seenEdge.has(key)) { droppedEdges++; continue; }
     if (!validateConnectionTypes(nodeById.get(source), nodeById.get(target)).ok) { illegalEdges++; continue; }
+    if (transitivePairBlock(canvasData.edges, source, target, nodeById.get(source).nodeType, nodeById.get(target).nodeType)) { illegalEdges++; continue; }
     seenEdge.add(key);
     let id = typeof e.id === 'string' ? e.id : '';
     if (!id || id.startsWith('tmp_') || usedIds.has(id)) id = nextId(canvasData, 'e');
@@ -2982,6 +3034,7 @@ function validatePlan(rawActions, canvas) {
   const existingType = new Map((canvas.nodes || []).map((n) => [n.id, n.nodeType]));
   const existingTitle = new Map((canvas.nodes || []).map((n) => [n.id, n.title]));
   const edgeKeys = new Set((canvas.edges || []).map((e) => e.source + '->' + e.target));
+  const plannedEdges = (canvas.edges || []).map((e) => ({ source: e.source, target: e.target }));
   const edgeById = new Map((canvas.edges || []).map((e) => [e.id, e]));
   const deletedIds = new Set(); // 本方案已删的已有节点，后续引用一律无效
   const deletedRefs = new Set(); // 本方案已删的新建节点别名
@@ -3068,7 +3121,10 @@ function validatePlan(rawActions, canvas) {
       if (!mv.ok) { drop('连线不合法：' + mv.reason); return; }
       const key = targetKey(s) + '->' + targetKey(t);
       if (edgeKeys.has(key) || (s.nodeId && t.nodeId && edgeKeys.has(s.nodeId + '->' + t.nodeId))) { drop('连线已存在'); return; }
+      const tBlock = transitivePairBlock(plannedEdges, targetKey(s), targetKey(t), sType, tType);
+      if (tBlock) { drop('连线不合法：' + tBlock); return; }
       edgeKeys.add(key);
+      plannedEdges.push({ source: targetKey(s), target: targetKey(t) });
       actions.push({
         type,
         sourceId: s.nodeId || null, sourceRef: s.nodeRef || null,
@@ -4347,7 +4403,7 @@ module.exports = {
   ensureProjects, loadProjects, resolveProjectId, loadCanvasOf, saveCanvasOf,
   computeCover, computeTextThumb, projectProgress, publicProject,
   nodeMediaType, downstreamTypes, upstreamTypes, branchLabel,
-  validateConnectionTypes, validateConnection, validateNodeConnections,
+  validateConnectionTypes, validateConnection, validateNodeConnections, reachableIds, transitivePairBlock,
   CONNECTION_MATRIX, UPLOAD_DOWNSTREAM, GROUP_COLORS, NODE_RATIOS,
   collectComposeSegments, upstreamVideoNode,
   resolveFfmpeg, runProcess, probeMedia, materializeMedia, executeCompose, extractTailFrame,

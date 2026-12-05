@@ -124,6 +124,17 @@ html[data-theme="paper"] .proj-meta{background:linear-gradient(transparent,rgba(
 .node-title .t{overflow:hidden;text-overflow:ellipsis;color:var(--text)}
 .node-card{position:relative;background:var(--card);border-radius:var(--radius-card);border:2px solid transparent;overflow:hidden;transition:border-color .15s var(--ease),box-shadow .15s var(--ease)}
 .node.sel .node-card{border-color:var(--sel);box-shadow:0 10px 28px rgba(0,0,0,.45)}
+.node.related .node-card{box-shadow:0 0 0 1.5px rgba(255,255,255,.38),0 10px 28px rgba(0,0,0,.35)}
+.nresize-handle{position:absolute;width:28px;height:28px;margin:-14px 0 0 -14px;transform:scale(var(--invZoom,1));transform-origin:center;z-index:8;touch-action:none;display:flex;align-items:center;justify-content:center}
+.nresize-handle i{width:12px;height:12px;border-radius:3px;background:#26262b;border:1.5px solid #fff;display:block}
+.nresize-handle[data-nresize="tl"],.nresize-handle[data-nresize="br"]{cursor:nwse-resize}
+.nresize-handle[data-nresize="tr"],.nresize-handle[data-nresize="bl"]{cursor:nesw-resize}
+.title-edit{width:140px;background:transparent;border:0;border-bottom:1px dashed var(--muted);color:var(--text);font-size:12px;outline:none;padding:0}
+#minimap{position:absolute;left:12px;bottom:150px;width:168px;height:112px;background:rgba(28,28,31,.88);border:1px solid var(--border,#333);border-radius:10px;overflow:hidden;z-index:30;display:none;touch-action:none;backdrop-filter:blur(8px)}
+#minimap.on{display:block}
+#mmNodes{position:absolute;inset:0}
+#mmNodes i{position:absolute;border-radius:1px;opacity:.85}
+#mmView{position:absolute;border:1.5px solid #7dd3e8;background:rgba(125,211,232,.10);pointer-events:none}
 html[data-theme="paper"] .node.sel .node-card{box-shadow:0 10px 24px rgba(43,38,32,.22)}
 .node-media{width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:var(--faint)}
 .node-media img{width:100%;height:100%;object-fit:cover;display:block}
@@ -436,8 +447,10 @@ html[data-theme="paper"]{--cyan:#0e7d99}
 .dialog-btns button{flex:1;height:46px;border-radius:12px;background:var(--card2);font-size:15px}
 .dialog-btns button.primary{background:var(--accent);color:var(--on-accent)}
 @media (min-width:720px){.lib-grid{grid-template-columns:repeat(3,1fr)}}
-#wires path.hit{stroke:transparent;stroke-width:calc(22px * var(--invZoom,1));pointer-events:stroke;cursor:pointer}
-#wires path.edge-sel{stroke:var(--wire-sel);stroke-width:calc(2.5px * var(--invZoom,1))}
+#wires path.hit{stroke:transparent;stroke-width:calc(16px * var(--invZoom,1));pointer-events:stroke;cursor:pointer}
+#wires path.edge-sel{stroke:var(--wire-sel);stroke-width:calc(3px * var(--invZoom,1));filter:drop-shadow(0 0 8px color-mix(in srgb,var(--wire-sel) 40%,transparent))}
+#wires path.flash{stroke:var(--wire-sel);stroke-width:calc(3.5px * var(--invZoom,1));animation:wireflash 1.4s ease-out}
+@keyframes wireflash{0%{opacity:1}30%{opacity:.25}55%{opacity:1}80%{opacity:.4}100%{opacity:1}}
 #wires path.edge-group{stroke:rgba(255,255,255,.75)}
 .scissors-btn{position:absolute;width:44px;height:44px;margin:-22px 0 0 -22px;transform:scale(var(--invZoom,1));transform-origin:center center;border-radius:50%;background:#111114;color:#fff;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;z-index:8;box-shadow:0 4px 14px rgba(0,0,0,.45)}
 html[data-theme="paper"] .scissors-btn{background:#2b2620}
@@ -529,7 +542,7 @@ html[data-theme="paper"] .color-row .dot{border-color:rgba(43,38,32,.3)}
     </div></div>
   </section>
   <section id="canvasView">
-    <div id="surface"><div id="pressRing"></div><div id="dropMenu"></div><div id="world"><div id="groups"></div><svg id="wires"></svg><div id="nodes"></div><div id="scissorsLayer"></div></div><div id="boxRect"></div></div>
+    <div id="surface"><div id="pressRing"></div><div id="dropMenu"></div><div id="world"><div id="groups"></div><svg id="wires"></svg><div id="nodes"></div><div id="scissorsLayer"></div></div><div id="boxRect"></div><div id="minimap" aria-hidden="true"><div id="mmNodes"></div><div id="mmView"></div></div></div>
     <div class="cv-empty" id="cvEmpty">
       <div class="hint">双击画布 自由生成节点</div>
       <div class="big-btns">
@@ -743,6 +756,16 @@ function canConnectKinds(srcKind, tgtKind) {
   var list = DOWNSTREAM_MATRIX[srcKind] || [];
   return list.indexOf(tgtKind) >= 0;
 }
+function reachableIds(canvas, startId) {
+var seen = new Set();
+var stack = [startId];
+while (stack.length) {
+var cur = stack.pop();
+(canvas.edges || []).forEach(function (e) { if (e.source === cur && !seen.has(e.target)) { seen.add(e.target); stack.push(e.target); } });
+}
+seen.delete(startId);
+return seen;
+}
 function canConnectNodes(canvas, srcId, tgtId) {
   var s = findNode(canvas, srcId), t = findNode(canvas, tgtId);
   if (!s || !t) return { ok: false, reason: '连线端点不存在' };
@@ -753,6 +776,11 @@ function canConnectNodes(canvas, srcId, tgtId) {
   var sk = nodeKind(s), tk = nodeKind(t);
   if (!canConnectKinds(sk, tk)) {
     return { ok: false, reason: (KIND_LABELS[sk] || sk) + '不能连到' + (KIND_LABELS[tk] || tk) + '（上下游分支不允许）' };
+  }
+  /* batch 20: transitive-reachability rejection applies ONLY to the image<->video pair (user scope, pending LibTV pair calibration). If the target is already reachable from the source through existing wires, or the source is already reachable from the target, this pair is already connected through the chain and must not be wired again from either side. Other pairs keep only the direct-duplicate rejection above. */
+  if ((sk === 'image' && tk === 'video') || (sk === 'video' && tk === 'image')) {
+    if (reachableIds(canvas, srcId).has(tgtId)) return { ok: false, reason: '已经连上了：它已经是你的下游' };
+    if (reachableIds(canvas, tgtId).has(srcId)) return { ok: false, reason: '已经连上了：它已经在你的上游链里' };
   }
   return { ok: true, label: BRANCH_LABELS[sk + '>' + tk] || '' };
 }
@@ -799,14 +827,34 @@ function feedForKinds(srcKind, tgtKind) {
   };
   return map[key] || '上游数据';
 }
-function upstreamNodes(canvas, nodeId) {
-  var ids = (canvas.edges || []).filter(function (e) { return e.target === nodeId; }).map(function (e) { return e.source; });
-  return ids.map(function (id) { return findNode(canvas, id); }).filter(Boolean);
+var adjCache = new WeakMap();
+function adjacencyOf(canvas) {
+  var edges = canvas.edges || [];
+  var cached = adjCache.get(edges);
+  if (cached && cached.n === edges.length) return cached;
+  var up = new Map(), down = new Map();
+  function addNeighbor(map, id, neighbor) {
+    var list = map.get(id);
+    if (list) list.push(neighbor); else map.set(id, [neighbor]);
+  }
+  edges.forEach(function (e) {
+    addNeighbor(up, e.target, e.source);
+    addNeighbor(down, e.source, e.target);
+  });
+  var order = new Map((canvas.nodes || []).map(function (n, i) { return [n.id, i]; }));
+  var adj = { n: edges.length, up: up, down: down, order: order };
+  adjCache.set(edges, adj);
+  return adj;
 }
-function downstreamNodes(canvas, nodeId) {
-  var ids = (canvas.edges || []).filter(function (e) { return e.source === nodeId; }).map(function (e) { return e.target; });
-  return ids.map(function (id) { return findNode(canvas, id); }).filter(Boolean);
+function neighborsOf(canvas, nodeId, direction) {
+  var adj = adjacencyOf(canvas);
+  var ids = (direction === 'down' ? adj.down : adj.up).get(nodeId) || [];
+  var seen = new Set(ids);
+  return Array.from(seen).sort(function (a, b) { return (adj.order.get(a) || 0) - (adj.order.get(b) || 0); })
+    .map(function (id) { return findNode(canvas, id); }).filter(Boolean);
 }
+function upstreamNodes(canvas, nodeId) { return neighborsOf(canvas, nodeId, 'up'); }
+function downstreamNodes(canvas, nodeId) { return neighborsOf(canvas, nodeId, 'down'); }
 function upstreamText(canvas, nodeId) {
   var parts = [];
   upstreamNodes(canvas, nodeId).forEach(function (n) {
@@ -902,9 +950,133 @@ adj.get(id).forEach(function (next) { indeg.set(next, indeg.get(next) - 1); if (
 }
 return { order: order, cycle: ids.filter(function (id) { return!order.includes(id);})};
 }
-var LAYOUT_PARAMS = { originX: 60, originY: 60, hGap: 80, vGap: 40, compGap: 120, isoGap: 48, lineClear: 14, maxWidth: 1500, maxLayersPerRow: 4, rowGap: 120, targetAspect: 1.6 };
+var LAYOUT_PARAMS = { originX: 60, originY: 60, hGap: 80, vGap: 40, compGap: 120, isoGap: 48, lineClear: 14, maxWidth: 1500, maxLayersPerRow: 4, rowGap: 120, targetAspect: 1.6, scheme: 'compact', orientation: 'horizontal', isoMaxWidth: 1500 };
+var TIDY_SCHEMES = [
+{ id: 'compact', label: '一键整理', desc: '左到右分层、交叉最少、超宽才折行' }
+];
+/* single tidy algorithm (user 2026-12-05): left-to-right layers, crossing-minimized,
+   row-aligned, wraps only when total width exceeds the limit; idempotent */
+var TIDY_ROTATION = ['compact'];
+var TYPE_ROW_ORDER = { text: 0, storyboard: 1, image: 2, video: 3, audio: 4, merge: 5, 'upload-image': 6, 'upload-video': 6, 'upload-audio': 6, account: 7, model: 7, compress: 7 };
+function isVerticalScheme(id) { return id === 'vertical' || id === 'verticalfold' || id === 'typerows'; }
+function tidySchemeOpts(scheme) {
+if (scheme === 'horizontal') return { scheme: 'horizontal', orientation: 'horizontal', maxWidth: Infinity, maxLayersPerRow: Infinity, isoMaxWidth: 1500 };
+if (scheme === 'vertical') return { scheme: 'vertical', orientation: 'vertical', maxWidth: Infinity, maxLayersPerRow: Infinity, isoMaxWidth: 1500 };
+if (scheme === 'verticalfold') return { scheme: 'verticalfold', orientation: 'vertical', maxWidth: Infinity, maxLayersPerRow: 4, foldStrict: true, colGap: 120, isoMaxWidth: 1500 };
+if (scheme === 'typerows') return { scheme: 'typerows', orientation: 'vertical', typeRowGap: 120, isoMaxWidth: 1500 };
+if (scheme === 'groupbands') return { scheme: 'groupbands', orientation: 'horizontal', groupBands: true, bandGap: 120, maxWidth: Infinity, maxLayersPerRow: Infinity, isoMaxWidth: 1500 };
+return { scheme: 'compact', orientation: 'horizontal', maxWidth: 1500, maxLayersPerRow: 4, isoMaxWidth: 1500 };
+}
+function layoutTypeRows(items, edges, P) {
+var out = {};
+if (!items.length) return out;
+var byId = new Map(items.map(function (u) { return [u.id, u];}));
+var preds = new Map(), succs = new Map();
+items.forEach(function (u) { preds.set(u.id, []); succs.set(u.id, []);});
+var seenE = new Set();
+(edges || []).forEach(function (e) {
+if (!byId.has(e.source) || !byId.has(e.target) || e.source === e.target) return;
+var k = e.source + '>' + e.target;
+if (seenE.has(k)) return;
+seenE.add(k);
+preds.get(e.target).push(e.source);
+succs.get(e.source).push(e.target);
+});
+function rowOf(u) { var r = TYPE_ROW_ORDER[u.kind]; return typeof r === 'number'? r: 7; }
+var rowMap = new Map();
+items.forEach(function (u) { var r = rowOf(u); if (!rowMap.has(r)) rowMap.set(r, []); rowMap.get(r).push(u);});
+var rowNums = Array.from(rowMap.keys()).sort(function (a, b) { return a - b;});
+var rows = rowNums.map(function (r) { return rowMap.get(r).slice().sort(function (a, b) { return (a.x - b.x) || (a.y - b.y);});});
+var cx = new Map();
+function restackX() {
+rows.forEach(function (row) {
+var x = 0;
+row.forEach(function (u) { cx.set(u.id, x + u.w / 2); x += u.w + P.hGap;});
+});
+}
+restackX();
+function baryX(id, neighbors) {
+var ns = neighbors.filter(function (n) { return cx.has(n);});
+if (!ns.length) return cx.get(id);
+return ns.reduce(function (s, n) { return s + cx.get(n);}, 0) / ns.length;
+}
+// 行内按上游 barycenter 排序（正反四轮，与分层布局一致）
+for (var round = 0; round < 4; round++) {
+for (var r1 = 1; r1 < rows.length; r1++) {
+rows[r1] = rows[r1].map(function (u, i) { return { u: u, i: i, b: baryX(u.id, preds.get(u.id))};})
+.sort(function (a, b) { return (a.b - b.b) || (a.i - b.i);}).map(function (x) { return x.u;});
+restackX();
+}
+for (var r2 = rows.length - 2; r2 >= 0; r2--) {
+rows[r2] = rows[r2].map(function (u, i) { return { u: u, i: i, b: baryX(u.id, succs.get(u.id))};})
+.sort(function (a, b) { return (a.b - b.b) || (a.i - b.i);}).map(function (x) { return x.u;});
+restackX();
+}
+}
+// 相邻交换消交叉（相邻行之间的双部交叉计数）
+var rowIdxOf = new Map(), posInRow = new Map();
+function refreshPos() { rows.forEach(function (row, ri) { row.forEach(function (u, i) { rowIdxOf.set(u.id, ri); posInRow.set(u.id, i);}); }); }
+function pairCrossings(r) {
+var list = [];
+rows[r].forEach(function (u) { succs.get(u.id).forEach(function (nx) { if (rowIdxOf.get(nx) === r + 1) list.push([posInRow.get(u.id), posInRow.get(nx)]); }); });
+var c = 0;
+for (var i = 0; i < list.length; i++) for (var j = i + 1; j < list.length; j++) if ((list[i][0] - list[j][0]) * (list[i][1] - list[j][1]) < 0) c++;
+return c;
+}
+function totalCrossings() { refreshPos(); var c = 0; for (var r = 0; r < rows.length - 1; r++) c += pairCrossings(r); return c; }
+for (var swapPass = 0; swapPass < 24; swapPass++) {
+var improved = false;
+for (var sr = 0; sr < rows.length; sr++) {
+for (var si = 0; si < rows[sr].length - 1; si++) {
+var beforeC = totalCrossings();
+var tmpU = rows[sr][si]; rows[sr][si] = rows[sr][si + 1]; rows[sr][si + 1] = tmpU;
+var afterC = totalCrossings();
+if (afterC < beforeC) improved = true;
+else { var backU = rows[sr][si]; rows[sr][si] = rows[sr][si + 1]; rows[sr][si + 1] = backU; }
+}
+}
+if (!improved) break;
+}
+restackX();
+// 横向松弛：向邻居中心均值靠拢成列感，行内保持顺序与 hGap
+function constrainRow(row, desired) {
+var lefts = row.map(function (u) { return desired.get(u.id) - u.w / 2;});
+var i;
+for (i = 1; i < row.length; i++) lefts[i] = Math.max(lefts[i], lefts[i - 1] + row[i - 1].w + P.hGap);
+for (i = row.length - 2; i >= 0; i--) lefts[i] = Math.min(lefts[i], lefts[i + 1] - P.hGap - row[i].w);
+var want = row.reduce(function (s, u) { return s + desired.get(u.id);}, 0) / row.length;
+var got = row.reduce(function (s, u, j) { return s + lefts[j] + u.w / 2;}, 0) / row.length;
+var shift = want - got;
+row.forEach(function (u, j) { cx.set(u.id, lefts[j] + shift + u.w / 2);});
+}
+var desired = new Map(cx);
+for (var it = 0; it < 48; it++) {
+var before = new Map(cx);
+rows.forEach(function (row) {
+row.forEach(function (u) {
+var ns = preds.get(u.id).concat(succs.get(u.id));
+var cur = cx.get(u.id);
+desired.set(u.id, ns.length? cur + (baryX(u.id, ns) - cur) * 0.5: cur);
+});
+constrainRow(row, desired);
+});
+var maxDelta = 0;
+items.forEach(function (u) { maxDelta = Math.max(maxDelta, Math.abs(cx.get(u.id) - before.get(u.id)));});
+if (maxDelta < 0.05) break;
+}
+// 行带纵向堆叠；行内左对齐到 originX（按行内最小左缘归一）
+var y = P.originY;
+rows.forEach(function (row) {
+var minLeft = Math.min.apply(null, row.map(function (u) { return cx.get(u.id) - u.w / 2;}));
+var rowH = Math.max.apply(null, row.map(function (u) { return u.h;}));
+row.forEach(function (u) { out[u.id] = { x: Math.round(P.originX + (cx.get(u.id) - u.w / 2 - minLeft)), y: Math.round(y)};});
+y += rowH + (P.typeRowGap || 120);
+});
+return out;
+}
 function layeredLayout(items, edges, opts) {
-var P = Object.assign({}, LAYOUT_PARAMS, opts || {});
+var P0 = Object.assign({}, LAYOUT_PARAMS, opts || {});
+var P = Object.assign({}, LAYOUT_PARAMS, tidySchemeOpts(P0.scheme), opts || {});
 var out = {};
 if (!items.length) return out;
 var byId = new Map(items.map(function (u) { return [u.id, u];}));
@@ -972,8 +1144,8 @@ var ns = neighbors.filter(function (n) { return center.has(n);});
 if (!ns.length) return center.get(id);
 return ns.reduce(function (s, n) { return s + center.get(n);}, 0) / ns.length;
 }
-// barycenter 两轮（正向按上游、反向按下游）减少交叉
-for (var round = 0; round < 2; round++) {
+// barycenter 四轮（正反交替）减少交叉
+for (var round = 0; round < 4; round++) {
 for (var l1 = 1; l1 < layers.length; l1++) {
 layers[l1] = layers[l1].map(function (u, i) { return { u: u, i: i, b: bary(u.id, preds.get(u.id))};})
 .sort(function (a, b) { return (a.b - b.b) || (a.i - b.i);}).map(function (x) { return x.u;});
@@ -985,6 +1157,31 @@ layers[l2] = layers[l2].map(function (u, i) { return { u: u, i: i, b: bary(u.id,
 restack();
 }
 }
+// 相邻交换：同层相邻两节点交换后相邻层交叉数变少则保留，迭代至无改进
+var orderPos = new Map();
+function refreshOrderPos() { layers.forEach(function (col) { col.forEach(function (u, i) { orderPos.set(u.id, i); }); }); }
+function pairCrossings(l) {
+var list = [];
+layers[l].forEach(function (u) { succs.get(u.id).forEach(function (nx) { if (layer.get(nx) === l + 1) list.push([orderPos.get(u.id), orderPos.get(nx)]); }); });
+var c = 0;
+for (var i = 0; i < list.length; i++) for (var j = i + 1; j < list.length; j++) if ((list[i][0] - list[j][0]) * (list[i][1] - list[j][1]) < 0) c++;
+return c;
+}
+function totalCrossings() { refreshOrderPos(); var c = 0; for (var l = 0; l < layers.length - 1; l++) c += pairCrossings(l); return c; }
+for (var swapPass = 0; swapPass < 24; swapPass++) {
+var improved = false;
+for (var sl = 0; sl < layers.length; sl++) {
+for (var si = 0; si < layers[sl].length - 1; si++) {
+var beforeC = totalCrossings();
+var tmpU = layers[sl][si]; layers[sl][si] = layers[sl][si + 1]; layers[sl][si + 1] = tmpU;
+var afterC = totalCrossings();
+if (afterC < beforeC) improved = true;
+else { var backU = layers[sl][si]; layers[sl][si] = layers[sl][si + 1]; layers[sl][si + 1] = backU; }
+}
+}
+if (!improved) break;
+}
+restack();
 // 坐标松弛：desired = 邻居中心均值；层内约束保持顺序与 vGap，并整体对齐 desired 中心
 function constrainLayer(col, desired) {
 var tops = col.map(function (u) { return desired.get(u.id) - u.h / 2;});
@@ -1032,7 +1229,8 @@ row.forEach(function (l) { layers[l].forEach(function (u) { mn = Math.min(mn, ce
 return mx - mn;
 }
 var rows;
-if (layers.length <= P.maxLayersPerRow) {
+var singleRowW = layerW.reduce(function (sum, w) { return sum + w; }, 0) + P.hGap * Math.max(0, layers.length - 1);
+if (singleRowW <= P.maxWidth) {
 rows = [layers.map(function (col, l) { return l;})];
 } else {
 var bestK = P.maxLayersPerRow, bestScore = Infinity;
@@ -1202,7 +1400,7 @@ bandY += h + P.compGap;
 if (isolated.length) {
 var ix = P.originX, iy = bandY, isoRowH = 0;
 isolated.slice().sort(function (a, b) { return (a.y - b.y) || (a.x - b.x);}).forEach(function (u) {
-if (ix > P.originX && ix + u.w - P.originX > P.maxWidth) { ix = P.originX; iy += isoRowH + P.vGap; isoRowH = 0;}
+if (ix > P.originX && ix + u.w - P.originX > (P.isoMaxWidth || P.maxWidth)) { ix = P.originX; iy += isoRowH + P.vGap; isoRowH = 0;}
 out[u.id] = { x: Math.round(ix), y: Math.round(iy)};
 ix += u.w + P.isoGap;
 isoRowH = Math.max(isoRowH, u.h);
@@ -1221,7 +1419,7 @@ return {
   upstreamText: upstreamText, upstreamImage: upstreamImage,
   upstreamStoryboardDuration: upstreamStoryboardDuration, findPinnedAccountId: findPinnedAccountId,
   upstreamFeeds: upstreamFeeds, classifyError: classifyError, defaultPlanners: defaultPlanners,
-  topoOrder: topoOrder, layeredLayout: layeredLayout, LAYOUT_PARAMS: LAYOUT_PARAMS
+  topoOrder: topoOrder, layeredLayout: layeredLayout, LAYOUT_PARAMS: LAYOUT_PARAMS, TIDY_SCHEMES: TIDY_SCHEMES, TIDY_ROTATION: TIDY_ROTATION, tidySchemeOpts: tidySchemeOpts, isVerticalScheme: isVerticalScheme, reachableIds: reachableIds
 };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = CanvasCore;
@@ -1253,22 +1451,41 @@ var GROUP_PAD_DEFAULT = 18, GROUP_STRIP = 20;
 var UISIZE = {
   video: { w: 264, h: 148 }, image: { w: 144, h: 256 }, text: { w: 240, h: 118 },
   model: { w: 240, h: 118 }, compress: { w: 240, h: 104 }, storyboard: { w: 240, h: 148 },
-  account: { w: 220, h: 88 }, audio: { w: 240, h: 118 }, compose: { w: 300, h: 220 }, upload: { w: 240, h: 148 }
+  account: { w: 220, h: 88 }, audio: { w: 240, h: 84 }, compose: { w: 264, h: 148 }, upload: { w: 220, h: 160 }
 };
 var RATIO_SIZE = { '16:9': { w: 264, h: 148 }, '9:16': { w: 144, h: 256 }, '1:1': { w: 220, h: 220 }, '4:3': { w: 240, h: 180 }, '3:4': { w: 180, h: 240 } };
 
 function clone(x) { return x == null ? x : JSON.parse(JSON.stringify(x)); }
+function nodeSizeFromRatio(size, baseWidth, baseHeight) {
+  var match = String(size || '').match(/^(\d+)(?:x|:)(\d+)/);
+  if (!match) return null;
+  var ratio = Number(match[1]) / Math.max(1, Number(match[2]));
+  if (ratio < 0.25 || ratio > 4) return { w: baseWidth, h: baseHeight };
+  return ratio >= baseWidth / baseHeight ? { w: baseWidth, h: Math.round(baseWidth / ratio) } : { w: Math.round(baseHeight * ratio), h: baseHeight };
+}
+function fitNodeSize(width, height, maxWidth, maxHeight) {
+  var w = Math.max(1, width), h = Math.max(1, height);
+  var scale = Math.min(1, (maxWidth || 280) / w, (maxHeight || 280) / h);
+  return { w: Math.max(96, Math.round(w * scale)), h: Math.max(72, Math.round(h * scale)) };
+}
+var RATIO_BASE = { video: { w: 264, h: 148 }, image: { w: 240, h: 240 } };
 function nodeSize(node) {
   if (!node) return { w: 240, h: 140 };
+  var c = MC.parseContent(node);
+  var cs = (c && c.customSize) || node.customSize;
+  if (cs && cs.w && cs.h) return { w: cs.w, h: cs.h };
   var kind = MC.nodeKind(node);
-  if (kind === 'merge') return { w: 300, h: 220 };
+  if (kind === 'merge') return { w: 264, h: 148 };
   if (kind === 'upload-video') return { w: 264, h: 148 };
-  if (kind === 'upload-image') return { w: 144, h: 256 };
-  if (kind === 'upload-audio') return { w: 240, h: 118 };
-  if (node.nodeType === 'video' || node.nodeType === 'image') {
-    var r = MC.parseContent(node).ratio || node.ratio;
-    if (r && RATIO_SIZE[r]) return RATIO_SIZE[r];
+  if (kind === 'upload-audio') return { w: 240, h: 84 };
+  if (kind === 'audio') return UISIZE.audio;
+  if (node.nodeType === 'video' || node.nodeType === 'image' || kind === 'upload-image') {
+    var base = RATIO_BASE[node.nodeType === 'video' ? 'video' : 'image'];
+    var sized = nodeSizeFromRatio(c.ratio || node.ratio, base.w, base.h);
+    if (sized) return sized;
+    if (kind === 'upload-image') return { w: 144, h: 256 };
   }
+  if (c.naturalWidth && c.naturalHeight) return fitNodeSize(c.naturalWidth, c.naturalHeight, 280, 280);
   return UISIZE[node.nodeType] || { w: 240, h: 140 };
 }
 function mediaUrl(url) {
@@ -1805,7 +2022,8 @@ function connect(state, sourceId, targetId) {
   return applyDoc(state, doc).then(function () {
     var exists = (state.canvas.edges || []).some(function (e) { return e.source === sourceId && e.target === targetId; });
     if (!exists) return { ok: false, reason: '服务端未接受这条连线（上下游分支不允许）' };
-    return { ok: true };
+    var made = (state.canvas.edges || []).find(function (e) { return e.source === sourceId && e.target === targetId; });
+    return { ok: true, edgeId: made ? made.id : null };
   }).catch(function (err) { return { ok: false, reason: err.message || '连线保存失败' }; });
 }
 function disconnect(state, sourceId, targetId) {
@@ -1861,6 +2079,21 @@ function moveNodes(state, ids, dx, dy, commit) {
   if (commit) return persistGroups(state);
   state._localSeq = (state._localSeq || 0) + 1;
   return Promise.resolve();
+}
+function resizeNode(state, nodeId, w, h, x, y, commit) {
+  var n = findNode(state, nodeId);
+  if (!n) return Promise.resolve(null);
+  n.size = { width: w, height: h };
+  var c = MC.parseContent(n);
+  c.customSize = { w: w, h: h };
+  n.content = JSON.stringify(c);
+  n.customSize = { w: w, h: h };
+  n.position = { x: Math.round(x), y: Math.round(y) };
+  if (commit) {
+    var doc = clone({ nodes: state.canvas.nodes, edges: state.canvas.edges, viewport: state.canvas.viewport });
+    return applyDoc(state, doc).then(function (res) { syncGroups(state); saveGroups(state.ls, state.pid, state.groups); return res; });
+  }
+  return Promise.resolve(n);
 }
 function setNodeFields(state, id, fields) {
   snapshot(state);
@@ -1981,14 +2214,14 @@ function tidyCanvas(state) {
     var members = groupMembers(state, g.id);
     if (!members.length) return;
     var gr2 = groupRect(state, g);
-    var u = { id: 'g:' + g.id, gid: g.id, w: gr2.w, h: gr2.h, minX: gr2.x, minY: gr2.y, members: members.map(function (n) { return n.id; }) };
+    var u = { id: 'g:' + g.id, gid: g.id, kind: MC.nodeKind(members[0]), w: gr2.w, h: gr2.h, minX: gr2.x, minY: gr2.y, members: members.map(function (n) { return n.id; }) };
     units.push(u);
     u.members.forEach(function (id) { unitOf[id] = u.id; });
   });
   nodes.forEach(function (n) {
     if (memberGroup[n.id]) return;
     var sz = nodeSize(n);
-    var u = { id: 'n:' + n.id, nodeId: n.id, w: sz.w, h: sz.h + TITLE_H, minX: n.position.x, minY: n.position.y };
+    var u = { id: 'n:' + n.id, nodeId: n.id, kind: MC.nodeKind(n), w: sz.w, h: sz.h + TITLE_H, minX: n.position.x, minY: n.position.y };
     units.push(u);
     unitOf[n.id] = u.id;
   });
@@ -1998,9 +2231,10 @@ function tidyCanvas(state) {
     var su = unitOf[e.source], tu = unitOf[e.target];
     if (su && tu && su !== tu && !seenE[su + '>' + tu]) { seenE[su + '>' + tu] = true; uEdges.push({ source: su, target: tu }); }
   });
+  /* single tidy algorithm (user 2026-12-05): left-to-right layers, crossing-minimized, row-aligned, wraps only past 1500 world units; idempotent */
   var layoutPos = MC.layeredLayout(units.map(function (u) {
-    return { id: u.id, w: u.w, h: u.h, x: u.minX, y: u.minY };
-  }), uEdges);
+    return { id: u.id, kind: u.kind, w: u.w, h: u.h, x: u.minX, y: u.minY };
+  }), uEdges, MC.tidySchemeOpts('compact'));
   units.forEach(function (u) {
     var p = layoutPos[u.id] || { x: u.minX, y: u.minY };
     u.newX = p.x; u.newY = p.y;
@@ -2015,7 +2249,11 @@ function tidyCanvas(state) {
       u.members.forEach(function (id) { posById[id].position = { x: posById[id].position.x + dx, y: posById[id].position.y + dy }; });
     }
   });
-  return applyDoc(state, doc).then(function () { return units.length; });
+  return applyDoc(state, doc).then(function () {
+    syncGroups(state);
+    saveGroups(state.ls, state.pid, state.groups);
+    return units.length;
+  });
 }
 function autoLayout(state) { return tidyCanvas(state); }
 function fitViewport(state, viewW, viewH) {
@@ -2266,15 +2504,28 @@ function nodeCenter(node) {
 }
 function physicalPortPoint(node, physSide) {
   var sz = nodeSize(node);
-  return { x: node.position.x + (physSide === 'right' ? sz.w + PORT_OFFSET : -PORT_OFFSET), y: node.position.y + TITLE_H + sz.h / 2 };
+  var cy = node.position.y + TITLE_H + sz.h / 2;
+  if (physSide === 'right') return { x: node.position.x + sz.w + PORT_OFFSET, y: cy };
+  return { x: node.position.x - PORT_OFFSET, y: cy };
+}
+/* batch 20: the two + are always upstream/downstream on the left/right sides
+   (left = upstream in, right = downstream out) in every tidy scheme; vertical
+   schemes only move node positions, never the ports or wire anchors. */
+function portSidesForNode(state, node) {
+  /* fixed: upstream + always on the left, downstream + always on the right */
+  return { in: 'left', out: 'right' };
 }
 function portPoint(state, node, side) {
-  return physicalPortPoint(node, (side === 'out' || side === 'right') ? 'right' : 'left');
+  if (side === 'left' || side === 'right') return physicalPortPoint(node, side);
+  var ps = portSidesForNode(state, node);
+  return physicalPortPoint(node, side === 'out' ? ps.out : ps.in);
 }
-/* batch 16: physical anchor sides follow relative centers; logical direction stays source->target */
-function anchorSides(sourceNode, targetNode) {
-  var targetRight = nodeCenter(targetNode).x >= nodeCenter(sourceNode).x;
-  return { source: targetRight ? 'right' : 'left', target: targetRight ? 'left' : 'right' };
+/* batch 20 (fixed anchors): wires always leave the source's right side and
+   enter the target's left side, whatever the relative positions; the old
+   position-based side flip is abolished. Arguments kept for call-site
+   compatibility. Reverse/overlap routing is handled by the elbow detour. */
+function anchorSides(sourceNode, targetNode, orientation) {
+  return { source: 'right', target: 'left', axis: 'horizontal' };
 }
 function sampleCubic(a, p1, p2, b, n) {
   var pts = [];
@@ -2285,18 +2536,33 @@ function sampleCubic(a, p1, p2, b, n) {
   }
   return pts;
 }
-function pathFromPoints(a, b, dirA, dirB, gapY) {
-  var separated = dirA > 0 ? (b.x > a.x + 20) : (b.x < a.x - 20);
+function pathFromPoints(a, b, dirA, dirB, gapY, axis, laneOffset, forceElbow) {
+  var vertical = axis === 'vertical';
+  var lane = laneOffset || 0;
+  var separated = !forceElbow && (vertical ? (dirA > 0 ? (b.y > a.y + 20) : (b.y < a.y - 20)) : (dirA > 0 ? (b.x > a.x + 20) : (b.x < a.x - 20)));
   if (separated) {
-    var dx = Math.max(40, Math.abs(b.x - a.x) * 0.45);
-    var p1 = { x: a.x + dirA * dx, y: a.y }, p2 = { x: b.x + dirB * dx, y: b.y };
-    return { a: a, b: b, p1: p1, p2: p2, dirA: dirA, dirB: dirB, separated: true, pts: sampleCubic(a, p1, p2, b, 40),
+    var p1, p2;
+    if (vertical) {
+      var dy = Math.max(40, Math.abs(b.y - a.y) * 0.45);
+      p1 = { x: a.x + lane * 4 / 3, y: a.y + dirA * dy }; p2 = { x: b.x + lane * 4 / 3, y: b.y + dirB * dy };
+    } else {
+      var dx = Math.max(40, Math.abs(b.x - a.x) * 0.45);
+      p1 = { x: a.x + dirA * dx, y: a.y + lane * 4 / 3 }; p2 = { x: b.x + dirB * dx, y: b.y + lane * 4 / 3 };
+    }
+    return { a: a, b: b, p1: p1, p2: p2, dirA: dirA, dirB: dirB, axis: vertical ? 'vertical' : 'horizontal', laneOffset: lane, separated: true, pts: sampleCubic(a, p1, p2, b, 40),
       d: 'M' + a.x + ' ' + a.y + ' C ' + p1.x + ' ' + p1.y + ', ' + p2.x + ' ' + p2.y + ', ' + b.x + ' ' + b.y };
   }
-  /* overlapping/reversed: rounded elbow through the vertical gap so the wire never crosses either node */
-  var gy = gapY == null ? (a.y + b.y) / 2 : gapY;
-  var x1 = a.x + dirA * 48, x2 = b.x + dirB * 48;
-  var raw = [a, { x: x1, y: a.y }, { x: x1, y: gy }, { x: x2, y: gy }, { x: x2, y: b.y }, b];
+  /* overlapping/reversed: rounded elbow through the gap so the wire never crosses either node */
+  var raw;
+  if (vertical) {
+    var gx = (gapY == null ? (a.x + b.x) / 2 : gapY) + lane;
+    var y1 = a.y + dirA * 48, y2 = b.y + dirB * 48;
+    raw = [a, { x: a.x, y: y1 }, { x: gx, y: y1 }, { x: gx, y: y2 }, { x: b.x, y: y2 }, b];
+  } else {
+    var gy = (gapY == null ? (a.y + b.y) / 2 : gapY) + lane;
+    var x1 = a.x + dirA * 48, x2 = b.x + dirB * 48;
+    raw = [a, { x: x1, y: a.y }, { x: x1, y: gy }, { x: x2, y: gy }, { x: x2, y: b.y }, b];
+  }
   var R = 16, pts = [raw[0]], d = 'M' + a.x + ' ' + a.y;
   function pushPt(p) { var l = pts[pts.length - 1]; if (!l || Math.abs(l.x - p.x) > 0.01 || Math.abs(l.y - p.y) > 0.01) pts.push(p); }
   function lineTo(p) { var l = pts[pts.length - 1]; var steps = Math.max(1, Math.ceil(Math.hypot(p.x - l.x, p.y - l.y) / 6)); for (var i = 1; i <= steps; i++) pushPt({ x: l.x + (p.x - l.x) * i / steps, y: l.y + (p.y - l.y) * i / steps }); }
@@ -2311,7 +2577,7 @@ function pathFromPoints(a, b, dirA, dirB, gapY) {
     for (var qi = 1; qi <= 6; qi++) { var qt = qi / 6, qu = 1 - qt; pushPt({ x: qu * qu * t1.x + 2 * qu * qt * cur.x + qt * qt * t2.x, y: qu * qu * t1.y + 2 * qu * qt * cur.y + qt * qt * t2.y }); }
   }
   lineTo(b); d += ' L' + b.x + ' ' + b.y;
-  return { a: a, b: b, p1: { x: x1, y: a.y }, p2: { x: x2, y: b.y }, dirA: dirA, dirB: dirB, separated: false, gapY: gy, pts: pts, d: d };
+  return { a: a, b: b, p1: raw[1], p2: raw[4], dirA: dirA, dirB: dirB, axis: vertical ? 'vertical' : 'horizontal', laneOffset: lane, separated: false, gapY: vertical ? gx : gy, pts: pts, d: d };
 }
 function elbowGapY(state, sourceNode, targetNode, a, b, dirA, dirB, sTop, sBot, tTop, tBot) {
   var mid = tBot < sTop ? (tBot + sTop) / 2 : (sBot < tTop ? (sBot + tTop) / 2 : null);
@@ -2332,17 +2598,365 @@ function elbowGapY(state, sourceNode, targetNode, a, b, dirA, dirB, sTop, sBot, 
   }
   return mid;
 }
-function edgeGeometry(state, sourceNode, targetNode) {
-  var sides = anchorSides(sourceNode, targetNode);
-  var ss = nodeSize(sourceNode), ts = nodeSize(targetNode);
-  var sTop = sourceNode.position.y, sBot = sTop + ss.h + TITLE_H;
-  var tTop = targetNode.position.y, tBot = tTop + ts.h + TITLE_H;
-  var pa = physicalPortPoint(sourceNode, sides.source), pb = physicalPortPoint(targetNode, sides.target);
-  var gapY = elbowGapY(state, sourceNode, targetNode, pa, pb, sides.source === 'right' ? 1 : -1, sides.target === 'right' ? 1 : -1, sTop, sBot, tTop, tBot);
-  var g = pathFromPoints(pa, pb,
-    sides.source === 'right' ? 1 : -1, sides.target === 'right' ? 1 : -1, gapY);
-  g.sourceSide = sides.source; g.targetSide = sides.target;
+function elbowGapX(state, sourceNode, targetNode, a, b, dirA, dirB, sLeft, sRight, tLeft, tRight) {
+  var mid = tRight < sLeft ? (tRight + sLeft) / 2 : (sRight < tLeft ? (sRight + tLeft) / 2 : null);
+  if (mid == null) return null;
+  var nodes = state && state.canvas && state.canvas.nodes;
+  if (!nodes) return mid;
+  var obs = nodes.filter(function (n) { return n.id !== sourceNode.id && n.id !== targetNode.id; }).map(function (n) {
+    var sz = nodeSize(n);
+    return { x: n.position.x - 8, y: n.position.y - 8, w: sz.w + 16, h: sz.h + TITLE_H + 16 };
+  });
+  if (!obs.length) return mid;
+  var y1 = a.y + dirA * 48, y2 = b.y + dirB * 48;
+  function vClear(x) { return !obs.some(function (r) { return x > r.x && x < r.x + r.w && Math.max(y1, y2) > r.y && Math.min(y1, y2) < r.y + r.h; }); }
+  function hClear(y, xa, xb) { return !obs.some(function (r) { return y > r.y && y < r.y + r.h && Math.max(xa, xb) > r.x && Math.min(xa, xb) < r.x + r.w; }); }
+  var cands = sRight < tLeft ? [sRight + 24, tLeft - 24, mid] : [tRight + 24, sLeft - 24, mid];
+  for (var i = 0; i < cands.length; i++) {
+    if (vClear(cands[i]) && hClear(y1, a.x, cands[i]) && hClear(y2, cands[i], b.x)) return cands[i];
+  }
+  return mid;
+}
+/* batch 19+: lane offsets are always on. Wires cluster when they run the same
+   axis with near-parallel, overlapping corridors (endpoint cross-coords within
+   24px and along-spans overlapping), so manual layouts separate parallel wires
+   by 6px lanes too, not only same-layer pairs after tidy. */
+function laneOffsetForEdge(state, sourceNode, targetNode, edge) {
+  if (!state || !state.canvas) return 0;
+  var edges = state.canvas.edges || [];
+  var cur = edge || edges.find(function (e) { return e.source === sourceNode.id && e.target === targetNode.id; });
+  if (!cur) return 0;
+  var orient = null;
+  function wireEnds(e) {
+    var s = findNode(state, e.source), t = findNode(state, e.target);
+    if (!s || !t) return null;
+    var sides = anchorSides(s, t, orient);
+    return { e: e, axis: sides.axis, a: physicalPortPoint(s, sides.source), b: physicalPortPoint(t, sides.target) };
+  }
+  var curEnds = wireEnds(cur);
+  if (!curEnds) return 0;
+  var vertical = curEnds.axis === 'vertical';
+  function along(p) { return vertical ? p.y : p.x; }
+  function cross(p) { return vertical ? p.x : p.y; }
+  function nearParallel(w1, w2) {
+    if (w1.axis !== w2.axis) return false;
+    if (Math.abs(cross(w1.a) - cross(w2.a)) > 24 || Math.abs(cross(w1.b) - cross(w2.b)) > 24) return false;
+    var lo1 = Math.min(along(w1.a), along(w1.b)), hi1 = Math.max(along(w1.a), along(w1.b));
+    var lo2 = Math.min(along(w2.a), along(w2.b)), hi2 = Math.max(along(w2.a), along(w2.b));
+    return Math.min(hi1, hi2) - Math.max(lo1, lo2) > 40;
+  }
+  var all = edges.map(wireEnds).filter(Boolean);
+  var group = all.filter(function (w) { return w.e.id === cur.id || nearParallel(curEnds, w); });
+  /* transitive closure so a chain of near-parallel wires shares one lane set */
+  var grew = true;
+  while (grew) {
+    grew = false;
+    all.forEach(function (w) {
+      if (group.some(function (g) { return g.e.id === w.e.id; })) return;
+      if (group.some(function (g) { return nearParallel(g, w); })) { group.push(w); grew = true; }
+    });
+  }
+  if (group.length < 2) return 0;
+  group.sort(function (w1, w2) {
+    return (cross(w1.a) - cross(w2.a)) || (cross(w1.b) - cross(w2.b)) || String(w1.e.id).localeCompare(String(w2.e.id));
+  });
+  var idx = group.findIndex(function (w) { return w.e.id === cur.id; });
+  return idx < 0 ? 0 : (idx - (group.length - 1) / 2) * 6;
+}
+/* batch 19+: obstacle-aware routing is always on. If the direct curve (or the
+   standard elbow) would pass through a third node, reroute through a clear
+   gap line above/below (or left/right of) the obstacles. Recomputed on every
+   render, so manual drags reroute live. */
+function wireObstacleRects(state, sourceNode, targetNode) {
+  var nodes = state && state.canvas && state.canvas.nodes;
+  if (!nodes) return [];
+  /* batch 20: during a drag the dragged nodes are not obstacles — wires of
+     covered nodes keep displaying and may pass under the dragged node; the
+     dragged node is never pushed or snapped away. */
+  var dragIds = state.dragLock ? state.dragLock.ids : null;
+  return nodes.filter(function (n) { return n.id !== sourceNode.id && n.id !== targetNode.id && !(dragIds && dragIds.indexOf(n.id) >= 0); }).map(function (n) {
+    var sz = nodeSize(n);
+    return { x: n.position.x - 8, y: n.position.y - 8, w: sz.w + 16, h: sz.h + TITLE_H + 16 };
+  });
+}
+function ptsHitCount(pts, obs) {
+  var c = 0;
+  pts.forEach(function (p) {
+    for (var i = 0; i < obs.length; i++) {
+      var r = obs[i];
+      if (p.x > r.x && p.x < r.x + r.w && p.y > r.y && p.y < r.y + r.h) { c++; break; }
+    }
+  });
+  return c;
+}
+function detourGap(state, sourceNode, targetNode, pa, pb, dirA, dirB, axis, lane) {
+  var obs = wireObstacleRects(state, sourceNode, targetNode);
+  if (!obs.length) return null;
+  var vertical = axis === 'vertical';
+  var cands = [];
+  if (vertical) {
+    var minL = Math.min.apply(null, obs.map(function (r) { return r.x; }));
+    var maxR = Math.max.apply(null, obs.map(function (r) { return r.x + r.w; }));
+    cands.push(minL - 24, maxR + 24);
+    obs.forEach(function (r) { cands.push(r.x - 24); cands.push(r.x + r.w + 24); });
+  } else {
+    var minT = Math.min.apply(null, obs.map(function (r) { return r.y; }));
+    var maxB = Math.max.apply(null, obs.map(function (r) { return r.y + r.h; }));
+    cands.push(minT - 24, maxB + 24);
+    obs.forEach(function (r) { cands.push(r.y - 24); cands.push(r.y + r.h + 24); });
+  }
+  var seen = {}, uniq = [];
+  cands.forEach(function (c) { var k = Math.round(c); if (!seen[k]) { seen[k] = true; uniq.push(c); } });
+  var best = null, bestHits = Infinity;
+  for (var i = 0; i < uniq.length; i++) {
+    var g = pathFromPoints(pa, pb, dirA, dirB, uniq[i], axis, lane, true);
+    var hits = ptsHitCount(g.pts, obs);
+    if (hits < bestHits) { bestHits = hits; best = uniq[i]; if (hits === 0) break; }
+  }
+  return best;
+}
+/* batch 22: drag marker only. Anchors are fixed (right out / left in), so
+   dragging is naturally stable — no side lock, no route hysteresis, no
+   interpolation. The marker still records dragged ids so wires of covered
+   nodes may pass under the dragged node (covering) and the dragged node
+   renders on top. */
+function beginDrag(state, ids) {
+  if (!state || !state.canvas) return null;
+  state.dragLock = { ids: (ids || []).slice() };
+  return state.dragLock;
+}
+function endDrag(state) { if (state) state.dragLock = null; }
+function dragSwitchCount(state, edgeId) { return 0; }
+/* batch 22: upstream curve (infinite-canvas canvas-connections.tsx):
+   cubic bezier with curvature = max(|dx| * 0.5, 50); control points are
+   pushed outward from both anchors ((x1+curv, y1) / (x2-curv, y2)), so a
+   reverse layout (target on the left) loops around with the same formula.
+   The lane offset rides on the control points (x4/3) so the curve midpoint
+   shifts by exactly the lane while both endpoints stay on the shared
+   anchor point (multi-wire convergence). */
+function upstreamCurve(a, b, lane, curvScale) {
+  var curv = Math.max(Math.abs(b.x - a.x) * 0.5, 50) * (curvScale || 1);
+  var lo = (lane || 0) * 4 / 3;
+  var p1 = { x: a.x + curv, y: a.y + lo }, p2 = { x: b.x - curv, y: b.y + lo };
+  return { a: a, b: b, p1: p1, p2: p2, dirA: 1, dirB: -1, axis: 'horizontal', laneOffset: lane || 0, curvature: curv, separated: true,
+    pts: sampleCubic(a, p1, p2, b, 40),
+    d: 'M' + a.x + ' ' + a.y + ' C ' + p1.x + ' ' + p1.y + ', ' + p2.x + ' ' + p2.y + ', ' + b.x + ' ' + b.y };
+}
+function nodeCardRect(node) {
+  var sz = nodeSize(node);
+  return { x: node.position.x - 8, y: node.position.y - 8, w: sz.w + 16, h: sz.h + TITLE_H + 16 };
+}
+function edgeGeometry(state, sourceNode, targetNode, edge) {
+  var pa = physicalPortPoint(sourceNode, 'right'), pb = physicalPortPoint(targetNode, 'left');
+  var lane = laneOffsetForEdge(state, sourceNode, targetNode, edge);
+  var obs = wireObstacleRects(state, sourceNode, targetNode);
+  var own = [nodeCardRect(sourceNode), nodeCardRect(targetNode)];
+  function hitsOf(g) { return ptsHitCount(g.pts, obs) + ptsHitCount(g.pts, own); }
+  /* upstream curve first; if its samples cross a node, widen the curvature
+     (x1.5, x2) and keep the first zero-hit curve */
+  var scales = [1, 1.5, 2], best = null, bestHits = Infinity;
+  for (var i = 0; i < scales.length; i++) {
+    var g0 = upstreamCurve(pa, pb, lane, scales[i]);
+    var h0 = hitsOf(g0);
+    if (h0 < bestHits) { bestHits = h0; best = g0; }
+    if (h0 === 0) break;
+  }
+  var g = best;
+  if (bestHits > 0) {
+    /* still crossing: fall back to the obstacle-aware elbow, trying gap
+       lines from the standard elbow, the detour search, and above/below
+       both endpoint cards (reverse layouts) */
+    var ss = nodeSize(sourceNode), ts = nodeSize(targetNode);
+    var sTop = sourceNode.position.y, sBot = sTop + ss.h + TITLE_H;
+    var tTop = targetNode.position.y, tBot = tTop + ts.h + TITLE_H;
+    var gaps = [];
+    var gy0 = elbowGapY(state, sourceNode, targetNode, pa, pb, 1, -1, sTop, sBot, tTop, tBot);
+    if (gy0 != null) gaps.push(gy0);
+    var dg = detourGap(state, sourceNode, targetNode, pa, pb, 1, -1, 'horizontal', lane);
+    if (dg != null) gaps.push(dg);
+    gaps.push(Math.min(sTop, tTop) - 24, Math.max(sBot, tBot) + 24);
+    for (var gi = 0; gi < gaps.length; gi++) {
+      var gE = pathFromPoints(pa, pb, 1, -1, gaps[gi], 'horizontal', lane, true);
+      var hE = hitsOf(gE);
+      if (hE < bestHits) { bestHits = hE; g = gE; }
+      if (bestHits === 0) break;
+    }
+  }
+  g.sourceSide = 'right'; g.targetSide = 'left'; g.axis = 'horizontal';
   return g;
+}
+/* batch 22: drag preview (upstream ActiveConnectionPath): dashed bezier
+   from the fixed anchor to the cursor; when hovering a legal target the
+   free end snaps to that node's anchor (left when wiring downstream,
+   right when wiring upstream). Illegal targets never snap. */
+function previewGeometry(state, nodeId, side, cursor, hoverId) {
+  var from = findNode(state, nodeId);
+  if (!from || !cursor) return null;
+  var hover = null;
+  if (hoverId) hover = findNode(state, hoverId);
+  if (!hover) {
+    (state.canvas.nodes || []).forEach(function (n) {
+      if (n.id === nodeId) return;
+      var sz = nodeSize(n);
+      if (cursor.x >= n.position.x && cursor.x <= n.position.x + sz.w && cursor.y >= n.position.y && cursor.y <= n.position.y + sz.h + TITLE_H) hover = n;
+    });
+  }
+  var edges = state.canvas.edges || [];
+  function legalPair(s, t) {
+    return !edges.some(function (e) { return e.source === s && e.target === t; }) && MC.canConnectNodes(state.canvas, s, t).ok;
+  }
+  var snapped = false, targetId = null, a, b;
+  if (side === 'in') {
+    b = physicalPortPoint(from, 'left'); a = { x: cursor.x, y: cursor.y };
+    if (hover && hover.id !== nodeId && legalPair(hover.id, nodeId)) { a = physicalPortPoint(hover, 'right'); snapped = true; targetId = hover.id; }
+  } else {
+    a = physicalPortPoint(from, 'right'); b = { x: cursor.x, y: cursor.y };
+    if (hover && hover.id !== nodeId && legalPair(nodeId, hover.id)) { b = physicalPortPoint(hover, 'left'); snapped = true; targetId = hover.id; }
+  }
+  var g = upstreamCurve(a, b, 0, 1);
+  g.snapped = snapped; g.targetId = targetId;
+  return g;
+}
+/* batch 22: group anchors sit on the group frame's right/left midpoints
+   (+ center PORT_OFFSET outside the frame edge), matching node anchors. */
+function groupPortPoint(state, g, side) {
+  var r = groupRect(state, g);
+  return side === 'left' ? { x: r.x - PORT_OFFSET, y: r.y + r.h / 2 } : { x: r.x + r.w + PORT_OFFSET, y: r.y + r.h / 2 };
+}
+/* batch 19+: hop-over arcs. Where two wires cross, the later-drawn wire gets a
+   small semicircular bump (r=5) over the earlier one so crossings stay
+   readable; the selected wire never hops (wires crossing it hop over it). */
+function segCross(p1, p2, p3, p4) {
+  var d1x = p2.x - p1.x, d1y = p2.y - p1.y, d2x = p4.x - p3.x, d2y = p4.y - p3.y;
+  var den = d1x * d2y - d1y * d2x;
+  if (Math.abs(den) < 1e-9) return null;
+  var t = ((p3.x - p1.x) * d2y - (p3.y - p1.y) * d2x) / den;
+  var u = ((p3.x - p1.x) * d1y - (p3.y - p1.y) * d1x) / den;
+  /* endpoints included: symmetric layouts cross exactly on sample vertices */
+  if (t >= -1e-6 && t <= 1 + 1e-6 && u >= -1e-6 && u <= 1 + 1e-6) {
+    var tc = Math.max(0, Math.min(1, t));
+    return { x: p1.x + d1x * tc, y: p1.y + d1y * tc, t: tc, u: Math.max(0, Math.min(1, u)) };
+  }
+  return null;
+}
+function wireCumLen(pts) {
+  var cum = [0];
+  for (var i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  return cum;
+}
+function wireCrossings(ptsA, ptsB) {
+  var cumA = wireCumLen(ptsA), cumB = wireCumLen(ptsB);
+  var totA = cumA[cumA.length - 1], totB = cumB[cumB.length - 1];
+  var out = [];
+  for (var i = 0; i < ptsA.length - 1; i++) {
+    for (var j = 0; j < ptsB.length - 1; j++) {
+      var c = segCross(ptsA[i], ptsA[i + 1], ptsB[j], ptsB[j + 1]);
+      if (!c) continue;
+      var lenA = cumA[i] + Math.hypot(ptsA[i + 1].x - ptsA[i].x, ptsA[i + 1].y - ptsA[i].y) * c.t;
+      var lenB = cumB[j] + Math.hypot(ptsB[j + 1].x - ptsB[j].x, ptsB[j + 1].y - ptsB[j].y) * c.u;
+      if (lenA < 12 || lenA > totA - 12 || lenB < 12 || lenB > totB - 12) continue;
+      if (out.some(function (o) { return Math.hypot(o.x - c.x, o.y - c.y) < 3; })) continue;
+      out.push({ x: c.x, y: c.y, lenA: lenA, lenB: lenB });
+    }
+  }
+  return out;
+}
+function applyHops(g, hops) {
+  if (!hops || !hops.length) return g;
+  var pts = g.pts;
+  var cum = wireCumLen(pts);
+  var total = cum[cum.length - 1];
+  var R = 5;
+  var sorted = hops.slice().sort(function (a, b) { return a.len - b.len; }).filter(function (h) { return h.len > R + 7 && h.len < total - R - 7; });
+  var kept = [];
+  sorted.forEach(function (h) { if (!kept.length || h.len - kept[kept.length - 1].len >= 14) kept.push(h); });
+  if (!kept.length) return g;
+  function pointAt(len) {
+    len = Math.max(0, Math.min(total, len));
+    var i = 1;
+    while (i < cum.length - 1 && cum[i] < len) i++;
+    var seg = cum[i] - cum[i - 1] || 1;
+    var f = (len - cum[i - 1]) / seg;
+    return { x: pts[i - 1].x + (pts[i].x - pts[i - 1].x) * f, y: pts[i - 1].y + (pts[i].y - pts[i - 1].y) * f };
+  }
+  function dirAt(len) {
+    var p0 = pointAt(len - 4), p1 = pointAt(len + 4);
+    var dx = p1.x - p0.x, dy = p1.y - p0.y, m = Math.hypot(dx, dy) || 1;
+    return { x: dx / m, y: dy / m };
+  }
+  function spanPts(l0, l1) {
+    var out = [pointAt(l0)];
+    for (var i = 0; i < pts.length; i++) if (cum[i] > l0 && cum[i] < l1) out.push(pts[i]);
+    out.push(pointAt(l1));
+    return out;
+  }
+  function smoothSpan(sp, d) {
+    if (sp.length < 2) return d;
+    var mid01 = { x: (sp[0].x + sp[1].x) / 2, y: (sp[0].y + sp[1].y) / 2 };
+    d += ' L' + mid01.x.toFixed(2) + ' ' + mid01.y.toFixed(2);
+    for (var i = 1; i < sp.length - 1; i++) {
+      var m = { x: (sp[i].x + sp[i + 1].x) / 2, y: (sp[i].y + sp[i + 1].y) / 2 };
+      d += ' Q' + sp[i].x.toFixed(2) + ' ' + sp[i].y.toFixed(2) + ' ' + m.x.toFixed(2) + ' ' + m.y.toFixed(2);
+    }
+    var last = sp[sp.length - 1];
+    d += ' L' + last.x.toFixed(2) + ' ' + last.y.toFixed(2);
+    return d;
+  }
+  var newPts = [];
+  var d = 'M' + pts[0].x.toFixed(2) + ' ' + pts[0].y.toFixed(2);
+  var cursor = 0;
+  kept.forEach(function (h) {
+    var entryLen = h.len - R, exitLen = h.len + R;
+    var sp = spanPts(cursor, entryLen);
+    sp.forEach(function (p) { newPts.push(p); });
+    d = smoothSpan(sp, d);
+    var C = pointAt(h.len);
+    var u = dirAt(h.len);
+    var n = { x: -u.y, y: u.x };
+    var entry = pointAt(entryLen), exit = pointAt(exitLen);
+    var sweep = (u.x * n.y - u.y * n.x) > 0 ? 0 : 1;
+    d += ' A' + R + ' ' + R + ' 0 0 ' + sweep + ' ' + exit.x.toFixed(2) + ' ' + exit.y.toFixed(2);
+    for (var k = 1; k < 6; k++) {
+      var th = Math.PI * k / 6;
+      newPts.push({ x: C.x + R * (-Math.cos(th) * u.x + Math.sin(th) * n.x), y: C.y + R * (-Math.cos(th) * u.y + Math.sin(th) * n.y) });
+    }
+    newPts.push(exit);
+    cursor = exitLen;
+  });
+  var tail = spanPts(cursor, total);
+  tail.forEach(function (p) { newPts.push(p); });
+  d = smoothSpan(tail, d);
+  g.pts = newPts;
+  g.d = d;
+  g.hops = kept.map(function (h) { return { x: h.x, y: h.y, r: R }; });
+  return g;
+}
+function wireGeometries(state, edges, selectedEdgeId) {
+  var list = [];
+  (edges || []).forEach(function (e) {
+    var s = findNode(state, e.source), t = findNode(state, e.target);
+    if (!s || !t) return;
+    var g = edgeGeometry(state, s, t, e);
+    var minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+    g.pts.forEach(function (p) { minX = Math.min(minX, p.x); minY = Math.min(minY, p.y); maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y); });
+    list.push({ e: e, g: g, bb: { x: minX, y: minY, x2: maxX, y2: maxY }, hops: [] });
+  });
+  for (var i = 0; i < list.length; i++) {
+    for (var j = i + 1; j < list.length; j++) {
+      var A = list[i], B = list[j];
+      if (A.bb.x2 < B.bb.x || B.bb.x2 < A.bb.x || A.bb.y2 < B.bb.y || B.bb.y2 < A.bb.y) continue;
+      var crosses = wireCrossings(A.g.pts, B.g.pts);
+      if (!crosses.length) continue;
+      var hopperIsB = B.e.id !== selectedEdgeId;
+      crosses.forEach(function (c) {
+        if (hopperIsB) B.hops.push({ x: c.x, y: c.y, len: c.lenB });
+        else A.hops.push({ x: c.x, y: c.y, len: c.lenA });
+      });
+    }
+  }
+  var out = {};
+  list.forEach(function (w) { out[w.e.id] = applyHops(w.g, w.hops); });
+  return out;
 }
 function wirePathD(g) { return g.d; }
 function cubicPoint(g, t) {
@@ -2363,7 +2977,7 @@ function cubicPoint(g, t) {
 function edgeMidpoint(state, edge) {
   var s = findNode(state, edge.source), t = findNode(state, edge.target);
   if (!s || !t) return null;
-  return cubicPoint(edgeGeometry(state, s, t), 0.5);
+  return cubicPoint(edgeGeometry(state, s, t, edge), 0.5);
 }
 
 /* ---------- 连线 ---------- */
@@ -2517,11 +3131,15 @@ function viewportForNode(state, nodeId, viewW, viewH, zoom) {
   var n = findNode(state, nodeId);
   if (!n) return { x: 0, y: 0, zoom: 1 };
   var sz = nodeSize(n);
-  var z = zoom || 1;
+  var totalH = sz.h + TITLE_H;
+  var bottomInset = 90;
+  var verticalRoom = Math.max(120, viewH * 0.92 - bottomInset);
+  var z = zoom || Math.min(Math.max(Math.min((viewW * 0.6) / sz.w, (viewH * 0.6) / totalH, verticalRoom / totalH), 0.3), 1.2);
+  var usableCenterY = (viewH - bottomInset) / 2;
   return {
     zoom: z,
     x: viewW / 2 - (n.position.x + sz.w / 2) * z,
-    y: viewH / 2 - (n.position.y + (sz.h + TITLE_H) / 2) * z
+    y: usableCenterY - (n.position.y + totalH / 2) * z
   };
 }
 
@@ -2787,7 +3405,7 @@ return {
   moveGroup: moveGroup, resizeGroup: resizeGroup, groupTerminals: groupTerminals,
   groupRect: groupRect, groupPadOf: groupPadOf, syncGroups: syncGroups, setGroupPad: setGroupPad,
   groupOfNode: groupOfNode, removeFromGroup: removeFromGroup, addToGroup: addToGroup,
-  nodesInRect: nodesInRect, edgeMidpoint: edgeMidpoint, portPoint: portPoint, nodeCenter: nodeCenter, physicalPortPoint: physicalPortPoint, anchorSides: anchorSides, pathFromPoints: pathFromPoints, edgeGeometry: edgeGeometry, wirePathD: wirePathD, cubicPoint: cubicPoint,
+  nodesInRect: nodesInRect, edgeMidpoint: edgeMidpoint, portPoint: portPoint, nodeCenter: nodeCenter, physicalPortPoint: physicalPortPoint, anchorSides: anchorSides, pathFromPoints: pathFromPoints, edgeGeometry: edgeGeometry, wirePathD: wirePathD, cubicPoint: cubicPoint, wireGeometries: wireGeometries, previewGeometry: previewGeometry, portSidesForNode: portSidesForNode, groupPortPoint: groupPortPoint, upstreamCurve: upstreamCurve, beginDrag: beginDrag, endDrag: endDrag, resizeNode: resizeNode, nodeSizeFromRatio: nodeSizeFromRatio, fitNodeSize: fitNodeSize,
   beginWire: beginWire, beginGroupWire: beginGroupWire, completeWire: completeWire, addDownstream: addDownstream,
   wireBranches: wireBranches, BRANCH_LABELS: BRANCH_LABELS, upstreamFeedInfo: upstreamFeedInfo, kindOfNode: kindOfNode,
   mergeSegments: mergeSegments, mergeTotal: mergeTotal, setSegmentOrder: setSegmentOrder,
@@ -2875,6 +3493,40 @@ var jobProgress = {}; /* nodeId -> {pct,label} */
 var wireCtx = null; /* {nodeId, side, groupId} */
 var dropWire = null; /* wire held open by the drag-to-blank drop menu */
 var edgeSel = null; /* edge id */
+var flashEdgeId = null; /* newly connected wire flashes once so the link is unmissable */
+var flashTimer = null;
+function flashEdge(edgeId) {
+  flashEdgeId = edgeId || null;
+  if (flashTimer) clearTimeout(flashTimer);
+  if (flashEdgeId) {
+    flashTimer = setTimeout(function () { flashTimer = null; flashEdgeId = null; if (S) renderCanvas(); }, 1400);
+  }
+}
+var lastTitleTap = { id: null, t: 0 };
+function startTitleEdit(nodeId) {
+  var n = DS.findNode(S, nodeId);
+  if (!n) return;
+  var span = document.querySelector('[data-title-for="' + nodeId + '"]');
+  if (!span) return;
+  var input = document.createElement('input');
+  input.className = 'title-edit';
+  input.value = n.title;
+  input.maxLength = 64;
+  span.replaceWith(input);
+  input.focus();
+  input.select();
+  var done = false;
+  function commit(save) {
+    if (done) return;
+    done = true;
+    var v = input.value.trim();
+    if (save && v && v !== n.title) DS.setNodeFields(S, nodeId, { title: v }).then(renderCanvas);
+    else renderCanvas();
+  }
+  input.addEventListener('blur', function () { commit(true); });
+  input.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') commit(true); if (ev.key === 'Escape') commit(false); ev.stopPropagation(); });
+  input.addEventListener('pointerdown', function (ev) { ev.stopPropagation(); });
+}
 var groupSel = null; /* group id */
 var viewMode = 'canvas';
 var chatMode = 'confirm';
@@ -3082,6 +3734,7 @@ $('cvMenu').addEventListener('click', function () {
     '<button class="menu-item" id="mMulti">' + ic('group') + '多选编组</button>' +
     '<button class="menu-item" id="mWireVis">' + ic('eye') + '连线显示：' + ({ all: '全部显示', selected: '只显示选中相关', hidden: '全部隐藏' }[wireVis]) + '</button>' +
     '<button class="menu-item" id="mFit">' + ic('fit') + '适应画布</button>' +
+    '<button class="menu-item" id="mMinimap">' + ic('eye') + '小地图：' + (minimapOn ? '开' : '关') + '</button>' +
     '<button class="menu-item" id="mWish">' + ic('chat') + '去对话许愿</button>' +
     (S.clipboard ? '<button class="menu-item" id="mPaste">' + ic('paste') + '粘贴</button>' : '') +
     '<button class="menu-item danger" id="mClear">' + ic('trash') + '清空画布</button>');
@@ -3089,6 +3742,7 @@ $('cvMenu').addEventListener('click', function () {
   $('mMulti').onclick = function () { closeSheet(); toggleMulti(true); };
   $('mWireVis').onclick = wireVisSheet;
   $('mFit').onclick = function () { closeSheet(); doFit(); };
+  $('mMinimap').onclick = function () { closeSheet(); minimapOn = !minimapOn; try { LS.set('ltv:minimap', minimapOn ? '1' : '0'); } catch (e) {} renderMinimap(); };
   $('mWish').onclick = function () { closeSheet(); canvasOpen = false; $('canvasView').classList.remove('on'); $('homeView').classList.add('on'); switchTab('chat'); };
   var mp = $('mPaste');
   if (mp) mp.onclick = function () { closeSheet(); doPaste(); };
@@ -3243,8 +3897,9 @@ function closeMore() {
 function applyViewport() {
   $('world').style.transform = 'translate(' + viewport.x + 'px,' + viewport.y + 'px) scale(' + viewport.zoom + ')';
   var surf = $('surface');
-  var step = 24 * viewport.zoom;
-  surf.style.backgroundImage = 'radial-gradient(circle, var(--dot) 1.2px, transparent 1.3px)';
+  var step = 48 * viewport.zoom;
+  var dotPx = viewport.zoom < 0.12 ? 0.8 : 1.15;
+  surf.style.backgroundImage = 'radial-gradient(circle, var(--dot) ' + dotPx + 'px, transparent ' + (dotPx + 0.2) + 'px)';
   surf.style.backgroundSize = step + 'px ' + step + 'px';
   surf.style.backgroundPosition = viewport.x + 'px ' + viewport.y + 'px';
   surf.classList.toggle('tiny', viewport.zoom < 0.45);
@@ -3344,6 +3999,11 @@ function portPos(n, side) {
 }
 function wirePath(a, b, dirA, dirB) {
   return DS.pathFromPoints(a, b, dirA == null ? 1 : dirA, dirB == null ? -1 : dirB).d;
+}
+function portStyleFor(side, sz) {
+  var cy = DS.TITLE_H + sz.h / 2;
+  if (side === 'right') return 'right:-36px;top:' + cy + 'px';
+  return 'left:-36px;top:' + cy + 'px';
 }
 function nodeBodyHTML(n) {
   var c = MC.parseContent(n);
@@ -3447,26 +4107,46 @@ function renderCanvas() {
   nodes.forEach(function (n) { byId[n.id] = n; });
   $('groups').innerHTML = (S.groups || []).map(groupFrameHTML).join('');
   var groupMemberIds = groupSel ? DS.groupMembers(S, groupSel).map(function (n) { return n.id; }) : [];
-  $('wires').innerHTML = edges.filter(edgeVisible).map(function (e) {
+  var visEdges = edges.filter(edgeVisible);
+  var wireGeos = DS.wireGeometries(S, visEdges, edgeSel);
+  $('wires').innerHTML = visEdges.map(function (e) {
     var sn = byId[e.source], tn = byId[e.target];
-    if (!sn || !tn) return '';
-    var d = DS.wirePathD(DS.edgeGeometry(S, sn, tn));
+    if (!sn || !tn || !wireGeos[e.id]) return '';
+    var d = DS.wirePathD(wireGeos[e.id]);
     var cls = e.id === edgeSel ? 'edge-sel' : (groupMemberIds.includes(e.source) && groupMemberIds.includes(e.target) ? 'edge-group' : (S.selection.includes(e.source) || S.selection.includes(e.target) ? 'sel' : ''));
+    if (e.id === flashEdgeId) cls += ' flash';
     return '<path class="hit" data-edge-hit="' + e.id + '" d="' + d + '"/><path data-edge="' + e.id + '" class="' + cls + '" d="' + d + '"/>';
   }).join('') + '<path id="tempWire" class="temp" d="" style="display:none"/>';
   var dimInfo = wireDimInfo(wireCtx || dropWire);
+  var relatedSet = {};
+  if (!wireCtx && S.selection.length) {
+    var selSet = {};
+    S.selection.forEach(function (id) { selSet[id] = true; });
+    edges.forEach(function (e) {
+      if (selSet[e.source]) relatedSet[e.target] = true;
+      if (selSet[e.target]) relatedSet[e.source] = true;
+    });
+  }
   $('nodes').innerHTML = nodes.map(function (n) {
     var sz = DS.nodeSize(n);
     var sel = S.selection.includes(n.id);
     var wireSrc = (wireCtx && wireCtx.nodeId === n.id) || (dimInfo && dimInfo.src[n.id] && wireCtx && wireCtx.groupId);
     var wireSrcCls = wireSrc ? ' wire-src-' + (wireCtx && wireCtx.nodeId === n.id ? wireCtx.side : 'out') : '';
     var dimCls = dimInfo && !dimInfo.src[n.id] ? (dimInfo.legal[n.id] ? ' wire-ok-' + ((dimInfo.sideById && dimInfo.sideById[n.id]) || dimInfo.portSide) : ' wire-dim') : '';
-    return '<div class="node' + (sel ? ' sel' : '') + (S.multiMode && sel ? ' msel' : '') + (wireSrc ? ' wire-src' : '') + wireSrcCls + dimCls + '" data-node="' + n.id + '" style="left:' + n.position.x + 'px;top:' + n.position.y + 'px;width:' + sz.w + 'px;z-index:' + (sel || wireSrc ? 5 : 2) + '">' +
-      '<div class="node-title">' + ic(nodeIcon(n)) + '<span class="t">' + esc(n.title) + '</span></div>' +
+    var psides = DS.portSidesForNode(S, n);
+    var dragTop = S.dragLock && S.dragLock.ids.indexOf(n.id) >= 0;
+    var resizeHandles = (sel && S.selection.length === 1 && !S.multiMode && !wireCtx) ? ['tl', 'tr', 'bl', 'br'].map(function (c) {
+      var hx = (c === 'tr' || c === 'br') ? sz.w : 0;
+      var hy = (c === 'bl' || c === 'br') ? DS.TITLE_H + sz.h : DS.TITLE_H;
+      return '<div class="nresize-handle" data-nresize="' + c + '" data-node="' + n.id + '" style="left:' + hx + 'px;top:' + hy + 'px"><i></i></div>';
+    }).join('') : '';
+    return '<div class="node' + (sel ? ' sel' : '') + (relatedSet[n.id] && !sel ? ' related' : '') + (S.multiMode && sel ? ' msel' : '') + (wireSrc ? ' wire-src' : '') + wireSrcCls + dimCls + '" data-node="' + n.id + '" style="left:' + n.position.x + 'px;top:' + n.position.y + 'px;width:' + sz.w + 'px;z-index:' + (dragTop ? 9 : (sel || wireSrc ? 5 : 2)) + '">' +
+      '<div class="node-title">' + ic(nodeIcon(n)) + '<span class="t" data-title-for="' + n.id + '">' + esc(n.title) + '</span></div>' +
       '<div class="node-card" style="height:' + sz.h + 'px">' + nodeBodyHTML(n) + '</div>' +
       '<div class="node-check">' + ic('check') + '</div>' +
-      '<div class="port in" data-port="in" data-node="' + n.id + '" style="top:' + (DS.TITLE_H + sz.h / 2) + 'px"><i>' + ic('plus') + '</i></div>' +
-      '<div class="port out" data-port="out" data-node="' + n.id + '" style="top:' + (DS.TITLE_H + sz.h / 2) + 'px"><i>' + ic('plus') + '</i></div>' +
+      '<div class="port in side-' + psides.in + '" data-port="in" data-side="' + psides.in + '" data-node="' + n.id + '" style="' + portStyleFor(psides.in, sz) + '"><i>' + ic('plus') + '</i></div>' +
+      '<div class="port out side-' + psides.out + '" data-port="out" data-side="' + psides.out + '" data-node="' + n.id + '" style="' + portStyleFor(psides.out, sz) + '"><i>' + ic('plus') + '</i></div>' +
+      resizeHandles +
       '</div>';
   }).join('');
   $('scissorsLayer').innerHTML = scissorsHTML();
@@ -3483,6 +4163,7 @@ function renderCanvas() {
   $('undoBtn').disabled = !S.undoStack.length;
   $('redoBtn').disabled = !S.redoStack.length;
   renderBars();
+  renderMinimap();
   if (viewMode === 'list') renderList();
 }
 function currentBarMode() {
@@ -3494,6 +4175,65 @@ function currentBarMode() {
   return 'idle';
 }
 var prevBarMode = 'idle';
+var minimapOn = false;
+try { minimapOn = LS.get('ltv:minimap') === '1'; } catch (e) {}
+var MM_W = 168, MM_H = 112;
+var MM_COLORS = { text: '#9db2ce', image: '#e8b4b8', video: '#7dd3e8', audio: '#b8e0c8', storyboard: '#f0d9a8', compose: '#c9b8e8', account: '#d8d8d8', model: '#a8c8e8', compress: '#c8c8c8' };
+function mmTransform() {
+  var nodes = (S && S.canvas.nodes) || [];
+  var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  nodes.forEach(function (n) {
+    var sz = DS.nodeSize(n);
+    minX = Math.min(minX, n.position.x); minY = Math.min(minY, n.position.y);
+    maxX = Math.max(maxX, n.position.x + sz.w); maxY = Math.max(maxY, n.position.y + sz.h + DS.TITLE_H);
+  });
+  if (!nodes.length) { minX = -500; minY = -500; maxX = 500; maxY = 500; }
+  minX -= 500; minY -= 500; maxX += 500; maxY += 500;
+  var bw = maxX - minX, bh = maxY - minY;
+  var scale = Math.min(MM_W / bw, MM_H / bh);
+  return { minX: minX, minY: minY, scale: scale, ox: (MM_W - bw * scale) / 2, oy: (MM_H - bh * scale) / 2 };
+}
+function renderMinimap() {
+  var mm = $('minimap');
+  if (!mm) return;
+  mm.classList.toggle('on', !!minimapOn && canvasOpen);
+  if (!minimapOn || !S) return;
+  var t = mmTransform();
+  $('mmNodes').innerHTML = (S.canvas.nodes || []).map(function (n) {
+    var sz = DS.nodeSize(n);
+    var x = (n.position.x - t.minX) * t.scale + t.ox;
+    var y = (n.position.y - t.minY) * t.scale + t.oy;
+    var col = MM_COLORS[MC.nodeKind(n)] || '#888';
+    return '<i style="left:' + x + 'px;top:' + y + 'px;width:' + Math.max(2, sz.w * t.scale) + 'px;height:' + Math.max(2, sz.h * t.scale) + 'px;background:' + col + '"></i>';
+  }).join('');
+  var surf = $('surface').getBoundingClientRect();
+  var vx = -viewport.x / viewport.zoom, vy = -viewport.y / viewport.zoom;
+  var vw = surf.width / viewport.zoom, vh = surf.height / viewport.zoom;
+  var view = $('mmView');
+  view.style.left = ((vx - t.minX) * t.scale + t.ox) + 'px';
+  view.style.top = ((vy - t.minY) * t.scale + t.oy) + 'px';
+  view.style.width = Math.max(4, vw * t.scale) + 'px';
+  view.style.height = Math.max(4, vh * t.scale) + 'px';
+}
+(function () {
+  var mm = $('minimap');
+  if (!mm) return;
+  var dragging = false;
+  function nav(e) {
+    var rect = mm.getBoundingClientRect();
+    var t = mmTransform();
+    var wx = (e.clientX - rect.left - t.ox) / t.scale + t.minX;
+    var wy = (e.clientY - rect.top - t.oy) / t.scale + t.minY;
+    var surf = $('surface').getBoundingClientRect();
+    viewport.x = surf.width / 2 - wx * viewport.zoom;
+    viewport.y = surf.height / 2 - wy * viewport.zoom;
+    applyViewport();
+    renderMinimap();
+  }
+  mm.addEventListener('pointerdown', function (e) { e.preventDefault(); e.stopPropagation(); mm.setPointerCapture(e.pointerId); dragging = true; nav(e); });
+  mm.addEventListener('pointermove', function (e) { if (dragging) nav(e); });
+  mm.addEventListener('pointerup', function () { dragging = false; rememberGoodViewport(); });
+})();
 function renderBars() {
   var mode = currentBarMode();
   if (mode === 'wire' && prevBarMode !== 'wire') armOverlayGuard();
@@ -3532,14 +4272,18 @@ function addBranchNode(wire, type, atPos) {
   }
   DS.addDownstream(S, wire, type, atPos).then(function (node) {
     wireCtx = null; hideDropMenu();
-    if (node) S.selection = [node.id];
+    if (node) {
+      S.selection = [node.id];
+      var ne = (S.canvas.edges || []).find(function (e) { return e.target === node.id || e.source === node.id; });
+      flashEdge(ne && ne.id);
+    }
     renderCanvas();
     var wr = node && node._wireResult;
     if (!node) toast('添加失败');
     else if (wr && !wr.ok) toast('节点已添加，但没连上：' + wr.reason);
     else if (wr && wr.partial) toast('已添加并连线（' + wr.reason + '）');
     else toast('已添加并连线');
-    if (node && type !== 'account') openPromptCard(node.id);
+    if (node && type !== 'account' && type !== 'text' && type !== 'audio') openPromptCard(node.id);
   }).catch(errToast);
 }
 function renderWirePills() {
@@ -3810,6 +4554,23 @@ function onPointerDown(e) {
   cancelPlayerTimer();
   var w = screenToWorld(e.clientX, e.clientY);
   var base = { sx: e.clientX, sy: e.clientY, t0: Date.now(), moved: false, dist: 0, x0: viewport.x, y0: viewport.y, effX: 0, effY: 0, vel: null };
+  var titleEl = e.target.closest('[data-title-for]');
+  if (titleEl) {
+    var tid = titleEl.dataset.titleFor;
+    var nowT = Date.now();
+    if (lastTitleTap.id === tid && nowT - lastTitleTap.t < 400) { lastTitleTap = { id: null, t: 0 }; startTitleEdit(tid); return; }
+    lastTitleTap = { id: tid, t: nowT };
+  }
+  var nrEl = e.target.closest('[data-nresize]');
+  if (nrEl) {
+    var rn = DS.findNode(S, nrEl.dataset.node);
+    if (rn) {
+      var rsz = DS.nodeSize(rn);
+      var rc = MC.parseContent(rn);
+      gesture = Object.assign({}, base, { mode: 'nresize', nodeId: rn.id, corner: nrEl.dataset.nresize, wx0: w.x, wy0: w.y, w0: rsz.w, h0: rsz.h, x0: rn.position.x, y0: rn.position.y, keepRatio: rn.nodeType === 'image' || rn.nodeType === 'video' || String(rn.nodeType).indexOf('upload') === 0, ratio: (rc.naturalWidth || rsz.w) / (rc.naturalHeight || rsz.h || 1), snapTaken: false });
+      return;
+    }
+  }
   var handleEl = e.target.closest('[data-ghandle]');
   if (handleEl) {
     var g0 = (S.groups || []).find(function (g) { return g.id === handleEl.dataset.gid; });
@@ -3897,7 +4658,7 @@ function onPointerMove(e) {
     var d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
     var mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
     var r = $('surface').getBoundingClientRect();
-    var zoom = Math.max(0.15, Math.min(2.4, gesture.zoom0 * (d / Math.max(1, gesture.d0))));
+    var zoom = Math.max(0.1, Math.min(3, gesture.zoom0 * (d / Math.max(1, gesture.d0))));
     var wx = (gesture.mid0.x - r.left - gesture.x0) / gesture.zoom0;
     var wy = (gesture.mid0.y - r.top - gesture.y0) / gesture.zoom0;
     viewport.zoom = zoom;
@@ -3941,17 +4702,34 @@ function onPointerMove(e) {
     var canDrag = S.multiMode ? S.selection.includes(gesture.nodeId) : gesture.wasSelected;
     if (!canDrag) { panBy(); return; }
     if (dist <= DRAG_DEAD) return;
-    if (!gesture.snapTaken) { DS.snapshot(S); gesture.snapTaken = true; }
+    if (!gesture.snapTaken) { DS.snapshot(S); gesture.snapTaken = true; DS.beginDrag(S, S.multiMode ? S.selection.slice() : [gesture.nodeId]); }
     var dd = effDelta();
     var ids = S.multiMode ? S.selection.slice() : [gesture.nodeId];
     DS.moveNodes(S, ids, dd.x, dd.y, false);
     renderCanvas();
   } else if (gesture.mode === 'group') {
     if (dist <= DRAG_DEAD) return;
-    if (!gesture.snapTaken) { DS.snapshot(S); gesture.snapTaken = true; }
+    if (!gesture.snapTaken) { DS.snapshot(S); gesture.snapTaken = true; DS.beginDrag(S, DS.groupMembers(S, gesture.gid).map(function (n) { return n.id; })); }
     var dd2 = effDelta();
     groupSel = gesture.gid; edgeSel = null;
     DS.moveGroup(S, gesture.gid, dd2.x, dd2.y, false);
+    renderCanvas();
+  } else if (gesture.mode === 'nresize') {
+    if (!gesture.snapTaken) { DS.snapshot(S); gesture.snapTaken = true; }
+    var dw = w.x - gesture.wx0, dh = w.y - gesture.wy0;
+    var fromL = gesture.corner === 'tl' || gesture.corner === 'bl';
+    var fromT = gesture.corner === 'tl' || gesture.corner === 'tr';
+    var nw = Math.max(120, gesture.w0 + (fromL ? -dw : dw));
+    var nh = Math.max(84, gesture.h0 + (fromT ? -dh : dh));
+    if (gesture.keepRatio) {
+      if (Math.abs(dw) >= Math.abs(dh)) nh = nw / gesture.ratio; else nw = nh * gesture.ratio;
+      if (nh < 84) { nh = 84; nw = nh * gesture.ratio; }
+      if (nw < 120) { nw = 120; nh = nw / gesture.ratio; }
+    }
+    nw = Math.round(nw); nh = Math.round(nh);
+    var nx = fromL ? gesture.x0 + gesture.w0 - nw : gesture.x0;
+    var ny = fromT ? gesture.y0 + gesture.h0 - nh : gesture.y0;
+    DS.resizeNode(S, gesture.nodeId, nw, nh, nx, ny, false);
     renderCanvas();
   } else if (gesture.mode === 'gresize') {
     if (!gesture.snapTaken) { DS.snapshot(S); gesture.snapTaken = true; }
@@ -3971,19 +4749,11 @@ function onPointerMove(e) {
     var tw = $('tempWire');
     if (!tw) return;
     tw.style.display = 'block';
-    var fc = DS.nodeCenter(from);
-    if (gesture.side === 'out') {
-      var phys = w.x >= fc.x ? 'right' : 'left';
-      var dirA = phys === 'right' ? 1 : -1;
-      tw.setAttribute('d', wirePath(portPos(from, phys), w, dirA, -dirA));
-    } else {
-      var phys2 = w.x <= fc.x ? 'left' : 'right';
-      var dirB = phys2 === 'left' ? -1 : 1;
-      tw.setAttribute('d', wirePath(w, portPos(from, phys2), -dirB, dirB));
-    }
+    var hov = nodeAtWorld(w);
+    var pv = DS.previewGeometry(S, gesture.nodeId, gesture.side, w, hov ? hov.id : null);
+    if (pv) tw.setAttribute('d', pv.d);
     applyWireDim();
     var info = wireDimInfo(activeWireForDim());
-    var hov = nodeAtWorld(w);
     document.querySelectorAll('.node').forEach(function (el) {
       el.classList.toggle('wire-hover', !!(hov && info && info.legal[hov.id] && el.dataset.node === hov.id));
     });
@@ -3999,13 +4769,14 @@ function onPointerUp(e) {
   setPortsHidden(false);
   if (g.mode === 'dbl') return; /* prompt card already opened at pointerdown */
   var w = screenToWorld(e.clientX, e.clientY);
+  if (g.mode === 'nresize') { var rn2 = DS.findNode(S, g.nodeId); if (rn2) { var rsz2 = DS.nodeSize(rn2); DS.resizeNode(S, g.nodeId, rsz2.w, rsz2.h, rn2.position.x, rn2.position.y, true); } renderCanvas(); return; }
   if (g.mode === 'gresize') { var gg3 = S.groups.find(function (x) { return x.id === g.gid; }); DS.setGroupPad(S, g.gid, gg3 ? DS.groupPadOf(S, gg3) : g.pad0, true); renderCanvas(); return; }
   if (g.mode === 'gadd') {
     if (!g.moved) { wireCtx = DS.beginGroupWire(S, g.gid); groupSel = g.gid; renderCanvas(); toast('点击节点完成连线，或在下方添加下游'); }
     return;
   }
   if (g.mode === 'group') {
-    if (g.snapTaken) { DS.moveGroup(S, g.gid, 0, 0, true).then(renderCanvas); return; }
+    if (g.snapTaken) { DS.endDrag(S); DS.moveGroup(S, g.gid, 0, 0, true).then(renderCanvas); return; }
     if (!isTap(g, e)) return;
     groupSel = g.gid; edgeSel = null; S.selection = []; renderCanvas();
     return;
@@ -4032,7 +4803,7 @@ function onPointerUp(e) {
     if (!target) { showDropMenu(e.clientX, e.clientY, w, DS.beginWire(S, g.nodeId, g.side)); return; }
     var wire = DS.beginWire(S, g.nodeId, g.side);
     DS.completeWire(S, wire, target.id).then(function (r) {
-      if (r.ok) { S.selection = [g.side === 'out' ? target.id : g.nodeId]; renderCanvas(); toast('已连线'); }
+      if (r.ok) { S.selection = [g.side === 'out' ? target.id : g.nodeId]; flashEdge(r.edgeId); renderCanvas(); toast('已连线'); }
       else { applyWireDim(); toast('没连上：' + r.reason); }
     });
     return;
@@ -4047,6 +4818,7 @@ function onPointerUp(e) {
         if (r.ok) {
           wireCtx = null; dropWire = null; clearWireHover();
           S.selection = [wire2.side === 'out' ? g.nodeId : wire2.nodeId];
+          flashEdge(r.edgeId);
           renderCanvas(); toast('已连线');
         } else toast('没连上：' + r.reason);
       });
@@ -4054,6 +4826,7 @@ function onPointerUp(e) {
     }
     if (g.snapTaken) {
       cancelPendingDeselect(); cancelPlayerTimer(); clearLastTap();
+      DS.endDrag(S);
       DS.applyDoc(S, DS.clone({ nodes: S.canvas.nodes, edges: S.canvas.edges })).then(function () { DS.syncGroups(S); DS.saveGroups(S.ls, S.pid, S.groups); renderCanvas(); });
       return;
     }
@@ -4115,7 +4888,7 @@ function onWheel(e) {
   e.preventDefault();
   stopViewportReturn();
   var r = $('surface').getBoundingClientRect();
-  var zoom = Math.max(0.15, Math.min(2.4, viewport.zoom * (e.deltaY < 0 ? 1.1 : 0.9)));
+  var zoom = Math.max(0.1, Math.min(3, viewport.zoom * Math.pow(1.1, -e.deltaY / 100)));
   var wx = (e.clientX - r.left - viewport.x) / viewport.zoom;
   var wy = (e.clientY - r.top - viewport.y) / viewport.zoom;
   viewport.zoom = zoom;
@@ -4135,8 +4908,8 @@ function bindGestures() {
     var tw = $('tempWire'); if (tw) tw.style.display = 'none';
     $('boxRect').style.display = 'none';
     hideDropMenu();
-    if (g && g.snapTaken && g.mode === 'node') { DS.applyDoc(S, DS.clone({ nodes: S.canvas.nodes, edges: S.canvas.edges })).then(renderCanvas); }
-    else if (g && g.snapTaken && g.mode === 'group') { DS.moveGroup(S, g.gid, 0, 0, true).then(renderCanvas); }
+    if (g && g.snapTaken && g.mode === 'node') { DS.endDrag(S); DS.applyDoc(S, DS.clone({ nodes: S.canvas.nodes, edges: S.canvas.edges })).then(renderCanvas); }
+    else if (g && g.snapTaken && g.mode === 'group') { DS.endDrag(S); DS.moveGroup(S, g.gid, 0, 0, true).then(renderCanvas); }
     else if (g && g.snapTaken && g.mode === 'gresize') { var gg4 = S.groups.find(function (x) { return x.id === g.gid; }); DS.setGroupPad(S, g.gid, gg4 ? DS.groupPadOf(S, gg4) : g.pad0, true); renderCanvas(); }
     else renderCanvas();
   });
