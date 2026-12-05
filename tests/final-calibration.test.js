@@ -178,3 +178,55 @@ test('final: server tidy matches (autoLayoutCanvas idempotent, isolated grid)', 
   const xs = new Set(canvas.nodes.filter((n) => n.id.startsWith('iso')).map((n) => n.position.x));
   assert.equal(xs.size, 4, '服务端孤立 4 列网格');
 });
+
+test('batch26: audio->audio allowed (voice reference), matrix in sync across server and frontend', () => {
+  assert.equal(S.validateConnectionTypes(node('a', 'audio'), node('b', 'audio')).ok, true, '音频->音频 ✓（LibTV 最终实测能连）');
+  assert.ok(S.CONNECTION_MATRIX.audio.includes('audio'), '服务端矩阵含音频->音频');
+  assert.ok(S.UPLOAD_DOWNSTREAM.audio.includes('audio'), '音频素材->音频同理');
+  const { MC } = loadMC();
+  assert.ok(MC.DOWNSTREAM_MATRIX.audio.includes('audio'), '前端矩阵含音频->音频');
+  assert.ok(MC.DOWNSTREAM_MATRIX['upload-audio'].includes('audio'), '前端音频素材->音频同理');
+  const canvas = { nodes: [node('a1', 'audio'), node('a2', 'audio')], edges: [] };
+  assert.equal(MC.canConnectNodes(canvas, 'a1', 'a2').ok, true, '前端音频->音频可连');
+  assert.equal(S.validateConnection(canvas, 'a1', 'a2').ok, true, '服务端音频->音频可连');
+});
+
+test('batch26: cycles rejected at connect time (two-node and long cycles)', () => {
+  const canvas = {
+    nodes: [node('t1', 'text'), node('t2', 'text'), node('t3', 'text')],
+    edges: [
+      { id: 'e1', source: 't1', target: 't2' },
+      { id: 'e2', source: 't2', target: 't3' },
+    ],
+  };
+  const v = S.validateConnection(canvas, 't3', 't1');
+  assert.equal(v.ok, false, '长环回边拒连');
+  assert.equal(v.reason, '不能连：会形成循环依赖');
+  const v2 = S.validateConnection(canvas, 't2', 't1');
+  assert.equal(v2.ok, false, '两节点环拒连');
+  assert.equal(v2.reason, '不能连：会形成循环依赖');
+  const { MC } = loadMC();
+  const fv = MC.canConnectNodes(canvas, 't3', 't1');
+  assert.equal(fv.ok, false, '前端长环回边拒连');
+  assert.equal(fv.reason, '不能连：会形成循环依赖');
+  const okCanvas = { nodes: canvas.nodes, edges: [{ id: 'e1', source: 't1', target: 't2' }] };
+  assert.equal(S.validateConnection(okCanvas, 't2', 't3').ok, true, '不成环的正常连线不受影响');
+});
+
+test('batch26: sanitizeCanvas drops the cycle-closing edge as illegal', () => {
+  const out = S.sanitizeCanvas({
+    nodes: [
+      { id: 't1', nodeType: 'text', title: 't1', position: { x: 0, y: 0 }, content: '{}', prompt: '', status: 'idle' },
+      { id: 't2', nodeType: 'text', title: 't2', position: { x: 400, y: 0 }, content: '{}', prompt: '', status: 'idle' },
+      { id: 't3', nodeType: 'text', title: 't3', position: { x: 800, y: 0 }, content: '{}', prompt: '', status: 'idle' },
+    ],
+    edges: [
+      { id: 'e1', source: 't1', target: 't2' },
+      { id: 'e2', source: 't2', target: 't3' },
+      { id: 'e3', source: 't3', target: 't1' },
+    ],
+    groups: [], viewport: {},
+  }, null);
+  assert.equal(out.canvas.edges.length, 2, '成环边被丢弃，前两条保留');
+  assert.ok(out.illegalEdges >= 1, '成环边计入 illegalEdges');
+});

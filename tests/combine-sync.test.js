@@ -186,5 +186,9 @@ test('前端传递拒连与服务端同源：MC.canConnectNodes 图片↔视频�
   };
   assert.equal(MC.canConnectNodes(canvas, 'i1', 'v1').ok, false);
   assert.equal(MC.canConnectNodes(canvas, 't1', 'v1').ok, true);
-  assert.equal(MC.canConnectNodes(canvas, 'i1', 't1').ok, true); // image>text 合法且非传递对
+  // batch26: t1->i1 已存在，i1->t1 构成两节点环，按 LibTV 最终实测成环拒连
+  assert.equal(MC.canConnectNodes(canvas, 'i1', 't1').ok, false);
+  assert.equal(MC.canConnectNodes(canvas, 'i1', 't1').reason, '不能连：会形成循环依赖');
+  const canvas2 = { nodes: [...canvas.nodes, { id: 't2', nodeType: 'text', title: 't2', content: '{}' }], edges: canvas.edges };
+  assert.equal(MC.canConnectNodes(canvas2, 'i1', 't2').ok, true); // image>text 合法、非传递对且不成环
 });

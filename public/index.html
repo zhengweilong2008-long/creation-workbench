@@ -739,32 +739,32 @@ var KIND_LABELS = {
 /* LibTV 网页实测校准（2026-12-05，实际拉线）：音频->图片/文本拒连、视频->图片拒连、
    视频->音频可连（提取音轨）、图片/音频/文本->分镜可连、视频->分镜拒连（最终实测 9 次全拒+菜单禁用）、合成->视频/文本/图片/音频/分镜拒连、
    合成->合成可连（成片续接）。图片->音频：网页实测能连、用户口径不能连，pending 待用户裁定，
-   暂按不能连（矩阵不含 audio）。分镜上游=文本/图片/音频；分镜产出保留图片/视频/文本。 */
+   暂按不能连（矩阵不含 audio）。分镜上游=文本/图片/音频；分镜产出保留图片/视频/文本。音频->音频可连（音色参考，最终实测）；成环在连线时拒连（最终实测两节点环与长环均拒）。 */
 var DOWNSTREAM_MATRIX = {
   text: ['image', 'video', 'audio', 'storyboard', 'text', 'model', 'compress'],
   storyboard: ['image', 'video', 'text'],
   image: ['video', 'image', 'merge', 'text', 'model', 'storyboard'],
   video: ['video', 'merge', 'text', 'audio'],
-  audio: ['video', 'merge', 'storyboard'],
+  audio: ['video', 'merge', 'storyboard', 'audio'],
   merge: ['merge'],
   account: ['image', 'video', 'audio', 'text'],
   model: ['text'],
   compress: ['text'],
   'upload-image': ['video', 'image', 'text', 'merge', 'model', 'storyboard'],
   'upload-video': ['merge', 'video', 'text'],
-  'upload-audio': ['merge', 'video', 'storyboard']
+  'upload-audio': ['merge', 'video', 'storyboard', 'audio']
 };
 var BRANCH_LABELS = {
   'video>video': '续接下一段', 'video>text': '反推描述', 'video>audio': '配音轨', 'video>merge': '拼成片',
   'image>video': '图生视频', 'image>image': '图生图', 'image>text': '看图说话', 'image>merge': '作封面', 'image>model': '看图输入',
   'text>image': '文生图', 'text>video': '文生视频', 'text>audio': '配音', 'text>storyboard': '拆分镜', 'text>text': '续写', 'text>model': '输入模型', 'text>compress': '压缩文本',
   'storyboard>image': '逐镜参考图', 'storyboard>video': '逐镜生成', 'storyboard>text': '台词',
-  'audio>video': '加音轨', 'audio>merge': '进成片音轨',
+  'audio>video': '加音轨', 'audio>merge': '进成片音轨', 'audio>audio': '音色参考',
   'account>image': '固定账号', 'account>video': '固定账号', 'account>audio': '固定账号', 'account>text': '固定账号',
   'model>text': '模型输出', 'compress>text': '压缩后',
   'upload-image>video': '图生视频', 'upload-image>image': '图生图', 'upload-image>text': '看图说话', 'upload-image>merge': '作封面', 'upload-image>model': '看图输入',
   'upload-video>merge': '拼成片', 'upload-video>video': '续接下一段', 'upload-video>text': '反推描述',
-  'upload-audio>merge': '进成片音轨', 'upload-audio>video': '加音轨'
+  'upload-audio>merge': '进成片音轨', 'upload-audio>video': '加音轨', 'upload-audio>audio': '音色参考'
 };
 function canConnectKinds(srcKind, tgtKind) {
   var list = DOWNSTREAM_MATRIX[srcKind] || [];
@@ -800,6 +800,8 @@ function canConnectNodes(canvas, srcId, tgtId) {
     if (reachableIds(canvas, srcId).has(tgtId)) return { ok: false, reason: '已经连上了：它已经是你的下游' };
     if (reachableIds(canvas, tgtId).has(srcId)) return { ok: false, reason: '已经连上了：它已经在你的上游链里' };
   }
+  /* batch 26: cycles are rejected at connect time (LibTV final measurement) */
+  if (reachableIds(canvas, tgtId).has(srcId)) return { ok: false, reason: '不能连：会形成循环依赖' };
   return { ok: true, label: BRANCH_LABELS[sk + '>' + tk] || '' };
 }
 function feedForKinds(srcKind, tgtKind) {
@@ -829,6 +831,7 @@ function feedForKinds(srcKind, tgtKind) {
     'storyboard>text': '分镜台词',
     'audio>video': '音轨',
     'audio>merge': '成片音轨',
+    'audio>audio': '上游音频（音色参考）',
     'account>image': '固定账号',
     'account>video': '固定账号',
     'account>audio': '固定账号',
@@ -3458,21 +3461,21 @@ var DOWNSTREAM_BRANCHES = {
   image: [{ type: 'video', use: '图生视频' }, { type: 'image', use: '图生图改图' }, { type: 'text', use: '看图说话' }, { type: 'merge', use: '作封面' }, { type: 'model', use: '看图输入' }, { type: 'storyboard', use: '参考定镜' }],
   text: [{ type: 'image', use: '文生图' }, { type: 'video', use: '文生视频' }, { type: 'audio', use: '配音' }, { type: 'storyboard', use: '拆镜' }, { type: 'text', use: '续写' }, { type: 'model', use: '输入模型' }, { type: 'compress', use: '压缩文本' }],
   storyboard: [{ type: 'image', use: '逐镜参考图' }, { type: 'video', use: '逐镜生成' }, { type: 'text', use: '台词' }],
-  audio: [{ type: 'video', use: '加音轨' }, { type: 'merge', use: '进成片音轨' }, { type: 'storyboard', use: '台词定镜' }],
+  audio: [{ type: 'video', use: '加音轨' }, { type: 'merge', use: '进成片音轨' }, { type: 'storyboard', use: '台词定镜' }, { type: 'audio', use: '音色参考' }],
   merge: [{ type: 'merge', use: '成片续接' }],
   account: [{ type: 'image', use: '固定账号生成' }, { type: 'video', use: '固定账号生成' }, { type: 'audio', use: '固定账号生成' }, { type: 'text', use: '固定账号生成' }],
   model: [{ type: 'text', use: '模型输出' }],
   compress: [{ type: 'text', use: '压缩后' }],
   'upload-image': [{ type: 'video', use: '图生视频' }, { type: 'image', use: '图生图改图' }, { type: 'text', use: '看图说话' }, { type: 'merge', use: '作封面' }, { type: 'model', use: '看图输入' }, { type: 'storyboard', use: '参考定镜' }],
   'upload-video': [{ type: 'merge', use: '拼成片' }, { type: 'video', use: '续接' }, { type: 'text', use: '反推描述' }],
-  'upload-audio': [{ type: 'merge', use: '进成片音轨' }, { type: 'video', use: '加音轨' }, { type: 'storyboard', use: '台词定镜' }]
+  'upload-audio': [{ type: 'merge', use: '进成片音轨' }, { type: 'video', use: '加音轨' }, { type: 'storyboard', use: '台词定镜' }, { type: 'audio', use: '音色参考' }]
 };
 var UPSTREAM_BRANCHES = {
   image: [{ type: 'image', use: '图生图参考' }, { type: 'text', use: '文生图' }, { type: 'storyboard', use: '逐镜参考图' }, { type: 'account', use: '固定账号' }],
   video: [{ type: 'text', use: '文生视频' }, { type: 'image', use: '图生视频' }, { type: 'video', use: '续接' }, { type: 'storyboard', use: '逐镜生成' }, { type: 'audio', use: '加音轨' }, { type: 'account', use: '固定账号' }],
   text: [{ type: 'text', use: '续写' }, { type: 'image', use: '看图说话' }, { type: 'storyboard', use: '台词' }, { type: 'video', use: '反推描述' }, { type: 'model', use: '模型输出' }, { type: 'compress', use: '压缩后' }, { type: 'account', use: '固定账号' }],
   storyboard: [{ type: 'text', use: '拆镜' }, { type: 'image', use: '参考定镜' }, { type: 'audio', use: '台词定镜' }],
-  audio: [{ type: 'text', use: '配音' }, { type: 'video', use: '提取音轨' }, { type: 'account', use: '固定账号' }],
+  audio: [{ type: 'text', use: '配音' }, { type: 'video', use: '提取音轨' }, { type: 'audio', use: '音色参考' }, { type: 'account', use: '固定账号' }],
   merge: [{ type: 'video', use: '成段' }, { type: 'audio', use: '成片音轨' }, { type: 'image', use: '作封面' }, { type: 'merge', use: '成片续接' }],
   account: [],
   model: [{ type: 'text', use: '输入文本' }, { type: 'image', use: '看图输入' }],
