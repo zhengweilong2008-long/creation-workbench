@@ -3250,6 +3250,7 @@ function topoOrder(ids, edges) {
 const LAYOUT_PARAMS = { originX: 60, originY: 60, hGap: 80, vGap: 40, compGap: 120, isoGap: 48, lineClear: 14, maxWidth: 1500, maxLayersPerRow: 4, rowGap: 120, targetAspect: 1.6 };
 function layeredLayout(items, edges, opts) {
 var P = Object.assign({}, LAYOUT_PARAMS, opts || {});
+if (P.cluster) items.forEach(function (u) { if (P.cluster[u.id]) u.cluster = P.cluster[u.id]; });
 var out = {};
 if (!items.length) return out;
 var byId = new Map(items.map(function (u) { return [u.id, u];}));
@@ -3277,11 +3278,15 @@ if (ra !== rb) parent.set(ra, rb);
 });
 var comps = new Map();
 linked.forEach(function (u) { var r = findRoot(u.id); if (!comps.has(r)) comps.set(r, []); comps.get(r).push(u);});
+/* stress batch: component order by smallest item id (deterministic from
+   the graph alone, so a second tidy reproduces the first exactly). */
 var compList = Array.from(comps.values()).sort(function (A, B) {
-var ay = Math.min.apply(null, A.map(function (u) { return u.y;})), by = Math.min.apply(null, B.map(function (u) { return u.y;}));
-var ax = Math.min.apply(null, A.map(function (u) { return u.x;})), bx = Math.min.apply(null, B.map(function (u) { return u.x;}));
-return (ay - by) || (ax - bx);
+var ai = A.map(function (u) { return u.id; }).sort()[0], bi = B.map(function (u) { return u.id; }).sort()[0];
+return ai < bi? -1: ai > bi? 1: 0;
 });
+/* stress sync: member order inside each component by id too, so the layout
+   is a pure function of the graph (input item order cannot leak in). */
+compList.forEach(function (comp) { comp.sort(function (a, b) { return a.id < b.id? -1: a.id > b.id? 1: 0;}); });
 function layoutComponent(comp) {
 // 最长路径分层（Kahn，环内剩余按序追加层）
 var ids = comp.map(function (u) { return u.id;});
@@ -3302,7 +3307,7 @@ var maxL = layer.size? Math.max.apply(null, Array.from(layer.values())): -1;
 ids.forEach(function (id) { if (!layer.has(id)) { maxL += 1; layer.set(id, maxL);} });
 var layers = [];
 comp.forEach(function (u) { var l = layer.get(u.id); if (!layers[l]) layers[l] = []; layers[l].push(u);});
-layers.forEach(function (col) { col.sort(function (a, b) { return (a.y - b.y) || (a.x - b.x);});});
+layers.forEach(function (col) { col.sort(function (a, b) { return a.id < b.id? -1: a.id > b.id? 1: 0;});});
 // 纵向：初始堆叠中心
 var center = new Map();
 function restack() {
@@ -3317,44 +3322,215 @@ var ns = neighbors.filter(function (n) { return center.has(n);});
 if (!ns.length) return center.get(id);
 return ns.reduce(function (s, n) { return s + center.get(n);}, 0) / ns.length;
 }
-// barycenter 两轮（正向按上游、反向按下游）减少交叉
-for (var round = 0; round < 2; round++) {
+/* stress batch: port-aware ordering. Group units carry member terminals at
+   fixed offsets from the unit center (opts.ports, built by tidyCanvas from
+   internal group layouts). Barycenters and crossing counts use effective
+   port positions (center + offset), so treating a group as one unit no
+   longer destroys ordering quality for its external wires. Without ports
+   every helper reduces to the plain center-based behavior. */
+var portList = (P.ports || []).filter(function (p) { return byId.has(p.source) && byId.has(p.target); });
+var portsBySource = new Map(), portsByTarget = new Map(), portByPair = new Map();
+portList.forEach(function (p) {
+if (!portsBySource.has(p.source)) portsBySource.set(p.source, []);
+portsBySource.get(p.source).push(p);
+if (!portsByTarget.has(p.target)) portsByTarget.set(p.target, []);
+portsByTarget.get(p.target).push(p);
+var pk = p.source + '>' + p.target;
+if (!portByPair.has(pk)) portByPair.set(pk, p);
+});
+/* stress batch: external anchors (two-level group layout). opts.anchors
+   maps an item id to {predOff, succOff}: offsets of external neighbors'
+   effective centers from this component's unit center. Anchor terms enter
+   barycenters as (component mean center + offset), aligning member
+   terminals toward their external neighbors during internal re-layout. */
+var anchorMap = P.anchors || {};
+function compMeanCenter() {
+var s = 0, c = 0;
+center.forEach(function (v) { s += v; c++; });
+return c? s / c: 0;
+}
+function baryPreds(id) {
+var sum = 0, cnt = 0, covered = {};
+(portsByTarget.get(id) || []).forEach(function (p) { covered[p.source] = true; if (center.has(p.source)) { sum += center.get(p.source) + (p.sOff || 0) - (p.tOff || 0); cnt++; } });
+preds.get(id).forEach(function (n) { if (!covered[n] && center.has(n)) { sum += center.get(n); cnt++; } });
+var anch = anchorMap[id];
+if (anch && anch.predOff && anch.predOff.length) { var mc = compMeanCenter(); anch.predOff.forEach(function (off) { sum += mc + off; cnt++; }); }
+return cnt? sum / cnt: center.get(id);
+}
+function barySuccs(id) {
+var sum = 0, cnt = 0, covered = {};
+(portsBySource.get(id) || []).forEach(function (p) { covered[p.target] = true; if (center.has(p.target)) { sum += center.get(p.target) + (p.tOff || 0) - (p.sOff || 0); cnt++; } });
+succs.get(id).forEach(function (n) { if (!covered[n] && center.has(n)) { sum += center.get(n); cnt++; } });
+var anch = anchorMap[id];
+if (anch && anch.succOff && anch.succOff.length) { var mc = compMeanCenter(); anch.succOff.forEach(function (off) { sum += mc + off; cnt++; }); }
+return cnt? sum / cnt: center.get(id);
+}
+function baryAll(id, ns) {
+var allow = {};
+(ns || []).forEach(function (n) { allow[n] = true; });
+var sum = 0, cnt = 0, covered = {};
+(portsBySource.get(id) || []).forEach(function (p) { if (allow[p.target] && center.has(p.target)) { covered[p.target] = true; sum += center.get(p.target) + (p.tOff || 0) - (p.sOff || 0); cnt++; } });
+(portsByTarget.get(id) || []).forEach(function (p) { if (allow[p.source] && center.has(p.source)) { covered[p.source] = true; sum += center.get(p.source) + (p.sOff || 0) - (p.tOff || 0); cnt++; } });
+(ns || []).forEach(function (n) { if (!covered[n] && center.has(n)) { sum += center.get(n); cnt++; } });
+var anch = anchorMap[id];
+if (anch && ((anch.predOff && anch.predOff.length) || (anch.succOff && anch.succOff.length))) {
+var mc = compMeanCenter();
+(anch.predOff || []).forEach(function (off) { sum += mc + off; cnt++; });
+(anch.succOff || []).forEach(function (off) { sum += mc + off; cnt++; });
+}
+return cnt? sum / cnt: center.get(id);
+}
+/* stress batch: cluster-aware ordering. Items sharing a cluster (group
+   members) stay contiguous within each layer: sort by cluster mean
+   barycenter first, then by member barycenter. Ungrouped items are their
+   own singleton clusters. */
+function sortLayerByBary(col, baryFn) {
+var scored = col.map(function (u, i) { return { u: u, i: i, b: baryFn(u.id) }; });
+var clusterMean = {};
+scored.forEach(function (s) {
+var k = s.u.cluster || ('solo:' + s.u.id);
+if (!clusterMean[k]) clusterMean[k] = { sum: 0, cnt: 0 };
+clusterMean[k].sum += s.b; clusterMean[k].cnt++;
+});
+Object.keys(clusterMean).forEach(function (k) { clusterMean[k] = clusterMean[k].sum / clusterMean[k].cnt; });
+scored.sort(function (a, b) {
+var ka = a.u.cluster || ('solo:' + a.u.id), kb = b.u.cluster || ('solo:' + b.u.id);
+var ra = clusterMean[ka], rb = clusterMean[kb];
+if (ra !== rb) return ra - rb;
+if (ka !== kb) return a.u.cluster? -1: 1;
+return (a.b - b.b) || (a.i - b.i);
+});
+return scored.map(function (s) { return s.u; });
+}
+function barycenterRounds() {
+for (var round = 0; round < 4; round++) {
 for (var l1 = 1; l1 < layers.length; l1++) {
-layers[l1] = layers[l1].map(function (u, i) { return { u: u, i: i, b: bary(u.id, preds.get(u.id))};})
-.sort(function (a, b) { return (a.b - b.b) || (a.i - b.i);}).map(function (x) { return x.u;});
+layers[l1] = sortLayerByBary(layers[l1], baryPreds);
 restack();
 }
 for (var l2 = layers.length - 2; l2 >= 0; l2--) {
-layers[l2] = layers[l2].map(function (u, i) { return { u: u, i: i, b: bary(u.id, succs.get(u.id))};})
-.sort(function (a, b) { return (a.b - b.b) || (a.i - b.i);}).map(function (x) { return x.u;});
+layers[l2] = sortLayerByBary(layers[l2], barySuccs);
 restack();
 }
 }
+}
+function pairCrossings(l) {
+var list = [];
+layers[l].forEach(function (u) {
+var ps = portsBySource.get(u.id) || [];
+var coveredT = {};
+ps.forEach(function (p) { coveredT[p.target] = true; if (layer.get(p.target) === l + 1) list.push([center.get(u.id) + (p.sOff || 0), center.get(p.target) + (p.tOff || 0)]); });
+succs.get(u.id).forEach(function (nx) { if (layer.get(nx) === l + 1 && !coveredT[nx]) list.push([center.get(u.id), center.get(nx)]); });
+});
+var c = 0;
+for (var i = 0; i < list.length; i++) for (var j = i + 1; j < list.length; j++) if ((list[i][0] - list[j][0]) * (list[i][1] - list[j][1]) < 0) c++;
+return c;
+}
+function totalCrossings() { var c = 0; for (var l = 0; l < layers.length - 1; l++) c += pairCrossings(l); return c; }
+function layerBlocks(col) {
+var blocks = [];
+col.forEach(function (u) {
+var key = u.cluster || ('solo:' + u.id);
+if (blocks.length && blocks[blocks.length - 1].key === key) blocks[blocks.length - 1].items.push(u);
+else blocks.push({ key: key, items: [u] });
+});
+return blocks;
+}
+function swapOptimum() {
+/* adjacent swaps operate on cluster blocks so group contiguity survives */
+for (var swapPass = 0; swapPass < 24; swapPass++) {
+var improved = false;
+for (var sl = 0; sl < layers.length; sl++) {
+var blocks = layerBlocks(layers[sl]);
+for (var bi = 0; bi + 1 < blocks.length; bi++) {
+var beforeC = totalCrossings();
+var nb = blocks.slice();
+var tB = nb[bi]; nb[bi] = nb[bi + 1]; nb[bi + 1] = tB;
+var savedCol = layers[sl];
+layers[sl] = nb.reduce(function (acc, b) { return acc.concat(b.items); }, []);
+restack();
+var afterC = totalCrossings();
+if (afterC < beforeC) { improved = true; blocks = nb; }
+else { layers[sl] = savedCol; restack(); }
+}
+}
+if (!improved) break;
+}
+}
+function orderSignature() { return layers.map(function (col) { return col.map(function (u) { return u.id; }).join(','); }).join('|'); }
+/* stress batch: iterate ordering to a fixed point so tidy is idempotent (a
+   second tidy starts at the fixed-point order and reproduces it exactly).
+   Cycle-safe: on a repeated signature restore the lowest-crossing order
+   visited (ties broken by signature), which a rerun reaches again. */
+var seenSigs = {};
+var bestSig = orderSignature(), bestCross = totalCrossings(), bestOrder = layers.map(function (col) { return col.slice(); });
+seenSigs[bestSig] = true;
+for (var outer = 0; outer < 16; outer++) {
+var sigBefore = orderSignature();
+barycenterRounds();
+swapOptimum();
+restack();
+var sigAfter = orderSignature();
+var cr = totalCrossings();
+if (cr < bestCross || (cr === bestCross && sigAfter < bestSig)) { bestCross = cr; bestSig = sigAfter; bestOrder = layers.map(function (col) { return col.slice(); }); }
+if (sigAfter === sigBefore) break;
+if (seenSigs[sigAfter]) { layers = bestOrder.map(function (col) { return col.slice(); }); restack(); break; }
+seenSigs[sigAfter] = true;
+}
 // 坐标松弛：desired = 邻居中心均值；层内约束保持顺序与 vGap，并整体对齐 desired 中心
 function constrainLayer(col, desired) {
+/* stress batch: forward-only priority spacing. The previous forward+backward
+   passes plus mean re-alignment coupled with the barycenter update into a
+   linear drift (centers walked ~17k per 600 relax iterations on some
+   graphs). Anchoring the first node at its desired center and only pushing
+   later nodes down keeps every update a contraction toward neighbor means. */
 var tops = col.map(function (u) { return desired.get(u.id) - u.h / 2;});
-var i;
-for (i = 1; i < col.length; i++) tops[i] = Math.max(tops[i], tops[i - 1] + col[i - 1].h + P.vGap);
-for (i = col.length - 2; i >= 0; i--) tops[i] = Math.min(tops[i], tops[i + 1] - P.vGap - col[i].h);
-var want = col.reduce(function (s, u) { return s + desired.get(u.id);}, 0) / col.length;
-var got = col.reduce(function (s, u, j) { return s + tops[j] + u.h / 2;}, 0) / col.length;
-var shift = want - got;
-col.forEach(function (u, j) { center.set(u.id, tops[j] + shift + u.h / 2);});
+for (var i = 1; i < col.length; i++) tops[i] = Math.max(tops[i], tops[i - 1] + col[i - 1].h + P.vGap);
+col.forEach(function (u, j) { center.set(u.id, tops[j] + u.h / 2);});
 }
 var desired = new Map(center);
+var maxLayerSpread = 0;
+layers.forEach(function (col) {
+var sp = col.reduce(function (s, u) { return s + u.h;}, 0) + P.vGap * Math.max(0, col.length - 1);
+if (sp > maxLayerSpread) maxLayerSpread = sp;
+});
+function centerRange(map) {
+var mn = 1e18, mx = -1e18;
+map.forEach(function (v) { if (v < mn) mn = v; if (v > mx) mx = v; });
+return mx - mn;
+}
+function restoreCenters(snap) {
+center.clear();
+snap.forEach(function (v, k) { center.set(k, v); });
+}
 function relaxCenters(n, pinned) {
+/* stress batch: divergence guard. Legit centers stay within the entry range
+   plus one layer spread; if iteration ever walks past that, restore the
+   tightest snapshot seen and stop (deterministic, keeps tidy idempotent). */
+var cap = centerRange(center) + maxLayerSpread + 1000;
+var best = new Map(center), bestRange = centerRange(center);
 for (var it = 0; it < n; it++) {
 var before = new Map(center);
+var clusterMean = {};
+comp.forEach(function (u) { if (u.cluster) { if (!clusterMean[u.cluster]) clusterMean[u.cluster] = { sum: 0, cnt: 0 }; clusterMean[u.cluster].sum += center.get(u.id); clusterMean[u.cluster].cnt++; } });
+Object.keys(clusterMean).forEach(function (k) { clusterMean[k] = clusterMean[k].sum / clusterMean[k].cnt; });
 layers.forEach(function (col) {
 col.forEach(function (u) {
 var ns = preds.get(u.id).concat(succs.get(u.id)).filter(function (n) { return !(pinned && pinned.has(n) && layer.get(n) > layer.get(u.id));});
 var cur = center.get(u.id);
-desired.set(u.id, (pinned && pinned.has(u.id))? cur: (ns.length? cur + (bary(u.id, ns) - cur) * 0.5: cur));
+if (pinned && pinned.has(u.id)) { desired.set(u.id, cur); return; }
+var base = ns.length? cur + (baryAll(u.id, ns) - cur) * 0.5: cur;
+/* cluster pull: group members also drift toward their band center so the
+   derived group frame stays tight across layers */
+desired.set(u.id, u.cluster? base + (clusterMean[u.cluster] - base) * 0.25: base);
 });
 constrainLayer(col, desired);
 });
 var maxDelta = 0;
 comp.forEach(function (u) { maxDelta = Math.max(maxDelta, Math.abs(center.get(u.id) - before.get(u.id)));});
+var rng = centerRange(center);
+if (rng < bestRange) { bestRange = rng; best = new Map(center); }
+if (rng > cap) { restoreCenters(best); break; }
 if (maxDelta < 0.05) break;
 }
 }
@@ -3377,7 +3553,8 @@ row.forEach(function (l) { layers[l].forEach(function (u) { mn = Math.min(mn, ce
 return mx - mn;
 }
 var rows;
-if (layers.length <= P.maxLayersPerRow) {
+var singleRowW = layerW.reduce(function (sum, w) { return sum + w; }, 0) + P.hGap * Math.max(0, layers.length - 1);
+if (singleRowW <= P.maxWidth) {
 rows = [layers.map(function (col, l) { return l;})];
 } else {
 var bestK = P.maxLayersPerRow, bestScore = Infinity;
@@ -3419,9 +3596,11 @@ function finalRect(u, offs) { return { x: u._lx, y: center.get(u.id) - u.h / 2 +
 // 与第十六批连线几何一致的采样：分离走三次曲线，重叠/反向/跨行走经纵向间隙的绕行折线
 function wirePts(s, t, offs) {
 var sr = finalRect(s, offs), tr = finalRect(t, offs);
+var port = portByPair.get(s.id + '>' + t.id);
+var sOff = port? (port.sOff || 0): 0, tOff = port? (port.tOff || 0): 0;
 var sRight = (tr.x + tr.w / 2) >= (sr.x + sr.w / 2);
-var a = { x: sRight? sr.x + sr.w: sr.x, y: sr.y + sr.h / 2};
-var b = { x: sRight? tr.x: tr.x + tr.w, y: tr.y + tr.h / 2};
+var a = { x: sRight? sr.x + sr.w: sr.x, y: sr.y + sr.h / 2 + sOff};
+var b = { x: sRight? tr.x: tr.x + tr.w, y: tr.y + tr.h / 2 + tOff};
 var dirA = sRight? 1: -1, dirB = -dirA;
 var separated = dirA > 0? (b.x > a.x + 20): (b.x < a.x - 20);
 var pts = [];
@@ -3446,7 +3625,7 @@ for (var ci = 0; ci < cands.length; ci++) { if (hC(cands[ci]) && vC(ex1, a.y, ca
 var raw = [a, { x: a.x + dirA * 48, y: a.y}, { x: a.x + dirA * 48, y: gy}, { x: b.x + dirB * 48, y: gy}, { x: b.x + dirB * 48, y: b.y}, b];
 for (var k = 1; k < raw.length; k++) {
 var l0 = raw[k - 1], l1 = raw[k];
-var steps = Math.max(1, Math.ceil(Math.hypot(l1.x - l0.x, l1.y - l0.y) / 6));
+var steps = Math.max(1, Math.ceil(Math.hypot(l1.x - l0.x, l1.y - l0.y) / 8));
 for (var j = (k === 1? 0: 1); j <= steps; j++) pts.push({ x: l0.x + (l1.x - l0.x) * j / steps, y: l0.y + (l1.y - l0.y) * j / steps});
 }
 }
@@ -3463,7 +3642,7 @@ return best.y;
 // 长线与跨行线避让：按最终位置采样连线，压到节点时纵向让位后重约束该层；返回是否仍有冲突
 function avoidPasses() {
 var nudged = new Set();
-for (var pass = 0; pass < 10; pass++) {
+for (var pass = 0; pass < 6; pass++) {
 var offsNow = rowOffsets().offs;
 var conflict = null;
 for (var ei = 0; ei < comp.length && !conflict; ei++) {
@@ -3474,7 +3653,10 @@ var t = byId.get(outs[oi]);
 if (!t || !layer.has(t.id)) continue;
 var crossRow = rowOfLayer.get(layer.get(t.id)) !== rowOfLayer.get(layer.get(s.id));
 if (layer.get(t.id) - layer.get(s.id) < 2 && !crossRow) continue;
-var pts = wirePts(s, t, offsNow);
+var srB = finalRect(s, offsNow), trB = finalRect(t, offsNow);
+var pbx1 = Math.min(srB.x, trB.x) - 60, pbx2 = Math.max(srB.x + srB.w, trB.x + trB.w) + 60;
+var pby1 = Math.min(srB.y, trB.y) - 60, pby2 = Math.max(srB.y + srB.h, trB.y + trB.h) + 60;
+var pts = null;
 for (var mi = 0; mi < comp.length; mi++) {
 var m = comp[mi];
 if (m.id === s.id || m.id === t.id) continue;
@@ -3482,6 +3664,8 @@ var ml = layer.get(m.id);
 if (!crossRow && (ml <= layer.get(s.id) || ml >= layer.get(t.id))) continue;
 var mr = finalRect(m, offsNow);
 var rect = { x: mr.x - P.lineClear, y: mr.y - P.lineClear, w: mr.w + P.lineClear * 2, h: mr.h + P.lineClear * 2};
+if (rect.x > pbx2 || rect.x + rect.w < pbx1 || rect.y > pby2 || rect.y + rect.h < pby1) continue;
+if (!pts) pts = wirePts(s, t, offsNow);
 if (ptsHitRect(pts, rect)) { conflict = { m: m, pts: pts}; break;}
 }
 }
@@ -3513,7 +3697,10 @@ var t = byId.get(outs[oi]);
 if (!t || !layer.has(t.id)) continue;
 var crossRow = rowOfLayer.get(layer.get(t.id)) !== rowOfLayer.get(layer.get(s.id));
 if (layer.get(t.id) - layer.get(s.id) < 2 && !crossRow) continue;
-var pts = wirePts(s, t, offsNow);
+var srB = finalRect(s, offsNow), trB = finalRect(t, offsNow);
+var pbx1 = Math.min(srB.x, trB.x) - 60, pbx2 = Math.max(srB.x + srB.w, trB.x + trB.w) + 60;
+var pby1 = Math.min(srB.y, trB.y) - 60, pby2 = Math.max(srB.y + srB.h, trB.y + trB.h) + 60;
+var pts = null;
 for (var mi = 0; mi < comp.length; mi++) {
 var m = comp[mi];
 if (m.id === s.id || m.id === t.id) continue;
@@ -3521,6 +3708,8 @@ var ml = layer.get(m.id);
 if (!crossRow && (ml <= layer.get(s.id) || ml >= layer.get(t.id))) continue;
 var mr = finalRect(m, offsNow);
 var rect = { x: mr.x - P.lineClear, y: mr.y - P.lineClear, w: mr.w + P.lineClear * 2, h: mr.h + P.lineClear * 2};
+if (rect.x > pbx2 || rect.x + rect.w < pbx1 || rect.y > pby2 || rect.y + rect.h < pby1) continue;
+if (!pts) pts = wirePts(s, t, offsNow);
 if (ptsHitRect(pts, rect)) return { m: m, pts: pts};
 }
 }
@@ -3528,12 +3717,16 @@ if (ptsHitRect(pts, rect)) return { m: m, pts: pts};
 return null;
 }
 var pinnedNodes = new Set();
-for (var round2 = 0; round2 < 8; round2++) {
-relaxCenters(600, pinnedNodes);
+var preRound2 = new Map(center);
+var round2Cap = centerRange(center) + maxLayerSpread + 1000;
+for (var round2 = 0; round2 < 5; round2++) {
+relaxCenters(240, pinnedNodes);
 if (!findConflict()) break;
 avoidPasses().forEach(function (id) { pinnedNodes.add(id);});
+if (centerRange(center) > round2Cap) { restoreCenters(preRound2); break; }
 }
-if (findConflict()) avoidPasses();
+if (centerRange(center) <= round2Cap && findConflict()) avoidPasses();
+if (centerRange(center) > round2Cap) restoreCenters(preRound2);
 var roFinal = rowOffsets();
 comp.forEach(function (u) { u._ly = center.get(u.id) - u.h / 2 + roFinal.offs[rowOfLayer.get(layer.get(u.id))];});
 return roFinal.height;
@@ -3546,8 +3739,8 @@ bandY += h + P.compGap;
 });
 if (isolated.length) {
 var ix = P.originX, iy = bandY, isoRowH = 0;
-isolated.slice().sort(function (a, b) { return (a.y - b.y) || (a.x - b.x);}).forEach(function (u) {
-if (ix > P.originX && ix + u.w - P.originX > P.maxWidth) { ix = P.originX; iy += isoRowH + P.vGap; isoRowH = 0;}
+isolated.slice().sort(function (a, b) { return a.id < b.id? -1: a.id > b.id? 1: 0;}).forEach(function (u) {
+if (ix > P.originX && ix + u.w - P.originX > (P.isoMaxWidth || P.maxWidth)) { ix = P.originX; iy += isoRowH + P.vGap; isoRowH = 0;}
 out[u.id] = { x: Math.round(ix), y: Math.round(iy)};
 ix += u.w + P.isoGap;
 isoRowH = Math.max(isoRowH, u.h);
@@ -3556,53 +3749,138 @@ isoRowH = Math.max(isoRowH, u.h);
 items.forEach(function (u) { delete u._lx; delete u._ly;});
 return out;
 }
+
 function autoLayoutCanvas(canvas) {
   const nodes = canvas.nodes || [];
   if (!nodes.length) return 0;
+  const edges = canvas.edges || [];
   const groups = (canvas.groups || []).filter((g) => (g.memberIds || []).length >= 2);
-  const groupOf = new Map();
-  groups.forEach((g) => (g.memberIds || []).forEach((id) => groupOf.set(id, g.id)));
-  const units = [];
-  const nodeUnit = new Map();
-  for (const n of nodes) {
-    if (groupOf.has(n.id)) continue;
-    const unit = {
-      id: n.id, node: n,
-      w: (n.size && n.size.width) || 300, h: ((n.size && n.size.height) || 200) + 24,
-      x: n.position.x, y: n.position.y,
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const memberGroup = {};
+  groups.forEach((g) => (g.memberIds || []).forEach((id) => { if (byId.has(id)) memberGroup[id] = g.id; }));
+  function sizeOf(n) {
+    const s = n.size || NODE_DEFAULT_SIZE[n.nodeType] || { width: 300, height: 200 };
+    return { w: s.width, h: s.height + 24 };
+  }
+  // stress batch (demo sync): node-level layered layout (members interleaved
+  // per layer, cluster-contiguous), then group compaction with external
+  // anchors; foreign nodes step aside with minimal deterministic displacement.
+  // Every phase is a deterministic function of the graph, so tidy is idempotent.
+  const items = nodes.map((n) => {
+    const sz = sizeOf(n);
+    return { id: n.id, kind: n.nodeType, w: sz.w, h: sz.h, x: n.position.x, y: n.position.y };
+  });
+  const pos = layeredLayout(items, edges, { cluster: memberGroup });
+  function rectAt(id, p) {
+    const sz = sizeOf(byId.get(id));
+    return { id, x: p.x, y: p.y, w: sz.w, h: sz.h };
+  }
+  function centerYOf(id, p) { const r = rectAt(id, p); return r.y + r.h / 2; }
+  const placedBlocks = [];
+  const finalPos = {};
+  nodes.forEach((n) => { finalPos[n.id] = pos[n.id] || { x: n.position.x, y: n.position.y }; });
+  const sortedGroups = groups.slice().sort((a, b) => (a.id < b.id ? -1 : 1));
+  sortedGroups.forEach((g) => {
+    const members = (g.memberIds || []).filter((id) => byId.has(id)).map((id) => byId.get(id));
+    if (members.length < 2) return;
+    const ids = {};
+    members.forEach((n) => { ids[n.id] = true; });
+    let centroidY = 0, centroidX = 0;
+    members.forEach((n) => {
+      const r = rectAt(n.id, pos[n.id]);
+      centroidX += r.x + r.w / 2; centroidY += r.y + r.h / 2;
+    });
+    centroidX /= members.length; centroidY /= members.length;
+    const anchors = {};
+    edges.forEach((e) => {
+      if (ids[e.source] && !ids[e.target] && pos[e.target]) {
+        if (!anchors[e.source]) anchors[e.source] = { predOff: [], succOff: [] };
+        anchors[e.source].succOff.push(centerYOf(e.target, pos[e.target]) - centroidY);
+      }
+      if (ids[e.target] && !ids[e.source] && pos[e.source]) {
+        if (!anchors[e.target]) anchors[e.target] = { predOff: [], succOff: [] };
+        anchors[e.target].predOff.push(centerYOf(e.source, pos[e.source]) - centroidY);
+      }
+    });
+    const internal = edges.filter((e) => ids[e.source] && ids[e.target]);
+    const mItems = members.map((n) => {
+      const sz = sizeOf(n);
+      return { id: n.id, kind: n.nodeType, w: sz.w, h: sz.h, x: pos[n.id].x, y: pos[n.id].y };
+    });
+    const lp = layeredLayout(mItems, internal, { originX: 0, originY: 0, anchors, hGap: 48, vGap: 28 });
+    let minX = 1e18, minY = 1e18, maxX = -1e18, maxY = -1e18;
+    members.forEach((n) => {
+      const r = rectAt(n.id, lp[n.id]);
+      minX = Math.min(minX, r.x); minY = Math.min(minY, r.y);
+      maxX = Math.max(maxX, r.x + r.w); maxY = Math.max(maxY, r.y + r.h);
+    });
+    const p = clampNum(g.pad, 8, 160, 18);
+    const frame = {
+      x: Math.round(minX - p), y: Math.round(minY - p - 20),
+      width: Math.round((maxX - minX) + p * 2), height: Math.round((maxY - minY) + p * 2 + 20),
     };
-    units.push(unit); nodeUnit.set(n.id, unit.id);
-  }
-  for (const g of groups) {
-    const frame = groupFrameFromMembers(canvas, g.memberIds, g.pad);
-    if (!frame) continue;
-    units.push({ id: g.id, group: g, frame, w: frame.width, h: frame.height, x: frame.x, y: frame.y });
-    (g.memberIds || []).forEach((id) => nodeUnit.set(id, g.id));
-  }
-  const unitEdges = [];
-  for (const e of canvas.edges || []) {
-    const su = nodeUnit.get(e.source), tu = nodeUnit.get(e.target);
-    if (su && tu && su !== tu) unitEdges.push({ source: su, target: tu });
-  }
-  const pos = layeredLayout(units, unitEdges);
-  for (const unit of units) {
-    const p = pos[unit.id];
-    if (!p) continue;
-    if (unit.node) {
-      unit.node.position = { x: p.x, y: p.y };
-    } else if (unit.group) {
-      const dx = p.x - unit.frame.x, dy = p.y - unit.frame.y;
-      (unit.group.memberIds || []).forEach((id) => {
-        const member = nodes.find((n) => n.id === id);
-        if (member) member.position = { x: member.position.x + dx, y: member.position.y + dy };
-      });
-      unit.group.frame = groupFrameFromMembers(canvas, unit.group.memberIds, unit.group.pad);
+    const block = { gid: g.id, x: Math.round(centroidX - frame.width / 2), y: Math.round(centroidY - frame.height / 2), w: frame.width, h: frame.height };
+    if (block.w < 1500) block.x = Math.max(0, Math.min(block.x, 1500 - block.w));
+    else block.x = Math.max(0, block.x);
+    let guard = 0;
+    while (guard++ < 40) {
+      let hit = null;
+      for (let bi = 0; bi < placedBlocks.length; bi++) {
+        const b = placedBlocks[bi];
+        if (block.x < b.x + b.w + 8 && b.x < block.x + block.w + 8 && block.y < b.y + b.h + 8 && b.y < block.y + block.h + 8) { hit = b; break; }
+      }
+      if (!hit) break;
+      block.y = hit.y + hit.h + 8;
     }
+    placedBlocks.push(block);
+    const dx = block.x - frame.x, dy = block.y - frame.y;
+    members.forEach((n) => { finalPos[n.id] = { x: Math.round(lp[n.id].x + dx), y: Math.round(lp[n.id].y + dy) }; });
+  });
+  function overlapsBlock(r, b) {
+    return r.x < b.x + b.w + 4 && b.x < r.x + r.w + 4 && r.y < b.y + b.h + 4 && b.y < r.y + r.h + 4;
   }
+  function rectFree(r, selfId) {
+    for (let bi = 0; bi < placedBlocks.length; bi++) if (overlapsBlock(r, placedBlocks[bi])) return false;
+    for (let ni = 0; ni < nodes.length; ni++) {
+      const n = nodes[ni];
+      if (n.id === selfId || memberGroup[n.id]) continue;
+      const o = rectAt(n.id, finalPos[n.id]);
+      if (r.x < o.x + o.w + 4 && o.x < r.x + r.w + 4 && r.y < o.y + o.h + 4 && o.y < r.y + r.h + 4) return false;
+    }
+    return true;
+  }
+  const foreign = nodes.filter((n) => !memberGroup[n.id]).sort((a, b) => (a.id < b.id ? -1 : 1));
+  foreign.forEach((n) => {
+    const r = rectAt(n.id, finalPos[n.id]);
+    let blocking = null;
+    for (let bi = 0; bi < placedBlocks.length; bi++) if (overlapsBlock(r, placedBlocks[bi])) { blocking = placedBlocks[bi]; break; }
+    if (!blocking) return;
+    const candidates = [
+      { x: r.x, y: blocking.y + blocking.h + 8 },
+      { x: r.x, y: blocking.y - r.h - 8 },
+      { x: blocking.x - r.w - 8, y: r.y },
+      { x: blocking.x + blocking.w + 8, y: r.y },
+    ];
+    let placed = false;
+    for (let ci = 0; ci < candidates.length && !placed; ci++) {
+      const cand = { id: n.id, x: candidates[ci].x, y: candidates[ci].y, w: r.w, h: r.h };
+      if (cand.x < 0 || cand.x + cand.w > 1500) continue;
+      if (rectFree(cand, n.id)) { finalPos[n.id] = { x: cand.x, y: cand.y }; placed = true; }
+    }
+    const scanCols = [r.x, 0, 1500 - r.w];
+    for (let colI = 0; colI < scanCols.length && !placed; colI++) {
+      const sx = Math.max(0, Math.min(scanCols[colI], 1500 - r.w));
+      for (let step = 0; step < 90 && !placed; step++) {
+        const cand2 = { id: n.id, x: sx, y: blocking.y + blocking.h + 8 + step * 60, w: r.w, h: r.h };
+        if (rectFree(cand2, n.id)) { finalPos[n.id] = { x: cand2.x, y: cand2.y }; placed = true; }
+      }
+    }
+  });
+  nodes.forEach((n) => { if (finalPos[n.id]) n.position = { x: finalPos[n.id].x, y: finalPos[n.id].y }; });
+  sortedGroups.forEach((g) => { g.frame = groupFrameFromMembers(canvas, g.memberIds, g.pad); });
   return nodes.length;
 }
 
-// api 大脑的有效配置：baseUrl/model 取大脑项（muse-api 兼容旧 env MUSE_API_BASE / MUSE_API_MODEL 兜底），密钥只从 credentialRef 对应 env 读
 function plannerApiConfig(planner, env) {
   const e = env || process.env;
   let baseUrl = (planner.baseUrl || '').replace(/\/$/, '');

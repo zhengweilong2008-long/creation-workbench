@@ -74,7 +74,7 @@ test('zhipuVideo: data URL reference image is sent as image_url', async () => {
   assert.ok(bodies[0].image_url.startsWith('data:image/png;base64,'), 'image_url 带 data URL');
 });
 
-test('autoLayoutCanvas: branches banded, isolated below, groups move as units, no overlap', () => {
+test('autoLayoutCanvas: branches banded, isolated below, groups compacted, no overlap', () => {
   const canvas = {
     nodes: [
       node('a1', 'text', { position: { x: 500, y: 500 } }),
@@ -97,16 +97,27 @@ test('autoLayoutCanvas: branches banded, isolated below, groups move as units, n
     groups: [{ id: 'grp1', name: '组', color: 'blue', memberIds: ['g1', 'g2'], pad: 18, frame: null }],
     viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {},
   };
-  const relBefore = { dx: 2100 - 2000, dy: 2200 - 2000 };
   const count = S.autoLayoutCanvas(canvas);
   assert.equal(count, 9);
   const byId = new Map(canvas.nodes.map((n) => [n.id, n]));
   assert.ok(byId.get('a2').position.x > byId.get('a1').position.x, 'a2 在 a1 右侧层');
   assert.ok(byId.get('a3').position.x > byId.get('a2').position.x, 'a3 在 a2 右侧层');
   assert.ok(byId.get('after').position.x > byId.get('g2').position.x, '合成在组右侧');
-  const g1 = byId.get('g1').position, g2 = byId.get('g2').position;
-  assert.equal(g2.x - g1.x, relBefore.dx, '组内相对 x 不变');
-  assert.equal(g2.y - g1.y, relBefore.dy, '组内相对 y 不变');
+  // stress batch: group members are re-laid out internally and gathered into
+  // a compact block; the frame wraps exactly the members and no foreign node
+  const grp = canvas.groups[0];
+  assert.ok(grp.frame && grp.frame.width > 0, '组框已重算');
+  ['g1', 'g2'].forEach((id) => {
+    const n = byId.get(id);
+    assert.ok(n.position.x >= grp.frame.x && n.position.y >= grp.frame.y, id + ' 在组框内');
+    assert.ok(n.position.x + n.size.width <= grp.frame.x + grp.frame.width, id + ' 右缘在组框内');
+    assert.ok(n.position.y + n.size.height + 24 <= grp.frame.y + grp.frame.height, id + ' 下缘在组框内');
+  });
+  canvas.nodes.filter((n) => !['g1', 'g2'].includes(n.id)).forEach((n) => {
+    const inside = n.position.x < grp.frame.x + grp.frame.width && grp.frame.x < n.position.x + n.size.width
+      && n.position.y < grp.frame.y + grp.frame.height && grp.frame.y < n.position.y + n.size.height + 24;
+    assert.equal(inside, false, n.id + ' 不在组框内');
+  });
   const linkedBottom = Math.max(...['a1', 'a2', 'a3', 'b1', 'b2', 'g1', 'g2', 'after'].map((id) => byId.get(id).position.y + byId.get(id).size.height));
   assert.ok(byId.get('iso').position.y >= linkedBottom, '孤立节点在下方');
   const rects = canvas.nodes.map((n) => ({ id: n.id, x: n.position.x, y: n.position.y, w: n.size.width, h: n.size.height + 24 }));
