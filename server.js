@@ -57,9 +57,9 @@ const ASSET_MAX_BYTES = 8 * 1024 * 1024;
 // 上下游分支矩阵（成片管线）：源类型 -> 合法下游类型。upload 按媒体类型另算。
 // 分支用途：视频->视频=续接（喂尾帧）、视频->文本=反推、图片->视频=图生视频、视频/音频->合成=拼成片。
 const CONNECTION_MATRIX = {
-  text: ['image', 'video', 'audio', 'storyboard', 'text'],
+  text: ['image', 'video', 'audio', 'storyboard', 'text', 'model', 'compress'],
   storyboard: ['image', 'video', 'text'],
-  image: ['video', 'image', 'compose', 'text'],
+  image: ['video', 'image', 'compose', 'text', 'model'],
   video: ['video', 'text', 'audio', 'compose'],
   audio: ['video', 'compose'],
   compose: [],
@@ -69,17 +69,18 @@ const CONNECTION_MATRIX = {
   upload: [],
 };
 const UPLOAD_DOWNSTREAM = {
-  image: ['video', 'image', 'text', 'compose'],
+  image: ['video', 'image', 'text', 'compose', 'model'],
   video: ['compose', 'video', 'text'],
   audio: ['compose', 'video'],
 };
 const BRANCH_LABELS = {
   'video>video': '续接下一段', 'video>text': '反推描述', 'video>audio': '配音轨', 'video>compose': '拼成片',
-  'image>video': '图生视频', 'image>image': '图生图', 'image>text': '看图说话', 'image>compose': '作封面',
-  'text>image': '文生图', 'text>video': '文生视频', 'text>audio': '配音', 'text>storyboard': '拆分镜', 'text>text': '续写',
+  'image>video': '图生视频', 'image>image': '图生图', 'image>text': '看图说话', 'image>compose': '作封面', 'image>model': '看图输入',
+  'text>image': '文生图', 'text>video': '文生视频', 'text>audio': '配音', 'text>storyboard': '拆分镜', 'text>text': '续写', 'text>model': '输入模型', 'text>compress': '压缩文本',
   'storyboard>image': '逐镜参考图', 'storyboard>video': '逐镜生成', 'storyboard>text': '台词',
   'audio>video': '加音轨', 'audio>compose': '进成片音轨',
   'account>image': '固定账号', 'account>video': '固定账号', 'account>audio': '固定账号', 'account>text': '固定账号',
+  'model>text': '模型输出', 'compress>text': '压缩后',
 };
 const PLATFORMS = ['muse', 'doubao', 'dreamina', 'zhipu', 'deepseek', 'kaggle', 'modelscope', 'colab', 'other'];
 const PROVIDERS = ['deepseek', 'zhipu', 'openai', 'anthropic', 'muse', 'dreamina'];
@@ -260,7 +261,7 @@ function seedJobs() {
 }
 
 function seedAssets() {
-  return { assets: [], folders: [], tags: [], historyStars: {}, counters: {} };
+  return { assets: [], folders: [], tags: [], historyStars: {}, historyDeleted: {}, counters: {} };
 }
 
 const SEEDS = { accounts: seedAccounts, models: seedModels, jobs: seedJobs, assets: seedAssets };
@@ -353,6 +354,23 @@ function projectProgress(canvas) {
   return { segmentsDone: done, segmentsTotal: videos.length, composeStatus };
 }
 
+function computeTextThumb(canvas) {
+  const nodes = (canvas && canvas.nodes) || [];
+  for (const n of nodes) {
+    if (n.result && !['image', 'video', 'compose', 'upload'].includes(n.nodeType)) return String(n.result).slice(0, 80);
+  }
+  for (const n of nodes) {
+    if (n.nodeType === 'storyboard') {
+      const d = parseContent(n).description;
+      if (d) return String(d).slice(0, 80);
+    }
+  }
+  for (const n of nodes) {
+    if (n.prompt) return String(n.prompt).slice(0, 80);
+  }
+  return null;
+}
+
 function publicProject(store, project) {
   const canvas = store.load('canvas:' + project.id, seedCanvas());
   return {
@@ -360,6 +378,8 @@ function publicProject(store, project) {
     createdAt: project.createdAt, updatedAt: project.updatedAt,
     cover: computeCover(canvas) || project.cover || null,
     progress: projectProgress(canvas),
+    nodeCount: ((canvas && canvas.nodes) || []).length,
+    textThumb: computeTextThumb(canvas),
   };
 }
 
@@ -428,9 +448,9 @@ function upstreamText(canvas, nodeId) {
 
 function upstreamImage(canvas, nodeId) {
   for (const n of upstreamNodes(canvas, nodeId)) {
-    if (n.nodeType === 'image') {
+    if (nodeMediaType(n) === 'image') {
       const c = parseContent(n);
-      const url = n.result || c.imageUrl || c.imageDataUrl || null;
+      const url = n.result || c.url || c.imageUrl || c.imageDataUrl || null;
       if (url) return url;
     }
     if (n.nodeType === 'storyboard') {
@@ -1003,6 +1023,7 @@ function loadAssetsData(storeArg) {
   if (!Array.isArray(data.folders)) data.folders = [];
   if (!Array.isArray(data.tags)) data.tags = [];
   if (!data.historyStars || typeof data.historyStars !== 'object') data.historyStars = {};
+  if (!data.historyDeleted || typeof data.historyDeleted !== 'object') data.historyDeleted = {};
   data.counters = data.counters || {};
   return data;
 }
@@ -1149,16 +1170,17 @@ function collectHistory(storeArg) {
     for (const node of canvas.nodes || []) {
       if (!node.result || node.nodeType === 'upload') continue;
       if (node.status && node.status !== 'success') continue;
+      const key = historyKey(project.id, node.id);
+      if (assetsData.historyDeleted[key]) continue;
       const type = historyTypeOfNode(node);
-      const job = latestJobByNode.get(historyKey(project.id, node.id));
+      const job = latestJobByNode.get(key);
       const content = parseContent(node);
       const time = node.generatedAt || (content.genAt ? new Date(content.genAt).toISOString() : null)
         || (job && job.updatedAt) || node.updatedAt || project.updatedAt || project.createdAt || nowIso();
-      const key = historyKey(project.id, node.id);
       seen.add(key);
       items.push({
         id: key, projectId: project.id, pid: project.id, projectName: project.name,
-        nodeId: node.id, title: node.title || '未命名节点', nodeType: node.nodeType,
+        nodeId: node.id, title: node.title || '未命名节点', nodeType: node.nodeType, nodeExists: true,
         type, mediaKind: node.nodeType === 'compose' ? 'merge' : type, kind: type === 'text' ? 'text' : 'media',
         result: node.result, url: node.result, resultUrl: node.result,
         time, createdAt: time, updatedAt: time,
@@ -1172,12 +1194,13 @@ function collectHistory(storeArg) {
   for (const job of jobs) {
     if (job.status !== 'success' || !job.result || !String(job.result).includes('/api/outputs/film_')) continue;
     const key = historyKey(job.projectId, job.nodeId);
-    if (seen.has(key)) continue;
+    if (seen.has(key) || assetsData.historyDeleted[key]) continue;
+    seen.add(key);
     const project = (projectsData.projects || []).find((p) => p.id === job.projectId);
     const time = job.updatedAt || job.createdAt || nowIso();
     items.push({
       id: key, projectId: job.projectId, pid: job.projectId, projectName: project ? project.name : '已删除项目',
-      nodeId: job.nodeId, title: '成片', nodeType: 'compose', type: 'video', mediaKind: 'merge', kind: 'media',
+      nodeId: job.nodeId, title: '成片', nodeType: 'compose', nodeExists: false, type: 'video', mediaKind: 'merge', kind: 'media',
       result: job.result, url: job.result, resultUrl: job.result, time, createdAt: time, updatedAt: time,
       star: assetsData.historyStars[key] === true, durationSec: null, status: 'success',
     });
@@ -1208,13 +1231,33 @@ function filterHistoryItems(items, filters) {
   });
 }
 
+function hasFilmHistoryJob(storeArg, projectId, nodeId) {
+  const st = storeArg || store;
+  const jobs = st.load('jobs', seedJobs()).jobs || [];
+  return jobs.some((job) => job.status === 'success' && job.projectId === projectId && job.nodeId === nodeId
+    && job.result && String(job.result).includes('/api/outputs/film_'));
+}
+
+function clearHistoryDeleted(storeArg, projectId, nodeId) {
+  const st = storeArg || store;
+  const data = loadAssetsData(st);
+  const key = historyKey(projectId, nodeId);
+  if (data.historyDeleted[key]) {
+    delete data.historyDeleted[key];
+    st.save('assets', data);
+  }
+}
+
 function setHistoryStar(storeArg, projectId, nodeId, star) {
   const st = storeArg || store;
   const pid = resolveProjectId(st, projectId);
   const canvas = loadCanvasOf(st, pid);
-  if (!findNode(canvas, nodeId)) throw new ProviderError('节点不存在', 404, 'provider');
   const data = loadAssetsData(st);
   const key = historyKey(pid, nodeId);
+  if (!findNode(canvas, nodeId) && !hasFilmHistoryJob(st, pid, nodeId)) {
+    throw new ProviderError('节点不存在', 404, 'provider');
+  }
+  if (data.historyDeleted[key]) throw new ProviderError('这条生成记录已删除', 404, 'provider');
   if (star) data.historyStars[key] = true; else delete data.historyStars[key];
   st.save('assets', data);
   return star === true;
@@ -1225,17 +1268,21 @@ function deleteHistoryItem(storeArg, projectId, nodeId) {
   const pid = resolveProjectId(st, projectId);
   const canvas = loadCanvasOf(st, pid);
   const node = findNode(canvas, nodeId);
-  if (!node) throw new ProviderError('节点不存在', 404, 'provider');
-  node.result = null;
-  node.status = 'idle';
-  node.error = null;
-  node.generatedAt = null;
-  const content = parseContent(node);
-  delete content.genAt;
-  node.content = serializeContent(content);
-  saveCanvasOf(st, pid, canvas);
+  if (!node && !hasFilmHistoryJob(st, pid, nodeId)) throw new ProviderError('节点不存在', 404, 'provider');
+  if (node) {
+    node.result = null;
+    node.status = 'idle';
+    node.error = null;
+    node.generatedAt = null;
+    const content = parseContent(node);
+    delete content.genAt;
+    node.content = serializeContent(content);
+    saveCanvasOf(st, pid, canvas);
+  }
   const data = loadAssetsData(st);
-  delete data.historyStars[historyKey(pid, nodeId)];
+  const key = historyKey(pid, nodeId);
+  data.historyDeleted[key] = true;
+  delete data.historyStars[key];
   st.save('assets', data);
   return true;
 }
@@ -1818,7 +1865,7 @@ async function zhipuVideo(opts) {
   const base = (opts.baseUrl || 'https://open.bigmodel.cn/api/paas/v4').replace(/\/$/, '');
   const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + opts.apiKey };
   const body = { model: opts.modelName || 'cogvideox-flash', prompt: opts.prompt };
-  if (opts.imageUrl && /^https?:\/\//.test(opts.imageUrl)) body.image_url = opts.imageUrl;
+  if (opts.imageUrl && (/^https?:\/\//.test(opts.imageUrl) || /^data:image\//.test(opts.imageUrl))) body.image_url = opts.imageUrl;
   if (opts.durationSeconds) body.duration = opts.durationSeconds >= 8 ? 10 : 5;
   const submit = await httpJson(opts.fetchImpl, base + '/videos/generations', {
     method: 'POST', headers, body: JSON.stringify(body),
@@ -2288,6 +2335,30 @@ function outputsDirOf(opts) {
 
 function outputUrl(filename) { return '/api/outputs/' + filename; }
 
+// 把参考图解析成供应商能取到的形式：公网 URL 原样；本地 outputs 有 PUBLIC_BASE_URL 时拼公网地址，
+// 否则读文件转 data URL（≤8MB）；尾帧等 data URL 原样
+function resolveProviderImageUrl(ref, opts) {
+  if (!ref) return null;
+  const src = String(ref);
+  if (/^https?:\/\//i.test(src) || src.startsWith('data:image')) return src;
+  if (src.startsWith('/api/outputs/')) {
+    const env = (opts && opts.env) || process.env;
+    const base = String(env.PUBLIC_BASE_URL || '').replace(/\/$/, '');
+    if (base) return base + src;
+    const file = path.join(outputsDirOf(opts), path.basename(src));
+    try {
+      const stat = fs.statSync(file);
+      if (stat.size > ASSET_MAX_BYTES) return null;
+      const ext = path.extname(file).toLowerCase();
+      const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : 'image/jpeg';
+      return 'data:' + mime + ';base64,' + fs.readFileSync(file).toString('base64');
+    } catch (e) {
+      return null;
+    }
+  }
+  return src;
+}
+
 function saveOutputBuffer(opts, prefix, ext, buffer) {
   const dir = outputsDirOf(opts);
   fs.mkdirSync(dir, { recursive: true });
@@ -2553,6 +2624,7 @@ function failJob(store, job, reason) {
 
 function succeedJob(store, job, plan, result, accountId) {
   updateJob(store, job.id, { status: 'success', progress: 100, result, accountId, error: null });
+  clearHistoryDeleted(store, job.projectId, job.nodeId);
   updateNode(store, job.nodeId, (n) => {
     n.status = 'success';
     n.error = null;
@@ -2762,6 +2834,10 @@ async function executeJob(store, jobId, opts) {
     }
   }
 
+  // 参考图解析：本地 outputs 转公网地址或 data URL，供应商才取得到
+  if (plan.referenceImage) plan.referenceImage = resolveProviderImageUrl(plan.referenceImage, o);
+  if (plan.visionImage) plan.visionImage = resolveProviderImageUrl(plan.visionImage, o);
+
   // 音频兜底：智谱无密钥时切 Edge TTS（非官方接口），不走账号调度
   if (plan.kind === 'audio' && plan.platform === 'zhipu') {
     const env = o.env || process.env;
@@ -2838,7 +2914,7 @@ const ACTION_TYPES = ['createNode', 'setNodeTitle', 'setNodePrompt', 'connectNod
 // 动作词表说明（规划提示词与直连桥 pending 上下文共用同一份，避免两边漂移）
 const ACTION_VOCABULARY = '每个动作的 type 只能是：createNode、setNodeTitle、setNodePrompt、connectNodes、setNodePositions、triggerGeneration、deleteNode、deleteEdge、autoLayout。\n'
   + 'createNode 字段：nodeType（text/image/video/model/compress/storyboard/account/audio/compose/upload）、title、prompt、可选 position{x,y}、可选 ref（字符串别名，供后续动作引用新节点）、storyboard 节点需带 storyboard{shotNumber,description,dialogue,durationSeconds,referenceImage,groupId}、account 节点可带 accountId、model 节点可带 modelId、video 节点可带 platform（zhipu/dreamina/doubao/kaggle/modelscope/colab）、compose 节点可带 segmentOrder（上游视频 ref/id 有序表）、audio 节点可带 voice。\n'
-  + '连线必须符合上下游分支矩阵：文本->图片/视频/音频/分镜/文本；分镜->图片/视频/文本；图片->视频/图片/合成/文本；视频->视频/文本/音频/合成；音频->视频/合成；合成无下游；账号->图片/视频/音频/文本；模型/压缩->文本。做成片时搭 分镜->逐镜图片->逐镜视频->合成 链，并对合成节点 triggerGeneration。\n'
+  + '连线必须符合上下游分支矩阵：文本->图片/视频/音频/分镜/文本/模型/压缩；分镜->图片/视频/文本；图片->视频/图片/合成/文本/模型；视频->视频/文本/音频/合成；音频->视频/合成；合成无下游；账号->图片/视频/音频/文本；模型/压缩->文本；上传图片->视频/图片/文本/合成/模型；上传视频->合成/视频/文本；上传音频->合成/视频。做成片时搭 分镜->逐镜图片->逐镜视频->合成 链，并对合成节点 triggerGeneration。\n'
   + 'setNodeTitle/setNodePrompt 字段：nodeId（已有节点 id）或 nodeRef（别名）、title/prompt。\n'
   + 'connectNodes 字段：source/target（已有节点 id）或 sourceRef/targetRef（别名）。\n'
   + 'setNodePositions 字段：positions[{nodeId 或 nodeRef, x, y}]。\n'
@@ -2971,8 +3047,11 @@ function validatePlan(rawActions, canvas) {
       if (targetKey(s) === targetKey(t)) { drop('不能把节点连到自己'); return; }
       const sType = targetType(s);
       const tType = targetType(t);
-      const fakeSource = { id: 'src', nodeType: sType, title: '' };
-      const fakeTarget = { id: 'tgt', nodeType: tType, title: '' };
+      const existingById = new Map((canvas.nodes || []).map((n) => [n.id, n]));
+      const fakeSource = s.nodeId && existingById.has(s.nodeId)
+        ? existingById.get(s.nodeId) : { id: 'src', nodeType: sType, title: '' };
+      const fakeTarget = t.nodeId && existingById.has(t.nodeId)
+        ? existingById.get(t.nodeId) : { id: 'tgt', nodeType: tType, title: '' };
       const mv = validateConnectionTypes(fakeSource, fakeTarget);
       if (!mv.ok) { drop('连线不合法：' + mv.reason); return; }
       const key = targetKey(s) + '->' + targetKey(t);
@@ -3087,50 +3166,216 @@ function topoOrder(ids, edges) {
 
 // 自动排布：按连线依赖分层（上游在左、下游在右），列宽取本层最大节点宽 + 间距，
 // 列内按节点高逐个堆叠，保证任意两个节点矩形不重叠；循环依赖节点排到最后几层。
+// 分层图布局（与演示第十四批同一算法与参数）：弱连通分量分带、最长路径分层、
+// barycenter 两轮、坐标松弛 48 轮阻尼 0.5、跨层长线避让 10 轮、孤立节点在下方横排
+const LAYOUT_PARAMS = { originX: 60, originY: 60, hGap: 120, vGap: 56, compGap: 160, isoGap: 64, lineClear: 14 };
+function layeredLayout(items, edges, opts) {
+var P = Object.assign({}, LAYOUT_PARAMS, opts || {});
+var out = {};
+if (!items.length) return out;
+var byId = new Map(items.map(function (u) { return [u.id, u];}));
+var preds = new Map(), succs = new Map();
+items.forEach(function (u) { preds.set(u.id, []); succs.set(u.id, []);});
+var seenE = new Set();
+(edges || []).forEach(function (e) {
+if (!byId.has(e.source) || !byId.has(e.target) || e.source === e.target) return;
+var k = e.source + '>' + e.target;
+if (seenE.has(k)) return;
+seenE.add(k);
+preds.get(e.target).push(e.source);
+succs.get(e.source).push(e.target);
+});
+var linked = items.filter(function (u) { return preds.get(u.id).length || succs.get(u.id).length;});
+var isolated = items.filter(function (u) { return !preds.get(u.id).length && !succs.get(u.id).length;});
+// 弱连通分量
+var parent = new Map(linked.map(function (u) { return [u.id, u.id];}));
+function findRoot(a) { while (parent.get(a) !== a) { parent.set(a, parent.get(parent.get(a))); a = parent.get(a);} return a;}
+linked.forEach(function (u) {
+preds.get(u.id).concat(succs.get(u.id)).forEach(function (nb) {
+var ra = findRoot(u.id), rb = findRoot(nb);
+if (ra !== rb) parent.set(ra, rb);
+});
+});
+var comps = new Map();
+linked.forEach(function (u) { var r = findRoot(u.id); if (!comps.has(r)) comps.set(r, []); comps.get(r).push(u);});
+var compList = Array.from(comps.values()).sort(function (A, B) {
+var ay = Math.min.apply(null, A.map(function (u) { return u.y;})), by = Math.min.apply(null, B.map(function (u) { return u.y;}));
+var ax = Math.min.apply(null, A.map(function (u) { return u.x;})), bx = Math.min.apply(null, B.map(function (u) { return u.x;}));
+return (ay - by) || (ax - bx);
+});
+function layoutComponent(comp) {
+// 最长路径分层（Kahn，环内剩余按序追加层）
+var ids = comp.map(function (u) { return u.id;});
+var indeg = new Map(ids.map(function (id) { return [id, preds.get(id).filter(function (p) { return byId.has(p) && comp.some(function (c) { return c.id === p;});}).length];}));
+var layer = new Map();
+var queue = ids.filter(function (id) { return indeg.get(id) === 0;});
+queue.forEach(function (id) { layer.set(id, 0);});
+while (queue.length) {
+var cur = queue.shift();
+succs.get(cur).forEach(function (nx) {
+if (!indeg.has(nx)) return;
+layer.set(nx, Math.max(layer.has(nx)? layer.get(nx): 0, layer.get(cur) + 1));
+indeg.set(nx, indeg.get(nx) - 1);
+if (indeg.get(nx) === 0) queue.push(nx);
+});
+}
+var maxL = layer.size? Math.max.apply(null, Array.from(layer.values())): -1;
+ids.forEach(function (id) { if (!layer.has(id)) { maxL += 1; layer.set(id, maxL);} });
+var layers = [];
+comp.forEach(function (u) { var l = layer.get(u.id); if (!layers[l]) layers[l] = []; layers[l].push(u);});
+layers.forEach(function (col) { col.sort(function (a, b) { return (a.y - b.y) || (a.x - b.x);});});
+// x：层宽 + hGap 累进
+var xs = [], cx = P.originX;
+layers.forEach(function (col, l) {
+xs[l] = cx;
+cx += Math.max.apply(null, col.map(function (u) { return u.w;})) + P.hGap;
+});
+comp.forEach(function (u) { u._lx = xs[layer.get(u.id)];});
+// 纵向：初始堆叠中心
+var center = new Map();
+function restack() {
+layers.forEach(function (col) {
+var y = 0;
+col.forEach(function (u) { center.set(u.id, y + u.h / 2); y += u.h + P.vGap;});
+});
+}
+restack();
+function bary(id, neighbors) {
+var ns = neighbors.filter(function (n) { return center.has(n);});
+if (!ns.length) return center.get(id);
+return ns.reduce(function (s, n) { return s + center.get(n);}, 0) / ns.length;
+}
+// barycenter 两轮（正向按上游、反向按下游）减少交叉
+for (var round = 0; round < 2; round++) {
+for (var l1 = 1; l1 < layers.length; l1++) {
+layers[l1] = layers[l1].map(function (u, i) { return { u: u, i: i, b: bary(u.id, preds.get(u.id))};})
+.sort(function (a, b) { return (a.b - b.b) || (a.i - b.i);}).map(function (x) { return x.u;});
+restack();
+}
+for (var l2 = layers.length - 2; l2 >= 0; l2--) {
+layers[l2] = layers[l2].map(function (u, i) { return { u: u, i: i, b: bary(u.id, succs.get(u.id))};})
+.sort(function (a, b) { return (a.b - b.b) || (a.i - b.i);}).map(function (x) { return x.u;});
+restack();
+}
+}
+// 坐标松弛：desired = 邻居中心均值；层内约束保持顺序与 vGap，并整体对齐 desired 中心
+function constrainLayer(col, desired) {
+var tops = col.map(function (u) { return desired.get(u.id) - u.h / 2;});
+var i;
+for (i = 1; i < col.length; i++) tops[i] = Math.max(tops[i], tops[i - 1] + col[i - 1].h + P.vGap);
+for (i = col.length - 2; i >= 0; i--) tops[i] = Math.min(tops[i], tops[i + 1] - P.vGap - col[i].h);
+var want = col.reduce(function (s, u) { return s + desired.get(u.id);}, 0) / col.length;
+var got = col.reduce(function (s, u, j) { return s + tops[j] + u.h / 2;}, 0) / col.length;
+var shift = want - got;
+col.forEach(function (u, j) { center.set(u.id, tops[j] + shift + u.h / 2);});
+}
+var desired = new Map(center);
+for (var it = 0; it < 48; it++) {
+comp.forEach(function (u) {
+var ns = preds.get(u.id).concat(succs.get(u.id));
+var cur = center.get(u.id);
+desired.set(u.id, ns.length? cur + (bary(u.id, ns) - cur) * 0.5: cur);
+});
+layers.forEach(function (col) { constrainLayer(col, desired);});
+}
+// 跨层长线避让：中间层节点不压线，冲突时纵向让位后重约束该层
+function segHitsRect(x1, y1, x2, y2, r) {
+for (var t = 0; t <= 24; t++) {
+var px = x1 + (x2 - x1) * t / 24, py = y1 + (y2 - y1) * t / 24;
+if (px > r.x && px < r.x + r.w && py > r.y && py < r.y + r.h) return true;
+}
+return false;
+}
+for (var pass = 0; pass < 10; pass++) {
+var conflict = null;
+for (var ei = 0; ei < comp.length && !conflict; ei++) {
+var s = comp[ei];
+var outs = succs.get(s.id);
+for (var oi = 0; oi < outs.length && !conflict; oi++) {
+var t = byId.get(outs[oi]);
+if (!t || layer.get(t.id) - layer.get(s.id) < 2) continue;
+var x1 = s._lx + s.w, y1 = center.get(s.id), x2 = t._lx, y2 = center.get(t.id);
+for (var mi = 0; mi < comp.length; mi++) {
+var m = comp[mi], ml = layer.get(m.id);
+if (ml <= layer.get(s.id) || ml >= layer.get(t.id)) continue;
+var rect = { x: m._lx - P.lineClear, y: center.get(m.id) - m.h / 2 - P.lineClear, w: m.w + P.lineClear * 2, h: m.h + P.lineClear * 2};
+if (segHitsRect(x1, y1, x2, y2, rect)) { conflict = { m: m, x1: x1, y1: y1, x2: x2, y2: y2}; break;}
+}
+}
+}
+if (!conflict) break;
+var m2 = conflict.m;
+var lineY = conflict.y1 + (conflict.y2 - conflict.y1) * ((m2._lx + m2.w / 2 - conflict.x1) / Math.max(1, conflict.x2 - conflict.x1));
+var upCenter = lineY - P.lineClear - m2.h / 2 - 4;
+var downCenter = lineY + P.lineClear + m2.h / 2 + 4;
+var curC = center.get(m2.id);
+desired.set(m2.id, Math.abs(upCenter - curC) <= Math.abs(downCenter - curC)? upCenter: downCenter);
+comp.forEach(function (u) { if (u.id !== m2.id) desired.set(u.id, center.get(u.id));});
+constrainLayer(layers[layer.get(m2.id)], desired);
+}
+var minTop = Math.min.apply(null, comp.map(function (u) { return center.get(u.id) - u.h / 2;}));
+var height = Math.max.apply(null, comp.map(function (u) { return center.get(u.id) + u.h / 2;})) - minTop;
+comp.forEach(function (u) { u._ly = center.get(u.id) - u.h / 2 - minTop;});
+return height;
+}
+var bandY = P.originY;
+compList.forEach(function (comp) {
+var h = layoutComponent(comp);
+comp.forEach(function (u) { out[u.id] = { x: Math.round(u._lx), y: Math.round(bandY + u._ly)};});
+bandY += h + P.compGap;
+});
+if (isolated.length) {
+var ix = P.originX;
+isolated.slice().sort(function (a, b) { return (a.y - b.y) || (a.x - b.x);}).forEach(function (u) {
+out[u.id] = { x: Math.round(ix), y: Math.round(bandY)};
+ix += u.w + P.isoGap;
+});
+}
+items.forEach(function (u) { delete u._lx; delete u._ly;});
+return out;
+}
 function autoLayoutCanvas(canvas) {
   const nodes = canvas.nodes || [];
   if (!nodes.length) return 0;
-  const ids = nodes.map((n) => n.id);
-  const idSet = new Set(ids);
-  const preds = new Map(ids.map((id) => [id, []]));
-  for (const e of canvas.edges || []) {
-    if (idSet.has(e.source) && idSet.has(e.target) && e.source !== e.target) preds.get(e.target).push(e.source);
-  }
-  const layer = new Map();
-  let progress = true;
-  while (progress) {
-    progress = false;
-    for (const id of ids) {
-      if (layer.has(id)) continue;
-      const ps = preds.get(id);
-      if (ps.every((p) => layer.has(p))) {
-        layer.set(id, ps.length ? Math.max(...ps.map((p) => layer.get(p))) + 1 : 0);
-        progress = true;
-      }
-    }
-  }
-  // 循环依赖残留：逐个排到已有最大层之后
-  let maxLayer = layer.size ? Math.max(...layer.values()) : -1;
-  for (const id of ids) {
-    if (!layer.has(id)) { maxLayer += 1; layer.set(id, maxLayer); }
-  }
-  const byLayer = new Map();
+  const groups = (canvas.groups || []).filter((g) => (g.memberIds || []).length >= 2);
+  const groupOf = new Map();
+  groups.forEach((g) => (g.memberIds || []).forEach((id) => groupOf.set(id, g.id)));
+  const units = [];
+  const nodeUnit = new Map();
   for (const n of nodes) {
-    const l = layer.get(n.id);
-    if (!byLayer.has(l)) byLayer.set(l, []);
-    byLayer.get(l).push(n);
+    if (groupOf.has(n.id)) continue;
+    const unit = {
+      id: n.id, node: n,
+      w: (n.size && n.size.width) || 300, h: ((n.size && n.size.height) || 200) + 24,
+      x: n.position.x, y: n.position.y,
+    };
+    units.push(unit); nodeUnit.set(n.id, unit.id);
   }
-  const layers = Array.from(byLayer.keys()).sort((a, b) => a - b);
-  let x = 60;
-  for (const l of layers) {
-    const col = byLayer.get(l).slice().sort((a, b) => (a.position.y - b.position.y) || (a.position.x - b.position.x));
-    const colWidth = Math.max(...col.map((n) => n.size.width));
-    let y = 60;
-    for (const n of col) {
-      n.position = { x, y };
-      y += n.size.height + 44;
+  for (const g of groups) {
+    const frame = groupFrameFromMembers(canvas, g.memberIds, g.pad);
+    if (!frame) continue;
+    units.push({ id: g.id, group: g, frame, w: frame.width, h: frame.height, x: frame.x, y: frame.y });
+    (g.memberIds || []).forEach((id) => nodeUnit.set(id, g.id));
+  }
+  const unitEdges = [];
+  for (const e of canvas.edges || []) {
+    const su = nodeUnit.get(e.source), tu = nodeUnit.get(e.target);
+    if (su && tu && su !== tu) unitEdges.push({ source: su, target: tu });
+  }
+  const pos = layeredLayout(units, unitEdges);
+  for (const unit of units) {
+    const p = pos[unit.id];
+    if (!p) continue;
+    if (unit.node) {
+      unit.node.position = { x: p.x, y: p.y };
+    } else if (unit.group) {
+      const dx = p.x - unit.frame.x, dy = p.y - unit.frame.y;
+      (unit.group.memberIds || []).forEach((id) => {
+        const member = nodes.find((n) => n.id === id);
+        if (member) member.position = { x: member.position.x + dx, y: member.position.y + dy };
+      });
+      unit.group.frame = groupFrameFromMembers(canvas, unit.group.memberIds, unit.group.pad);
     }
-    x += colWidth + 90;
   }
   return nodes.length;
 }
@@ -3945,17 +4190,18 @@ module.exports = {
   nextId, parseContent, serializeContent, findNode, upstreamNodes, upstreamText,
   upstreamImage, upstreamStoryboardDuration, findPinnedAccountId,
   ensureProjects, loadProjects, resolveProjectId, loadCanvasOf, saveCanvasOf,
-  computeCover, projectProgress, publicProject,
+  computeCover, computeTextThumb, projectProgress, publicProject,
   nodeMediaType, downstreamTypes, upstreamTypes, branchLabel,
   validateConnectionTypes, validateConnection, validateNodeConnections,
   CONNECTION_MATRIX, UPLOAD_DOWNSTREAM, GROUP_COLORS, NODE_RATIOS,
   collectComposeSegments, upstreamVideoNode,
   resolveFfmpeg, runProcess, probeMedia, materializeMedia, executeCompose, extractTailFrame,
   zhipuTts, zhipuVisionChat, edgeTts, edgeTtsGec, edgeTtsSsml, wsEncodeTextFrame, wsParseFrames,
-  saveOutputBuffer, outputUrl, outputsDirOf, probeAudioDuration,
+  saveOutputBuffer, outputUrl, outputsDirOf, probeAudioDuration, resolveProviderImageUrl,
   sanitizeCanvas, sanitizeNode, sanitizeGroups, publicCanvas, groupFrameFromMembers,
   loadAssetsData, allAssetTags, sanitizeAssetTags, inferAssetType, sanitizeAssetInput, publicAsset, publicFolder,
   filterAssets, historyKey, historyTypeOfNode, collectHistory, filterHistoryItems, setHistoryStar, deleteHistoryItem,
+  hasFilmHistoryJob, clearHistoryDeleted,
   saveDataUrlUpload, buildOptimizePrompt, optimizePromptText, ASSET_TYPES, ASSET_PRESET_TAGS,
   maskAccount, maskModel, sanitizeAccountInput, sanitizeModelInput,
   sanitizeAgentSettings, sanitizeSchedulerRules, isAuthorized,
@@ -3967,7 +4213,7 @@ module.exports = {
   buildPlanningPrompt, parsePlanText, validatePlan, topoOrder,
   createWish, planWish, executeWish, undoWish, publicWish, updateWish, plannerChat,
   PLANNERS, PLANNER_LABELS, PLANNER_KINDS, ACTION_TYPES, ACTION_VOCABULARY,
-  sanitizePlannerPriority, autoLayoutCanvas, museApiChat, plannerLog,
+  sanitizePlannerPriority, autoLayoutCanvas, layeredLayout, LAYOUT_PARAMS, succeedJob, museApiChat, plannerLog,
   presetPlanners, defaultPlanners, plannersFromPriority, validatePlanners, sanitizePlanners,
   publicPlanner, publicAgentSettings, enabledPlanners, findPlanner, plannerIdOf, plannerLabelOf,
   plannerApiConfig, apiPlannerChat, testPlanner,
