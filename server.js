@@ -59,12 +59,11 @@ const ASSET_MAX_BYTES = 8 * 1024 * 1024;
 // 分支用途：视频->视频=续接（喂尾帧）、视频->文本=反推、图片->视频=图生视频、视频/音频->合成=拼成片。
 // LibTV 网页实测校准（2026-12-05，实际拉线）：音频->图片/文本拒连、视频->图片拒连、
 // 视频->音频可连（提取音轨）、图片/音频/文本->分镜可连、视频->分镜拒连（最终实测 9 次全拒+菜单禁用）、合成->视频/文本/图片/音频/分镜拒连、
-// 合成->合成可连（成片续接）。图片->音频：网页实测能连、用户口径不能连，pending 待用户裁定，
-// 暂按不能连（矩阵不含 audio）。分镜上游=文本/图片/音频；分镜产出保留图片/视频/文本。音频->音频可连（音色参考，最终实测）；成环在连线时拒连（最终实测两节点环与长环均拒）。
+// 合成->合成可连（成片续接）。图片->音频可连（网页实测能连，2026-12-05 用户裁定跟 LibTV 一样改成能连，音频面板显示图片参考）。分镜上游=文本/图片/音频；分镜产出保留图片/视频/文本。音频->音频可连（音色参考，最终实测）；成环在连线时拒连（最终实测两节点环与长环均拒）。
 const CONNECTION_MATRIX = {
   text: ['image', 'video', 'audio', 'storyboard', 'text', 'model', 'compress'],
   storyboard: ['image', 'video', 'text'],
-  image: ['video', 'image', 'compose', 'text', 'model', 'storyboard'],
+  image: ['video', 'image', 'compose', 'text', 'model', 'storyboard', 'audio'],
   video: ['video', 'text', 'audio', 'compose'],
   audio: ['video', 'compose', 'storyboard', 'audio'],
   compose: ['compose'],
@@ -74,13 +73,13 @@ const CONNECTION_MATRIX = {
   upload: [],
 };
 const UPLOAD_DOWNSTREAM = {
-  image: ['video', 'image', 'text', 'compose', 'model', 'storyboard'],
+  image: ['video', 'image', 'text', 'compose', 'model', 'storyboard', 'audio'],
   video: ['compose', 'video', 'text'],
   audio: ['compose', 'video', 'storyboard', 'audio'],
 };
 const BRANCH_LABELS = {
   'video>video': '续接下一段', 'video>text': '反推描述', 'video>audio': '提取音轨', 'video>compose': '拼成片',
-  'image>video': '图生视频', 'image>image': '图生图', 'image>text': '看图说话', 'image>compose': '作封面', 'image>model': '看图输入', 'image>storyboard': '参考定镜',
+  'image>video': '图生视频', 'image>image': '图生图', 'image>text': '看图说话', 'image>compose': '作封面', 'image>model': '看图输入', 'image>storyboard': '参考定镜', 'image>audio': '图片参考配乐',
   'text>image': '文生图', 'text>video': '文生视频', 'text>audio': '配音', 'text>storyboard': '拆分镜', 'text>text': '续写', 'text>model': '输入模型', 'text>compress': '压缩文本',
   'storyboard>image': '逐镜参考图', 'storyboard>video': '逐镜生成', 'storyboard>text': '台词',
   'audio>video': '加音轨', 'audio>compose': '进成片音轨', 'audio>storyboard': '台词定镜', 'audio>audio': '音色参考',

@@ -73,7 +73,7 @@ test('final: sanitizeCanvas drops the second audio inbound edge as illegal', () 
 test('final: text->compose direct connection rejected; video->storyboard rejected', () => {
   assert.equal(S.validateConnectionTypes(node('a', 'text'), node('b', 'compose')).ok, false, '文本->合成 ✗');
   assert.equal(S.validateConnectionTypes(node('a', 'video'), node('b', 'storyboard')).ok, false, '视频->分镜 ✗');
-  assert.equal(S.validateConnectionTypes(node('a', 'image'), node('b', 'audio')).ok, false, '图片->音频 pending 拒连');
+  assert.equal(S.validateConnectionTypes(node('a', 'image'), node('b', 'audio')).ok, true, '图片->音频 ✓（用户裁定能连）');
 });
 
 test('final: frontend core matrix + audio single-inbound match the server', () => {

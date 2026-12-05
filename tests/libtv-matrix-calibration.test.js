@@ -18,7 +18,7 @@ test('libtv calibration: rejected pairs stay rejected', () => {
   assert.equal(ok('audio', 'image'), false, '音频->图片 ✗');
   assert.equal(ok('audio', 'text'), false, '音频->文本 ✗');
   assert.equal(ok('video', 'image'), false, '视频->图片 ✗');
-  assert.equal(ok('image', 'audio'), false, '图片->音频 pending（用户口径不能连，待裁定）');
+  assert.equal(ok('image', 'audio'), true, '图片->音频 ✓（2026-12-05 用户裁定跟 LibTV 一样能连）');
   for (const t of ['video', 'text', 'image', 'audio', 'storyboard']) {
     assert.equal(ok('compose', t), false, '合成->' + t + ' ✗');
   }
@@ -64,7 +64,7 @@ test('libtv calibration: upload media kinds feed storyboard like their media typ
     assert.equal(S.validateConnectionTypes(u, node('sb', 'storyboard')).ok, true, u.id + '->分镜 ✓');
   }
   assert.equal(S.validateConnectionTypes(upVid, node('sb', 'storyboard')).ok, false, '视频素材->分镜 ✗');
-  assert.equal(S.validateConnectionTypes(upImg, node('a', 'audio')).ok, false, '图片素材->音频 pending 拒连');
+  assert.equal(S.validateConnectionTypes(upImg, node('a', 'audio')).ok, true, '图片素材->音频 ✓（用户裁定能连）');
 });
 
 test('libtv calibration: compose segments include upstream finished film', () => {
@@ -91,7 +91,8 @@ test('libtv calibration: matrix and branch labels consistent for new pairs', () 
   assert.ok(!S.CONNECTION_MATRIX.video.includes('storyboard'), '视频->分镜已撤销');
   assert.ok(!S.UPLOAD_DOWNSTREAM.video.includes('storyboard'), '视频素材->分镜已撤销');
   assert.deepEqual(S.CONNECTION_MATRIX.compose, ['compose']);
-  assert.ok(!S.CONNECTION_MATRIX.image.includes('audio'), '图片->音频 pending 不进矩阵');
+  assert.ok(S.CONNECTION_MATRIX.image.includes('audio'), '图片->音频已进矩阵（用户裁定）');
+  assert.equal(S.branchLabel('image', 'audio'), '图片参考配乐');
   assert.equal(S.branchLabel('compose', 'compose'), '成片续接');
   assert.equal(S.branchLabel('image', 'storyboard'), '参考定镜');
 });

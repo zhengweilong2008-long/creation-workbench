@@ -158,7 +158,7 @@ test('matrix: branch legality per node type with reasons', () => {
   // upload 按媒体类型
   const upImg = node('u', 'upload', { content: JSON.stringify({ mediaType: 'image' }), result: '/api/outputs/x.png' });
   assert.equal(S.validateConnectionTypes(upImg, node('b', 'video')).ok, true);
-  assert.equal(S.validateConnectionTypes(upImg, node('b', 'audio')).ok, false);
+  assert.equal(S.validateConnectionTypes(upImg, node('b', 'audio')).ok, true, '图片素材->音频 ✓（用户裁定能连）');
   assert.equal(S.branchLabel('video', 'video'), '续接下一段');
   assert.deepEqual(S.upstreamTypes(node('i', 'image')).sort(), ['account', 'image', 'storyboard', 'text', 'upload']);
 });

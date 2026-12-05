@@ -71,10 +71,10 @@ test('传递拒连只限图片↔视频：文本→图片→视频后文本→�
   assert.equal(out.illegalEdges, 0);
 });
 
-test('图片→音频矩阵拒连（服务端）', () => {
+test('图片→音频矩阵可连（服务端，用户裁定）', () => {
   const canvas = canvasOf([node('i1', 'image'), node('a1', 'audio')], []);
   const v = S.validateConnection(canvas, 'i1', 'a1');
-  assert.equal(v.ok, false);
+  assert.equal(v.ok, true);
 });
 
 test('许愿校验同源：validatePlan 传递连线被丢弃', () => {
