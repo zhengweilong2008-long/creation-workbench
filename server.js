@@ -89,7 +89,7 @@ const BRANCH_LABELS = {
   'model>text': '模型输出', 'compress>text': '压缩后',
 };
 const PLATFORMS = ['dola', 'muse', 'doubao', 'dreamina', 'zhipu', 'deepseek', 'kaggle', 'modelscope', 'colab', 'other'];
-const PROVIDERS = ['dola', 'deepseek', 'zhipu', 'openai', 'anthropic', 'muse', 'dreamina'];
+const PROVIDERS = ['dola', 'deepseek', 'zhipu', 'openai', 'anthropic', 'muse', 'dreamina', 'antling', 'workbuddy'];
 // 地区绑定平台：账号 region 必须落在允许集内（一个账号固定一个出口地区，不来回换）
 const PLATFORM_ALLOWED_REGIONS = {
   doubao: ['JP', 'DE'], dola: ['JP', 'DE'],
@@ -101,6 +101,7 @@ const DEFAULT_ENV_BY_PLATFORM = { deepseek: 'DEEPSEEK_API_KEY', zhipu: 'ZHIPU_AP
 const DEFAULT_ENV_BY_PROVIDER = {
   deepseek: 'DEEPSEEK_API_KEY', zhipu: 'ZHIPU_API_KEY', dola: 'DOLA_GATEWAY_URL',
   openai: 'OPENAI_API_KEY', anthropic: 'ANTHROPIC_API_KEY',
+  antling: 'ANT_LING_API_KEY', workbuddy: 'WORKBUDDY_API_KEY',
 };
 // 视频只走 Dola Seedance（用户定）：无智谱兜底，Dola 不可用时明确报错
 const VIDEO_FALLBACK = {};
@@ -264,6 +265,8 @@ function seedModels() {
       { id: 'm_seed_zhipu_chat', provider: 'zhipu', displayName: '智谱 GLM-4-Flash（文本）', modelName: 'glm-4-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
       { id: 'm_seed_zhipu_vision', provider: 'zhipu', displayName: '智谱 GLM-4V-Flash（看图）', modelName: 'glm-4v-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
       { id: 'm_seed_zhipu_tts', provider: 'zhipu', displayName: '智谱 GLM-TTS（语音合成）', modelName: 'glm-tts', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
+      { id: 'm_seed_antling', provider: 'antling', displayName: '百灵 Ling-3.2-Flash（文本/看图）', modelName: 'Ling-3.2-flash', baseUrl: 'https://api.ant-ling.com/v1', credentialRef: 'ANT_LING_API_KEY', enabled: true },
+      { id: 'm_seed_workbuddy_ds', provider: 'workbuddy', displayName: 'DeepSeek-V4.1-Flash（WorkBuddy 免费）', modelName: 'deepseek-v4.1-flash', baseUrl: '', credentialRef: 'WORKBUDDY_API_KEY', enabled: true },
     ],
     agentSettings: { modelId: 'm_seed_deepseek', defaultMode: 'confirm', defaultFrameCount: 6, systemPrompt: '', planners: defaultPlanners(), bridgeTimeoutSec: 120 },
     counters: {},
@@ -297,7 +300,7 @@ function ensureDolaSeeds(store) {
   }
   const modelsData = store.load('models', seedModels());
   if (Array.isArray(modelsData.models)) {
-    const seeds = seedModels().models.filter((m) => m.provider === 'dola' && !modelsData.models.some((x) => x.id === m.id));
+    const seeds = seedModels().models.filter((m) => ['dola', 'antling', 'workbuddy'].includes(m.provider) && !modelsData.models.some((x) => x.id === m.id));
     if (seeds.length) { modelsData.models = seeds.concat(modelsData.models); store.save('models', modelsData); }
   }
 }
@@ -1986,7 +1989,9 @@ async function chatCompletion(opts) {
   if (!base) {
     if (provider === 'deepseek') base = 'https://api.deepseek.com';
     else if (provider === 'zhipu') base = 'https://open.bigmodel.cn/api/paas/v4';
-    else throw new ProviderError('该模型未配置 baseUrl，无法调用', 0, 'provider');
+    else if (provider === 'antling') base = 'https://api.ant-ling.com/v1';
+    else if (provider === 'workbuddy') base = process.env.WORKBUDDY_GATEWAY_URL || '';
+    if (!base) throw new ProviderError('该模型未配置 baseUrl，无法调用', 0, 'provider');
   }
   const model = modelName || (provider === 'deepseek' ? 'deepseek-flash' : provider === 'zhipu' ? 'glm-4-flash' : '');
   const json = await httpJson(fetchImpl, base.replace(/\/$/, '') + '/chat/completions', {
