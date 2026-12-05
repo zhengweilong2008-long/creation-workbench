@@ -88,8 +88,8 @@ const BRANCH_LABELS = {
   'account>image': '固定账号', 'account>video': '固定账号', 'account>audio': '固定账号', 'account>text': '固定账号',
   'model>text': '模型输出', 'compress>text': '压缩后',
 };
-const PLATFORMS = ['muse', 'doubao', 'dreamina', 'zhipu', 'deepseek', 'kaggle', 'modelscope', 'colab', 'other'];
-const PROVIDERS = ['deepseek', 'zhipu', 'openai', 'anthropic', 'muse', 'dreamina'];
+const PLATFORMS = ['dola', 'muse', 'doubao', 'dreamina', 'zhipu', 'deepseek', 'kaggle', 'modelscope', 'colab', 'other'];
+const PROVIDERS = ['dola', 'deepseek', 'zhipu', 'openai', 'anthropic', 'muse', 'dreamina'];
 // 地区绑定平台：账号 region 必须落在允许集内（一个账号固定一个出口地区，不来回换）
 const PLATFORM_ALLOWED_REGIONS = {
   doubao: ['JP', 'DE'], dola: ['JP', 'DE'],
@@ -97,13 +97,14 @@ const PLATFORM_ALLOWED_REGIONS = {
 };
 const GPU_PLATFORMS = ['kaggle', 'modelscope', 'colab'];
 const LOGIN_STUB_PLATFORMS = ['doubao', 'dreamina', 'muse'];
-const DEFAULT_ENV_BY_PLATFORM = { deepseek: 'DEEPSEEK_API_KEY', zhipu: 'ZHIPU_API_KEY' };
+const DEFAULT_ENV_BY_PLATFORM = { deepseek: 'DEEPSEEK_API_KEY', zhipu: 'ZHIPU_API_KEY', dola: 'DOLA_GATEWAY_URL' };
 const DEFAULT_ENV_BY_PROVIDER = {
-  deepseek: 'DEEPSEEK_API_KEY', zhipu: 'ZHIPU_API_KEY',
+  deepseek: 'DEEPSEEK_API_KEY', zhipu: 'ZHIPU_API_KEY', dola: 'DOLA_GATEWAY_URL',
   openai: 'OPENAI_API_KEY', anthropic: 'ANTHROPIC_API_KEY',
 };
-// 降级映射：视频类主平台全军覆没时，一次性降级到智谱 CogVideoX
-const VIDEO_FALLBACK = { dreamina: 'zhipu', doubao: 'zhipu', muse: 'zhipu' };
+// 视频只走 Dola Seedance（用户定）：无智谱兜底，Dola 不可用时明确报错
+const VIDEO_FALLBACK = {};
+const DOLA_GATEWAY_DEFAULT = 'http://127.0.0.1:18080';
 const COMPRESSION_LEVELS = ['concise', 'standard', 'minimal'];
 const COMPRESSION_INSTRUCTIONS = {
   concise: '把下面这段文字压缩到原文约六成长度，保留全部关键信息、数字与专有名词，语句通顺。',
@@ -237,6 +238,7 @@ function seedAccounts() {
   };
   return {
     accounts: [
+      Object.assign({}, base, { id: 'a_seed_dola', name: 'Dola 池（dola-1）', platform: 'dola', credentialKind: 'platformLogin', credentialRef: 'DOLA_GATEWAY_URL', region: 'DE', note: 'Seedream 生图 / Seedance 生视频，经本机 Dola 池网关' }),
       Object.assign({}, base, { id: 'a_seed_deepseek', name: 'DeepSeek 默认账号', platform: 'deepseek', credentialRef: 'DEEPSEEK_API_KEY' }),
       Object.assign({}, base, { id: 'a_seed_zhipu', name: '智谱默认账号', platform: 'zhipu', credentialRef: 'ZHIPU_API_KEY' }),
       Object.assign({}, base, { id: 'a_seed_kaggle', name: 'Kaggle（wilmazhang）', platform: 'kaggle', credentialKind: 'platformLogin', credentialRef: '', note: 'GPU 后端待接入（Muse 驱动）' }),
@@ -254,6 +256,8 @@ function seedAccounts() {
 function seedModels() {
   return {
     models: [
+      { id: 'm_seed_dola_image', provider: 'dola', displayName: 'Dola Seedream（生图）', modelName: 'seedream-4.5', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true },
+      { id: 'm_seed_dola_video', provider: 'dola', displayName: 'Dola Seedance 2.0（生视频）', modelName: 'seedance-2.0-fast', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true },
       { id: 'm_seed_deepseek', provider: 'deepseek', displayName: 'DeepSeek Flash', modelName: 'deepseek-flash', baseUrl: 'https://api.deepseek.com', credentialRef: 'DEEPSEEK_API_KEY', enabled: true },
       { id: 'm_seed_zhipu_image', provider: 'zhipu', displayName: '智谱 CogView-3-Flash（生图）', modelName: 'cogview-3-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
       { id: 'm_seed_zhipu_video', provider: 'zhipu', displayName: '智谱 CogVideoX-Flash（生视频）', modelName: 'cogvideox-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
@@ -280,7 +284,22 @@ function ensureDataFiles(store) {
   for (const name of Object.keys(SEEDS)) {
     if (!store.exists(name)) store.save(name, SEEDS[name]());
   }
+  ensureDolaSeeds(store);
   ensureProjects(store);
+}
+
+// 旧数据迁移：补 Dola 池账号与 Seedream/Seedance 模型种子（已存在则不动）
+function ensureDolaSeeds(store) {
+  const accountsData = store.load('accounts', seedAccounts());
+  if (Array.isArray(accountsData.accounts) && !accountsData.accounts.some((a) => a.platform === 'dola')) {
+    const seed = seedAccounts().accounts.find((a) => a.id === 'a_seed_dola');
+    if (seed) { accountsData.accounts.unshift(seed); store.save('accounts', accountsData); }
+  }
+  const modelsData = store.load('models', seedModels());
+  if (Array.isArray(modelsData.models)) {
+    const seeds = seedModels().models.filter((m) => m.provider === 'dola' && !modelsData.models.some((x) => x.id === m.id));
+    if (seeds.length) { modelsData.models = seeds.concat(modelsData.models); store.save('models', modelsData); }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2023,6 +2042,65 @@ async function zhipuVideo(opts) {
   }
 }
 
+// Dola 池适配器：经本机池网关（浏览器驱动 Seedream/Seedance）异步任务生成，产物落盘到 outputs。
+// 网关地址来自 DOLA_GATEWAY_URL（resolveKey 注入为 apiKey），默认 http://127.0.0.1:18080。
+async function dolaGenerate(kind, opts) {
+  const fetchImpl = opts.fetchImpl || fetch;
+  const gateway = String(opts.gatewayUrl || DOLA_GATEWAY_DEFAULT).replace(/\/$/, '');
+  const body = { prompt: opts.prompt };
+  if (kind === 'image' && opts.ratio) body.ratio = opts.ratio;
+  if (opts.referenceImage) {
+    if (String(opts.referenceImage).startsWith('data:image')) body.ref_image_data_url = opts.referenceImage;
+    else if (/^https?:\/\//.test(String(opts.referenceImage))) body.ref_image_url = opts.referenceImage;
+  }
+  const submit = await httpJson(fetchImpl, gateway + (kind === 'image' ? '/v1/images/generations' : '/v1/videos/generations'), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const taskId = submit && submit.id;
+  if (!taskId) throw new ProviderError('Dola 网关未返回任务 id', 200, 'provider');
+  const pollMs = opts.pollMs || 4000;
+  const deadlineMs = opts.deadlineMs || (kind === 'video' ? 17 * 60 * 1000 : 6 * 60 * 1000);
+  const sleep = opts.sleep || defaultSleep;
+  const started = Date.now();
+  for (;;) {
+    await sleep(pollMs);
+    const elapsed = Date.now() - started;
+    if (opts.onProgress) opts.onProgress(Math.min(90, Math.floor((elapsed / deadlineMs) * 90)));
+    const task = await httpJson(fetchImpl, gateway + '/v1/tasks/' + encodeURIComponent(taskId), { method: 'GET' });
+    if (task && task.status === 'success' && task.file) {
+      let res;
+      try {
+        res = await fetchImpl(gateway + '/files/' + encodeURIComponent(task.file), { method: 'GET' });
+      } catch (e) {
+        throw new ProviderError('Dola 产物下载失败：' + e.message, 0, 'transient');
+      }
+      if (!res.ok) throw new ProviderError('Dola 产物下载失败（HTTP ' + res.status + '）', res.status);
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (!buf.length) throw new ProviderError('Dola 产物为空', 200, 'provider');
+      const ext = kind === 'image' ? 'png' : 'mp4';
+      const filename = saveOutputBuffer(opts, kind === 'image' ? 'dola-image' : 'dola-video', ext, buf);
+      return outputUrl(filename);
+    }
+    if (task && task.status === 'fail') {
+      const code = String(task.error || '未知错误');
+      if (/daily-limit|usage limit/i.test(code)) throw new ProviderError('Dola 今日免费生成额度已用完（池账号每日免费额度，明日重置或换账号）', 429, 'quota');
+      if (/copyright/i.test(code)) throw new ProviderError('Dola 生成被版权拦截（生成音频触发）：提示词加无音乐无配音或换参考图重试', 200, 'provider');
+      if (/content-refused/i.test(code)) throw new ProviderError('Dola 内容审核拒绝该提示词/参考图：换提示词或参考图重试', 400, 'provider');
+      if (/no-ack/i.test(code)) throw new ProviderError('Dola 提交未确认（疑似提交丢失），可重试', 0, 'transient');
+      throw new ProviderError('Dola 生成失败：' + code, 200, 'provider');
+    }
+    if (elapsed > deadlineMs) throw new ProviderError('Dola 生成超时（' + Math.round(deadlineMs / 60000) + ' 分钟未完成）', 0, 'transient');
+  }
+}
+
+async function dolaImage(opts) {
+  return dolaGenerate('image', opts);
+}
+
+async function dolaVideo(opts) {
+  return dolaGenerate('video', opts);
+}
+
 // 智谱 GLM-TTS：POST /audio/speech（model=glm-tts），响应为音频二进制（wav）或 JSON{url}，两种都接
 async function zhipuTts(opts) {
   const base = (opts.baseUrl || 'https://open.bigmodel.cn/api/paas/v4').replace(/\/$/, '');
@@ -2233,6 +2311,10 @@ function edgeTts(opts) {
 
 function resolveKey(account, model, platform, provider, env) {
   const e = env || process.env;
+  // Dola 无 API Key：凭据就是池网关地址，未配置时用本机默认网关
+  if (platform === 'dola' || provider === 'dola') {
+    return { key: e.DOLA_GATEWAY_URL || DOLA_GATEWAY_DEFAULT, ref: 'DOLA_GATEWAY_URL' };
+  }
   const refs = [
     account && account.credentialRef,
     model && model.credentialRef,
@@ -2337,17 +2419,38 @@ function planGeneration(store, node, kind, projectId) {
     const level = COMPRESSION_LEVELS.includes(content.compressionLevel) ? content.compressionLevel : 'standard';
     plan.prompt = COMPRESSION_INSTRUCTIONS[level] + '\n只输出压缩后的文字，不要解释。\n\n' + plan.sourceText;
   } else if (kind === 'image') {
-    plan.platform = content.platform || 'zhipu';
-    plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId))
-      || pickModel(models, (m) => m.provider === 'zhipu' && /cogview/i.test(m.modelName || ''));
-    plan.provider = plan.model ? plan.model.provider : 'zhipu';
+    // 生图默认 Dola Seedream（质量优先）；节点显式选智谱时走智谱；Dola 失败时 executeJob 降级智谱免费兜底；
+    // 显式选 GPU/登录态平台（kaggle 等）保留原平台，由 executeJob 诚实排队（第二阶段）
+    if (content.platform && (LOGIN_STUB_PLATFORMS.includes(content.platform) || GPU_PLATFORMS.includes(content.platform))) {
+      plan.platform = content.platform;
+      plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId)) || null;
+      plan.provider = plan.model ? plan.model.provider : content.platform;
+      plan.prompt = node.prompt || upstreamText(canvas, node.id);
+      plan.referenceImage = upstreamImage(canvas, node.id);
+      return plan;
+    }
+    const wantZhipu = content.platform === 'zhipu' || (wantedModelId && models.some((m) => m.id === wantedModelId && m.provider === 'zhipu'));
+    if (wantZhipu) {
+      plan.platform = 'zhipu';
+      plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId))
+        || pickModel(models, (m) => m.provider === 'zhipu' && /cogview/i.test(m.modelName || ''));
+      plan.provider = 'zhipu';
+    } else {
+      plan.platform = 'dola';
+      plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId && m.provider === 'dola'))
+        || pickModel(models, (m) => m.provider === 'dola' && /seedream/i.test(m.modelName || ''))
+        || { id: 'adhoc_dola_image', provider: 'dola', displayName: 'Dola Seedream（生图）', modelName: 'seedream-4.5', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true };
+      plan.provider = 'dola';
+    }
     plan.prompt = node.prompt || upstreamText(canvas, node.id);
     plan.referenceImage = upstreamImage(canvas, node.id);
   } else if (kind === 'video') {
-    plan.platform = content.platform || 'zhipu';
-    plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId))
-      || pickModel(models, (m) => m.provider === 'zhipu' && /cogvideo/i.test(m.modelName || ''));
-    plan.provider = plan.model ? plan.model.provider : 'zhipu';
+    // 视频只走 Dola Seedance（用户定）：不选智谱、不降级；Dola 不可用时明确报错
+    plan.platform = 'dola';
+    plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId && m.provider === 'dola'))
+      || pickModel(models, (m) => m.provider === 'dola' && /seedance/i.test(m.modelName || ''))
+      || { id: 'adhoc_dola_video', provider: 'dola', displayName: 'Dola Seedance 2.0（生视频）', modelName: 'seedance-2.0-fast', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true };
+    plan.provider = 'dola';
     plan.prompt = node.prompt || upstreamText(canvas, node.id);
     plan.referenceImage = upstreamImage(canvas, node.id);
     // 续接分支：上游有已生成视频时，取其尾帧作参考（executeJob 里抽帧）
@@ -2703,16 +2806,26 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
     });
   }
   if (plan.kind === 'image') {
+    if (plan.platform === 'dola') {
+      return dolaImage({
+        fetchImpl, gatewayUrl: apiKey, prompt: plan.prompt, ratio: plan.ratio,
+        referenceImage: plan.referenceImage, outputsDir: opts.outputsDir,
+        pollMs: opts.pollMs, deadlineMs: opts.deadlineMs, sleep: opts.sleep, onProgress,
+      });
+    }
     if (plan.platform !== 'zhipu') throw new ProviderError('该平台生图暂未接入真实生成', 0, 'provider');
     return zhipuImage({ fetchImpl, baseUrl: model.baseUrl, modelName: model.modelName, apiKey, prompt: plan.prompt });
   }
   if (plan.kind === 'video') {
-    if (plan.platform !== 'zhipu') throw new ProviderError('该平台生视频暂未接入真实生成', 0, 'provider');
-    return zhipuVideo({
-      fetchImpl, baseUrl: model.baseUrl, modelName: model.modelName, apiKey,
-      prompt: plan.prompt, imageUrl: plan.referenceImage, durationSeconds: plan.durationSeconds,
-      pollMs: opts.pollMs, deadlineMs: opts.deadlineMs, sleep: opts.sleep, onProgress,
-    });
+    if (plan.platform === 'dola') {
+      return dolaVideo({
+        fetchImpl, gatewayUrl: apiKey, prompt: plan.prompt,
+        referenceImage: plan.referenceImage, durationSeconds: plan.durationSeconds,
+        outputsDir: opts.outputsDir,
+        pollMs: opts.pollMs, deadlineMs: opts.deadlineMs, sleep: opts.sleep, onProgress,
+      });
+    }
+    throw new ProviderError('视频只走 Dola Seedance，该平台不生成视频', 0, 'provider');
   }
   if (plan.kind === 'audio') {
     // 智谱 GLM-TTS 优先；无密钥时 executeJob 已切到 edge 平台，这里按平台分发
@@ -2771,11 +2884,17 @@ function succeedJob(store, job, plan, result, accountId) {
       c.resultLength = result.length;
       n.content = serializeContent(c);
     }
+    if (plan.kind === 'image') {
+      const c = parseContent(n);
+      const freshJob = store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
+      if (freshJob && freshJob.degradedFrom === 'dola') c.accountNotice = 'Dola 不可用，已降级到智谱免费生图';
+      else delete c.accountNotice;
+      n.content = serializeContent(c);
+    }
     if (plan.kind === 'video') {
       const c = parseContent(n);
       const freshJob = store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
-      if (freshJob && freshJob.degradedFrom) c.accountNotice = '主平台不可用，已降级到智谱生成';
-      else if (freshJob && freshJob.attempts > 1) c.accountNotice = '已自动切换账号重试成功';
+      if (freshJob && freshJob.attempts > 1) c.accountNotice = '已自动切换账号重试成功';
       else delete c.accountNotice;
       if (plan.continuationFrom) c.continuedFrom = plan.continuationFrom.nodeId;
       n.content = serializeContent(c);
@@ -2916,7 +3035,7 @@ async function executeJob(store, jobId, opts) {
     updateNode(store, job.nodeId, (n) => { n.status = 'running'; n.error = 'GPU 后端待接入（Muse 驱动），任务已排队'; }, pid);
     return store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
   }
-  // 视频类登录态平台（即梦/豆包/Muse）不直接排队：先走尝试序列，全灭后降级智谱（见下方降级逻辑）
+  // 视频只走 Dola（planGeneration 已强制），不排队登录态平台、不降级智谱
   const videoDegradable = plan.kind === 'video' && !!VIDEO_FALLBACK[plan.platform];
   if (!videoDegradable && (LOGIN_STUB_PLATFORMS.includes(plan.platform) || plan.provider === 'muse' || plan.provider === 'dreamina')) {
     updateJob(store, job.id, { status: 'queued', reason: '平台登录态后端待接入（Muse 驱动）' });
@@ -3024,18 +3143,23 @@ async function executeJob(store, jobId, opts) {
     }
   }
 
-  // 降级：视频主平台全灭 -> 一次性降级智谱（固定账号不降级，fail-closed）
-  if (!res.pinned && plan.kind === 'video' && VIDEO_FALLBACK[plan.platform]) {
-    const fallbackPlatform = VIDEO_FALLBACK[plan.platform];
+  // 降级：生图 Dola 全灭 -> 智谱 CogView 免费兜底（固定账号不降级，fail-closed）
+  if (!res.pinned && plan.kind === 'image' && plan.platform === 'dola') {
     const modelsData = store.load('models', seedModels());
     const fallbackPlan = Object.assign({}, plan, {
-      platform: fallbackPlatform, provider: 'zhipu',
-      model: pickModel(modelsData.models, (m) => m.provider === 'zhipu' && /cogvideo/i.test(m.modelName || '')),
+      platform: 'zhipu', provider: 'zhipu',
+      model: pickModel(modelsData.models, (m) => m.provider === 'zhipu' && /cogview/i.test(m.modelName || ''))
+        || { id: 'adhoc_cogview', provider: 'zhipu', displayName: '智谱 CogView-3-Flash（生图）', modelName: 'cogview-3-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
     });
-    updateJob(store, job.id, { degradedFrom: plan.platform });
+    updateJob(store, job.id, { degradedFrom: 'dola' });
     const res2 = await attemptSequence(store, job, fallbackPlan, null, o, true);
     if (res2.ok) return succeedJob(store, job, fallbackPlan, res2.result, res2.accountId);
-    return failJob(store, job, res.reason + '；降级到智谱也失败：' + res2.reason);
+    return failJob(store, job, 'Dola 生图不可用：' + res.reason + '；降级智谱免费生图也失败：' + res2.reason);
+  }
+
+  // 视频只走 Dola Seedance（用户定）：Dola 不可用明确报错，不降级智谱
+  if (plan.kind === 'video') {
+    return failJob(store, job, 'Dola 视频生成不可用：' + res.reason + '（视频只走 Dola Seedance，不降级智谱；请确认 Dola 池网关/浏览器/隧道在运行）');
   }
   return failJob(store, job, res.reason);
 }
@@ -3075,7 +3199,7 @@ const ACTION_TYPES = ['createNode', 'setNodeTitle', 'setNodePrompt', 'connectNod
 
 // 动作词表说明（规划提示词与直连桥 pending 上下文共用同一份，避免两边漂移）
 const ACTION_VOCABULARY = '每个动作的 type 只能是：createNode、setNodeTitle、setNodePrompt、connectNodes、setNodePositions、triggerGeneration、deleteNode、deleteEdge、autoLayout。\n'
-  + 'createNode 字段：nodeType（text/image/video/model/compress/storyboard/account/audio/compose/upload）、title、prompt、可选 position{x,y}、可选 ref（字符串别名，供后续动作引用新节点）、storyboard 节点需带 storyboard{shotNumber,description,dialogue,durationSeconds,referenceImage,groupId}、account 节点可带 accountId、model 节点可带 modelId、video 节点可带 platform（zhipu/dreamina/doubao/kaggle/modelscope/colab）、compose 节点可带 segmentOrder（上游视频 ref/id 有序表）、audio 节点可带 voice。\n'
+  + 'createNode 字段：nodeType（text/image/video/model/compress/storyboard/account/audio/compose/upload）、title、prompt、可选 position{x,y}、可选 ref（字符串别名，供后续动作引用新节点）、storyboard 节点需带 storyboard{shotNumber,description,dialogue,durationSeconds,referenceImage,groupId}、account 节点可带 accountId、model 节点可带 modelId、video 节点固定走 Dola Seedance（platform 填 dola 或不填）、compose 节点可带 segmentOrder（上游视频 ref/id 有序表）、audio 节点可带 voice。\n'
   + '连线必须符合上下游分支矩阵：文本->图片/视频/音频/分镜/文本/模型/压缩；分镜->图片/视频/文本；图片->视频/图片/合成/文本/模型；视频->视频/文本/音频/合成；音频->视频/合成；合成无下游；账号->图片/视频/音频/文本；模型/压缩->文本；上传图片->视频/图片/文本/合成/模型；上传视频->合成/视频/文本；上传音频->合成/视频。做成片时搭 分镜->逐镜图片->逐镜视频->合成 链，并对合成节点 triggerGeneration。\n'
   + 'setNodeTitle/setNodePrompt 字段：nodeId（已有节点 id）或 nodeRef（别名）、title/prompt。\n'
   + 'connectNodes 字段：source/target（已有节点 id）或 sourceRef/targetRef（别名）。\n'
@@ -4896,7 +5020,7 @@ module.exports = {
   NODE_TYPES, PLATFORMS, PROVIDERS, PLATFORM_ALLOWED_REGIONS, GENERATABLE,
   ProviderError, classifyError, cooldownUntilFor, regionOk, accountUsable,
   selectCandidates, pinnedCheck, recordAttempt, resolveKey,
-  chatCompletion, zhipuImage, zhipuVideo, planGeneration, jobKindForNode,
+  chatCompletion, zhipuImage, zhipuVideo, dolaImage, dolaVideo, dolaGenerate, ensureDolaSeeds, planGeneration, jobKindForNode,
   createJob, executeJob, attemptSequence, updateNode, updateJob,
   buildPlanningPrompt, parsePlanText, validatePlan, topoOrder,
   createWish, planWish, executeWish, undoWish, publicWish, updateWish, plannerChat,

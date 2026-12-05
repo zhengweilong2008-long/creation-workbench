@@ -64,6 +64,14 @@ function fakeFetch(handlers) {
       if (h.videoPoll) return h.videoPoll(url);
       return jsonResponse(200, { task_status: 'SUCCESS', video_result: [{ url: 'https://example.com/v.mp4' }] });
     }
+    if (url.includes('/v1/tasks/')) {
+      if (h.dolaTask) return h.dolaTask(url);
+      return jsonResponse(200, { id: 't9', status: 'success', file: 'fake.bin', model: 'Seedance 2.0 Fast' });
+    }
+    if (url.includes('/files/')) {
+      const buf = Buffer.from('FAKE-MEDIA-BYTES');
+      return { ok: true, status: 200, text: async () => '', arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+    }
     return jsonResponse(404, { error: { message: 'unknown url' } });
   };
 }
@@ -173,7 +181,8 @@ test('executeJob: quota error cools down first account and succeeds on next', as
   assert.equal(node.status, 'success');
 });
 
-test('executeJob: video degrade dreamina -> zhipu records degradedFrom', async () => {
+test('executeJob: video only Dola Seedance, dreamina platform runs Dola not zhipu', async () => {
+  // 用户定：视频只走 Dola；节点写 dreamina 也强制 Dola（fakeFetch 的 Dola 网关路由返回成功）
   const store = makeStore();
   const canvas = S.loadCanvasOf(store);
   const video = canvas.nodes.find((n) => n.id === 'n_seed_3');
@@ -183,10 +192,9 @@ test('executeJob: video degrade dreamina -> zhipu records degradedFrom', async (
   const job = S.createJob(store, 'n_seed_3');
   const done = await S.executeJob(store, job.id, fastOpts(fakeFetch()));
   assert.equal(done.status, 'success');
-  assert.equal(done.degradedFrom, 'dreamina');
-  assert.equal(done.result, 'https://example.com/v.mp4');
-  const node = S.loadCanvasOf(store).nodes.find((n) => n.id === 'n_seed_3');
-  assert.match(JSON.parse(node.content).accountNotice, /降级/);
+  assert.equal(done.platform, 'dola');
+  assert.ok(!done.degradedFrom);
+  assert.match(done.result, /^\/api\/outputs\/dola-video_.*\.mp4$/);
 });
 
 test('executeJob: pinned disabled account fails closed without rotation', async () => {
@@ -462,7 +470,7 @@ test('wish end-to-end: plan -> execute -> storyboard feeds video -> undo restore
   const sb = canvas.nodes.find((n) => n.nodeType === 'storyboard' && n.title === '分镜一');
   assert.equal(JSON.parse(sb.content).description, '雨夜酒吧全景');
   const video = canvas.nodes.find((n) => n.title === '成片');
-  assert.equal(video.result, 'https://example.com/v.mp4');
+  assert.match(video.result, /^\/api\/outputs\/dola-video_.*\.mp4$/);
   assert.match(videoPrompt, /雨夜酒吧全景 台词：别走/);
   assert.ok(canvas.edges.some((e) => e.source === sb.id && e.target === video.id));
 

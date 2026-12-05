@@ -1,0 +1,131 @@
+// Dola 适配器单测：网关任务解析、图片智谱兜底、视频无兜底明确报错（假 fetch）
+process.env.ACCESS_TOKEN = process.env.ACCESS_TOKEN || 'test-token';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const S = require('../server.js');
+
+const NOW = Date.parse('2026-12-05T12:00:00Z');
+const ENV = { ZHIPU_API_KEY: 'test-zhipu', DEEPSEEK_API_KEY: 'test-deepseek' };
+const OUTDIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dola-test-'));
+
+function jsonResponse(status, obj) {
+  return { ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(obj) };
+}
+function bytesResponse(buf) {
+  return { ok: true, status: 200, text: async () => '', arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+}
+
+// 假 Dola 网关 + 假智谱：dolaMode: ok|fail|down
+function makeFetch(dolaMode, calls) {
+  return async (url, options) => {
+    calls.push(url);
+    const body = options && options.body ? JSON.parse(options.body) : {};
+    if (url.includes('/v1/images/generations') || url.includes('/v1/videos/generations')) {
+      if (dolaMode === 'down') throw new Error('connect ECONNREFUSED');
+      return jsonResponse(202, { id: 'task42', status: 'running' });
+    }
+    if (url.includes('/v1/tasks/')) {
+      if (dolaMode === 'fail') return jsonResponse(200, { id: 'task42', status: 'fail', error: 'dola-copyright-block' });
+      return jsonResponse(200, { id: 'task42', status: 'success', file: 'x.bin', model: 'Seedance 2.0 Fast' });
+    }
+    if (url.includes('/files/')) return bytesResponse(Buffer.from('FAKE-MEDIA-BYTES'));
+    if (url.includes('open.bigmodel.cn') && url.includes('/images/generations')) {
+      return jsonResponse(200, { data: [{ url: 'https://example.com/zhipu.png' }] });
+    }
+    if (url.includes('open.bigmodel.cn') && url.includes('/videos/generations')) {
+      return jsonResponse(200, { id: 'ztask' });
+    }
+    if (url.includes('/async-result/')) {
+      return jsonResponse(200, { task_status: 'SUCCESS', video_result: [{ url: 'https://example.com/zhipu.mp4' }] });
+    }
+    return jsonResponse(404, { error: { message: 'unknown url: ' + url } });
+  };
+}
+
+const fastOpts = (fetchImpl) => ({ fetchImpl, sleep: async () => {}, pollMs: 1, deadlineMs: 60000, env: ENV, nowMs: NOW, outputsDir: OUTDIR });
+
+function makeStore() {
+  return S.createMemoryStore({ canvas: S.seedCanvas(), accounts: S.seedAccounts(), models: S.seedModels(), jobs: S.seedJobs() });
+}
+
+test('dolaGenerate: image task success parses and saves output file', async () => {
+  const calls = [];
+  const url = await S.dolaImage({ fetchImpl: makeFetch('ok', calls), gatewayUrl: 'http://127.0.0.1:18080', prompt: '雨夜酒吧', ratio: '16:9', outputsDir: OUTDIR, sleep: async () => {}, pollMs: 1 });
+  assert.match(url, /^\/api\/outputs\/dola-image_.*\.png$/);
+  const file = path.join(OUTDIR, path.basename(url));
+  assert.equal(fs.readFileSync(file, 'utf8'), 'FAKE-MEDIA-BYTES');
+  assert.ok(calls.some((u) => u.includes('/v1/images/generations')));
+  assert.ok(calls.some((u) => u.includes('/v1/tasks/task42')));
+});
+
+test('dolaGenerate: gateway down throws transient ProviderError', async () => {
+  await assert.rejects(
+    () => S.dolaVideo({ fetchImpl: makeFetch('down', []), gatewayUrl: 'http://127.0.0.1:18080', prompt: 'x', outputsDir: OUTDIR, sleep: async () => {}, pollMs: 1 }),
+    (e) => e instanceof S.ProviderError && /网络请求失败/.test(e.message),
+  );
+});
+
+test('executeJob: video goes Dola Seedance and succeeds via gateway', async () => {
+  const store = makeStore();
+  const calls = [];
+  const job = S.createJob(store, 'n_seed_3');
+  const done = await S.executeJob(store, job.id, fastOpts(makeFetch('ok', calls)));
+  assert.equal(done.status, 'success');
+  assert.equal(done.platform, 'dola');
+  assert.match(done.result, /^\/api\/outputs\/dola-video_.*\.mp4$/);
+  assert.ok(!calls.some((u) => u.includes('open.bigmodel.cn')), 'video must not touch zhipu');
+});
+
+test('executeJob: video Dola failure errors explicitly without zhipu fallback', async () => {
+  const store = makeStore();
+  const calls = [];
+  const job = S.createJob(store, 'n_seed_3');
+  const done = await S.executeJob(store, job.id, fastOpts(makeFetch('fail', calls)));
+  assert.equal(done.status, 'failed');
+  assert.match(done.error, /Dola 视频生成不可用/);
+  assert.match(done.error, /不降级智谱/);
+  assert.ok(!calls.some((u) => u.includes('open.bigmodel.cn')), 'video must not fall back to zhipu');
+  assert.ok(!done.degradedFrom);
+});
+
+test('executeJob: image Dola failure degrades to zhipu free image', async () => {
+  const store = makeStore();
+  const calls = [];
+  const job = S.createJob(store, 'n_seed_2');
+  const done = await S.executeJob(store, job.id, fastOpts(makeFetch('fail', calls)));
+  assert.equal(done.status, 'success');
+  assert.equal(done.degradedFrom, 'dola');
+  assert.equal(done.result, 'https://example.com/zhipu.png');
+  const node = S.loadCanvasOf(store).nodes.find((n) => n.id === 'n_seed_2');
+  assert.match(JSON.parse(node.content).accountNotice, /降级到智谱免费生图/);
+});
+
+test('executeJob: image Dola success does not touch zhipu', async () => {
+  const store = makeStore();
+  const calls = [];
+  const job = S.createJob(store, 'n_seed_2');
+  const done = await S.executeJob(store, job.id, fastOpts(makeFetch('ok', calls)));
+  assert.equal(done.status, 'success');
+  assert.equal(done.platform, 'dola');
+  assert.ok(!calls.some((u) => u.includes('open.bigmodel.cn')));
+});
+
+test('planGeneration: video forced to dola even when node platform says dreamina', () => {
+  const store = makeStore();
+  const canvas = S.loadCanvasOf(store);
+  const video = canvas.nodes.find((n) => n.id === 'n_seed_3');
+  video.content = JSON.stringify({ platform: 'dreamina' });
+  S.saveCanvasOf(store, null, canvas);
+  const plan = S.planGeneration(store, S.loadCanvasOf(store).nodes.find((n) => n.id === 'n_seed_3'), 'video', null);
+  assert.equal(plan.platform, 'dola');
+  assert.equal(plan.provider, 'dola');
+  assert.match(plan.model.modelName, /seedance/i);
+});
+
+test('resolveKey: dola resolves to gateway url with local default', () => {
+  assert.equal(S.resolveKey(null, null, 'dola', 'dola', {}).key, 'http://127.0.0.1:18080');
+  assert.equal(S.resolveKey(null, null, 'dola', 'dola', { DOLA_GATEWAY_URL: 'http://gw:9' }).key, 'http://gw:9');
+});

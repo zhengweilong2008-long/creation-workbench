@@ -44,8 +44,13 @@ npm start     # 默认 http://0.0.0.0:3000
   缺失时用 npm 依赖 `ffmpeg-static` 自带二进制）。`PUBLIC_BASE_URL`（可选）：部署公网地址，
   视频续接抽尾帧时用作参考图 URL（不设则以 data URL 传给模型）。
 - 画布生成密钥（在 Uppcoder 环境变量里设置，**不要写进代码或聊天**）：
-  `DEEPSEEK_API_KEY`（DeepSeek 文本+许愿大脑）、`ZHIPU_API_KEY`（智谱生图/生视频/看图 GLM-4V/语音 GLM-TTS）。
+  `DEEPSEEK_API_KEY`（DeepSeek 文本+许愿大脑）、`ZHIPU_API_KEY`（智谱生图兜底/看图 GLM-4V/语音 GLM-TTS）。
   账号/模型里的 `credentialRef` 存的就是环境变量名，可改成别的名字。
+- 生成后端口径：**生图默认 Dola Seedream**（经 Dola 池网关，`DOLA_GATEWAY_URL`，默认 `http://127.0.0.1:18080`），
+  Dola 不可用时降级智谱 CogView 免费生图并在节点上注明；**生视频只走 Dola Seedance，不降级智谱**，
+  Dola 不可用时明确报错（额度用完/版权拦截/内容审核/网关未运行都会写清原因）。
+  Dola 池是本机服务（浏览器登录态+隧道），Uppcoder 线上要能生成必须让 `DOLA_GATEWAY_URL` 指向可达的池网关；
+  不可达时视频会按口径明确报错、图片降级智谱。Dola 免费账号有每日视频额度，超额后当日视频生成会报额度用完。
 - 许愿大脑密钥（同样只放服务端环境变量）：大脑列表里每个 API 大脑的 `credentialRef`
   指向一个环境变量。预置：`MUSE_API_KEY`（Muse 账号 API，可选 `MUSE_API_BASE`/`MUSE_API_MODEL`
   覆盖其地址/模型，如 muse2api）、`DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、

@@ -2245,8 +2245,8 @@ function persistGroups(state) {
 
 /* ---------- 节点操作 ---------- */
 function defaultContent(type, accounts, state) {
-  if (type === 'image') return { platform: 'zhipu', ratio: '9:16', durationSeconds: 5 };
-  if (type === 'video') return { platform: 'zhipu', ratio: '16:9', durationSeconds: 5 };
+  if (type === 'image') return { platform: 'dola', ratio: '9:16', durationSeconds: 5 };
+  if (type === 'video') return { platform: 'dola', ratio: '16:9', durationSeconds: 5 };
   if (type === 'audio') return { platform: 'zhipu', kind: 'audio', voice: 'tongtong' };
   if (type === 'storyboard') {
     var maxShot = 0;
@@ -6210,8 +6210,8 @@ function modelsForNode(n) {
   return models.filter(function (m) {
     if (m.enabled === false) return false;
     var name = String(m.modelName || '');
-    if (kind === 'image') return m.provider === 'zhipu' && /cogview/i.test(name);
-    if (kind === 'video') return m.provider === 'zhipu' && /cogvideo/i.test(name);
+    if (kind === 'image') return (m.provider === 'dola' && /seedream/i.test(name)) || (m.provider === 'zhipu' && /cogview/i.test(name));
+    if (kind === 'video') return m.provider === 'dola' && /seedance/i.test(name);
     if (kind === 'audio') return m.provider === 'zhipu' && /tts/i.test(name);
     if (hasImageUp) return m.provider === 'zhipu' && /glm-4v/i.test(name);
     return (m.provider === 'deepseek' || m.provider === 'zhipu') && !/cogview|cogvideo|tts|glm-4v/i.test(name);
@@ -6225,7 +6225,8 @@ function accountsForNode(n) {
     return uk === 'image' || uk === 'upload-image' || (u.nodeType === 'storyboard' && MC.parseContent(u).referenceImage);
   });
   var plats = kind === 'audio' ? ['zhipu']
-    : (kind === 'image' || kind === 'video') ? ['zhipu', 'doubao', 'dreamina', 'muse', 'kaggle', 'modelscope', 'colab']
+    : kind === 'video' ? ['dola']
+    : kind === 'image' ? ['dola', 'zhipu']
     : hasImageUp ? ['zhipu'] : ['deepseek', 'zhipu'];
   return accounts.filter(function (a) { return plats.indexOf(a.platform) >= 0; });
 }
@@ -6297,7 +6298,8 @@ function removePin(nodeId) {
   return chain.then(function () {
     var n = DS.findNode(S, nodeId);
     if (n && ['image', 'video', 'audio'].indexOf(DS.kindOfNode(n)) >= 0) {
-      return DS.setNodeFields(S, nodeId, { content: { platform: 'zhipu' } });
+      var k2 = DS.kindOfNode(n);
+      return DS.setNodeFields(S, nodeId, { content: { platform: k2 === 'audio' ? 'zhipu' : 'dola' } });
     }
     return null;
   });
@@ -7479,7 +7481,7 @@ function bindMine(planners) {
 function openAccountSheet(a) {
   var isEdit = !!a;
   a = a || { name: '', platform: 'zhipu', region: '', credentialKind: 'apiKey', credentialRef: '', quotaRemaining: 5, quotaResetAt: null, note: '' };
-  var plats = [['zhipu', '智谱'], ['deepseek', 'DeepSeek'], ['doubao', '豆包'], ['dreamina', '即梦'], ['muse', 'Muse'], ['kaggle', 'Kaggle'], ['modelscope', '魔搭'], ['colab', 'Colab'], ['other', '其他']];
+  var plats = [['dola', 'Dola'], ['zhipu', '智谱'], ['deepseek', 'DeepSeek'], ['doubao', '豆包'], ['dreamina', '即梦'], ['muse', 'Muse'], ['kaggle', 'Kaggle'], ['modelscope', '魔搭'], ['colab', 'Colab'], ['other', '其他']];
   var resetVal = a.quotaResetAt ? new Date(a.quotaResetAt).toISOString().slice(0, 16) : '';
   openSheet('<h3>' + (isEdit ? '编辑账号' : '添加账号') + '</h3>' +
     '<div class="field"><label>名称</label><input type="text" id="acName" value="' + esc(a.name) + '" placeholder="如 智谱账号 C"></div>' +
@@ -7521,7 +7523,7 @@ function openAccountSheet(a) {
 function openModelSheet(m) {
   var isEdit = !!m;
   m = m || { provider: 'zhipu', displayName: '', modelName: '', baseUrl: '', credentialRef: '', enabled: true };
-  var provs = [['zhipu', '智谱'], ['deepseek', 'DeepSeek'], ['openai', 'OpenAI'], ['anthropic', 'Anthropic'], ['muse', 'Muse'], ['dreamina', '即梦']];
+  var provs = [['dola', 'Dola'], ['zhipu', '智谱'], ['deepseek', 'DeepSeek'], ['openai', 'OpenAI'], ['anthropic', 'Anthropic'], ['muse', 'Muse'], ['dreamina', '即梦']];
   openSheet('<h3>' + (isEdit ? '编辑模型' : '添加模型') + '</h3>' +
     '<div class="field"><label>供应商</label><select id="mdProvider">' + provs.map(function (p) { return '<option value="' + p[0] + '"' + (m.provider === p[0] ? ' selected' : '') + '>' + p[1] + '</option>'; }).join('') + '</select></div>' +
     '<div class="field"><label>显示名称</label><input type="text" id="mdDisplay" value="' + esc(m.displayName) + '" placeholder="如 智谱 CogView 生图"></div>' +
