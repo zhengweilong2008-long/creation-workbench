@@ -221,6 +221,10 @@ function seedCanvas() {
   };
 }
 
+function emptyCanvas() {
+  return { nodes: [], edges: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, groups: [], counters: {} };
+}
+
 function seedProjects() {
   return { projects: [], counters: {}, seeded: false };
 }
@@ -324,7 +328,7 @@ function resolveProjectId(store, projectId) {
 
 function loadCanvasOf(store, projectId) {
   const pid = resolveProjectId(store, projectId);
-  return store.load('canvas:' + pid, seedCanvas());
+  return store.load('canvas:' + pid, emptyCanvas());
 }
 
 function saveCanvasOf(store, projectId, canvas) {
@@ -385,7 +389,7 @@ function computeTextThumb(canvas) {
 }
 
 function publicProject(store, project) {
-  const canvas = store.load('canvas:' + project.id, seedCanvas());
+  const canvas = store.load('canvas:' + project.id, emptyCanvas());
   return {
     id: project.id, name: project.name,
     createdAt: project.createdAt, updatedAt: project.updatedAt,
@@ -522,11 +526,12 @@ function downstreamTypes(node) {
 
 function upstreamTypes(node) {
   if (!node) return [];
+  const targetType = node.nodeType === 'upload' ? (nodeMediaType(node) || 'video') : node.nodeType;
   return NODE_TYPES.filter((t) => {
     if (t === 'upload') {
-      return ['image', 'video', 'audio'].some((mt) => (UPLOAD_DOWNSTREAM[mt] || []).includes(node.nodeType));
+      return ['image', 'video', 'audio'].some((mt) => (UPLOAD_DOWNSTREAM[mt] || []).includes(targetType));
     }
-    return (CONNECTION_MATRIX[t] || []).includes(node.nodeType);
+    return (CONNECTION_MATRIX[t] || []).includes(targetType);
   });
 }
 
@@ -534,11 +539,18 @@ function branchLabel(sourceType, targetType) {
   return BRANCH_LABELS[sourceType + '>' + targetType] || '';
 }
 
+function effectiveNodeType(node) {
+  if (!node) return null;
+  if (node.nodeType === 'upload') return nodeMediaType(node) || 'video';
+  return node.nodeType;
+}
+
 function validateConnectionTypes(sourceNode, targetNode) {
   if (!sourceNode || !targetNode) return { ok: false, reason: '连线端点不存在' };
   if (sourceNode.id === targetNode.id) return { ok: false, reason: '不能把节点连到自己' };
   const allowed = downstreamTypes(sourceNode);
-  if (allowed.includes(targetNode.nodeType)) return { ok: true, branch: branchLabel(sourceNode.nodeType, targetNode.nodeType) };
+  const targetType = effectiveNodeType(targetNode);
+  if (allowed.includes(targetType)) return { ok: true, branch: branchLabel(effectiveNodeType(sourceNode), targetType) };
   const sLabel = NODE_TYPE_LABELS[sourceNode.nodeType] || sourceNode.nodeType;
   const tLabel = NODE_TYPE_LABELS[targetNode.nodeType] || targetNode.nodeType;
   if (!allowed.length) {
@@ -1241,7 +1253,7 @@ function collectHistory(storeArg) {
   const items = [];
   const seen = new Set();
   for (const project of projectsData.projects || []) {
-    const canvas = st.load('canvas:' + project.id, seedCanvas());
+    const canvas = st.load('canvas:' + project.id, emptyCanvas());
     for (const node of canvas.nodes || []) {
       if (!node.result || node.nodeType === 'upload') continue;
       if (node.status && node.status !== 'success') continue;
@@ -1454,7 +1466,7 @@ function handleAssets(req, res, id, url) {
       let stillCanvas = false;
       if (!stillAsset) {
         for (const p of loadProjects(store).projects || []) {
-          const c = store.load('canvas:' + p.id, seedCanvas());
+          const c = store.load('canvas:' + p.id, emptyCanvas());
           if ((c.nodes || []).some((n) => n.result === removed.url || parseContent(n).url === removed.url)) { stillCanvas = true; break; }
         }
       }
@@ -1607,7 +1619,7 @@ function handleProjects(req, res, id) {
       };
       data.projects.push(project);
       store.save('projects', data);
-      store.save('canvas:' + project.id, seedCanvas());
+      store.save('canvas:' + project.id, emptyCanvas());
       sendJson(res, 200, { ok: true, project: publicProject(store, project) });
     });
   }
@@ -4787,7 +4799,7 @@ if (require.main === module) {
 
 // __EXPORTS__
 module.exports = {
-  createFileStore, createMemoryStore, seedCanvas, seedAccounts, seedModels, seedJobs, seedProjects, seedAssets,
+  createFileStore, createMemoryStore, seedCanvas, emptyCanvas, seedAccounts, seedModels, seedJobs, seedProjects, seedAssets,
   nextId, parseContent, serializeContent, findNode, upstreamNodes, upstreamText,
   upstreamImage, upstreamStoryboardDuration, findPinnedAccountId,
   ensureProjects, loadProjects, resolveProjectId, loadCanvasOf, saveCanvasOf,

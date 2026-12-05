@@ -30,8 +30,9 @@ test('双击修复：候选在 pointerdown 判定、面板在 pointerup 无拖�
   assert.ok(HTML.includes('dblCandidate: dblCand'), '手势记录双击候选');
   assert.ok(HTML.includes('g.dblCandidate && (g.dist || 0) <= DRAG_DEAD'), 'pointerup 无拖动才开面板');
   assert.ok(!HTML.includes("mode: 'dbl'"), '不再有 pointerdown 直接开面板的 dbl 模式');
-  assert.ok(HTML.includes("$('promptMask').addEventListener('click', function () { if (Date.now() < overlayGuardUntil) return; closePromptCard(); })"), '面板 mask 忽略打开手势的重定向 click');
-  assert.ok(HTML.includes("$('sheetMask').addEventListener('click', function () { if (Date.now() < overlayGuardUntil) return; closeSheet(); })"), 'sheet mask 同守卫');
+  assert.ok(HTML.includes("$('promptMask').addEventListener('click', function () { if (isRetargetedClick(null)) return; closePromptCard(); })"), '面板 mask 忽略打开手势的重定向 click');
+  assert.ok(HTML.includes("$('sheetMask').addEventListener('click', function () { if (isRetargetedClick(null)) return; closeSheet(); })"), 'sheet mask 同守卫');
+  assert.ok(HTML.includes('function isRetargetedClick'), '守卫只吞重定向 click，真点放行');
   assert.ok(!HTML.includes('openPromptCard(nid);\n      return;'), 'pointerdown 不再开面板');
 });
 

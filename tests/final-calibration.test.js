@@ -98,7 +98,8 @@ test('final: hover-style wire discrimination in frontend (no global dimming)', (
   assert.ok(html.includes('.node.wire-hover-no{opacity:.7}'), '不可连悬停变暗至 70%');
   assert.ok(!html.includes('.node.wire-dim{opacity:.35'), '全体 .35 灰度已移除');
   assert.ok(html.includes('function updateWireHover'), '悬停更新函数存在');
-  assert.ok(html.includes("body.wiring #fabAdd"), '拉线中快捷按钮隐藏保留');
+  assert.ok(html.includes("body.wire-drag #fabAdd"), '真拖线中快捷按钮隐藏保留（点选连线模式不藏）');
+  assert.ok(html.includes("classList.toggle('wire-drag'"), 'wire-drag 只在 port 拖动时挂');
 });
 
 test('final: tidy params calibrated (col gap 100, row gap 180)', () => {

@@ -84,6 +84,43 @@ test('projects: seed only on first run; delete-all stays empty; create after emp
   assert.equal(migrated.seeded, true);
 });
 
+test('projects: new project is a truly blank canvas (0 nodes), seed only in first example project', () => {
+  const store = makeStore();
+  const first = S.loadProjects(store);
+  assert.equal(S.loadCanvasOf(store, first.projects[0].id).nodes.length, 4, '首次示例项目带示例节点');
+  // 新建项目（与 POST /api/projects 同路径：emptyCanvas）
+  const data = S.loadProjects(store);
+  const p2 = { id: S.nextId(data, 'p'), name: '新项目', createdAt: 'x', updatedAt: 'x', cover: null };
+  data.projects.push(p2);
+  store.save('projects', data);
+  store.save('canvas:' + p2.id, S.emptyCanvas());
+  assert.equal(S.loadCanvasOf(store, p2.id).nodes.length, 0, '新建项目零节点');
+  // 画布文件缺失时兜底也是空白，不带示例
+  const p3 = { id: S.nextId(data, 'p'), name: '无文件项目', createdAt: 'x', updatedAt: 'x', cover: null };
+  data.projects.push(p3);
+  store.save('projects', data);
+  assert.equal(S.loadCanvasOf(store, p3.id).nodes.length, 0, '无画布文件兜底为空白');
+  // 删掉示例项目后新建仍空白
+  const after = S.loadProjects(store);
+  after.projects = after.projects.filter((p) => p.id !== first.projects[0].id);
+  store.save('projects', after);
+  const p4 = { id: S.nextId(after, 'p'), name: '删后新建', createdAt: 'x', updatedAt: 'x', cover: null };
+  after.projects.push(p4);
+  store.save('projects', after);
+  store.save('canvas:' + p4.id, S.emptyCanvas());
+  assert.equal(S.loadCanvasOf(store, p4.id).nodes.length, 0, '删示例后新建仍零节点');
+});
+
+test('matrix: upload nodes work as connect targets by media type', () => {
+  const upImg = node('u1', 'upload', { content: JSON.stringify({ platform: 'upload', mediaType: 'image' }), result: '/api/outputs/a.png' });
+  const upVid = node('u2', 'upload', { content: JSON.stringify({ platform: 'upload', mediaType: 'video' }), result: '/api/outputs/a.mp4' });
+  const vid = node('v1', 'video');
+  assert.equal(S.validateConnectionTypes(upImg, upVid).ok, true, '上传图片 -> 上传视频（作参考）可连');
+  assert.equal(S.validateConnectionTypes(upImg, vid).ok, true, '上传图片 -> 视频可连');
+  assert.equal(S.validateConnectionTypes(vid, upImg).ok, false, '视频 -> 上传图片仍拒连');
+  assert.ok(S.upstreamTypes(upVid).includes('upload'), '上传视频的上游含 upload');
+});
+
 test('projects: progress counts finished video segments and compose status; cover from image', () => {
   const canvas = {
     nodes: [
