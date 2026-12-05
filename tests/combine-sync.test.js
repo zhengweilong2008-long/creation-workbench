@@ -1,4 +1,4 @@
-// 结合版同步测试（2026-12-05）：图片↔视频传递拒连、customSize 存取、整理单算法幂等
+// 结合版同步测试（2026-12-05）：图片↔视频传递拒连、customSize 已移除（旧数据清洗）、整理单算法幂等
 process.env.ACCESS_TOKEN = process.env.ACCESS_TOKEN || 'test-token';
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -89,25 +89,19 @@ test('许愿校验同源：validatePlan 传递连线被丢弃', () => {
   assert.match(dropped[0].reason, /已经连上了/);
 });
 
-test('customSize 存取：字段与 content 同步、钳制、size 跟随', () => {
+test('customSize 已移除：旧数据一律清洗，尺寸不跟随', () => {
   const n = node('i1', 'image');
   n.customSize = { w: 320, h: 200 };
   const out = S.sanitizeCanvas({ nodes: [n], edges: [], groups: [], viewport: {} }, null);
   const got = out.canvas.nodes[0];
-  assert.deepEqual(got.customSize, { w: 320, h: 200 });
-  assert.deepEqual(got.size, { width: 320, height: 200 });
-  assert.deepEqual(JSON.parse(got.content).customSize, { w: 320, h: 200 });
+  assert.equal(got.customSize, null);
+  assert.equal(JSON.parse(got.content).customSize, undefined);
 
   const n2 = node('i2', 'image');
   n2.content = JSON.stringify({ customSize: { w: 40, h: 99999 } });
   const out2 = S.sanitizeCanvas({ nodes: [n2], edges: [], groups: [], viewport: {} }, null);
-  assert.deepEqual(out2.canvas.nodes[0].customSize, { w: 120, h: 1600 });
-
-  const n3 = node('i3', 'image');
-  n3.content = JSON.stringify({ customSize: { w: 'x' } });
-  const out3 = S.sanitizeCanvas({ nodes: [n3], edges: [], groups: [], viewport: {} }, null);
-  assert.equal(out3.canvas.nodes[0].customSize, null);
-  assert.equal(JSON.parse(out3.canvas.nodes[0].content).customSize, undefined);
+  assert.equal(out2.canvas.nodes[0].customSize, null);
+  assert.equal(JSON.parse(out2.canvas.nodes[0].content).customSize, undefined);
 });
 
 /* ---- 前端整理单算法：从 index.html 抽 MC 逻辑块在 vm 中运行 ---- */

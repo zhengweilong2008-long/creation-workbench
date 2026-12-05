@@ -623,18 +623,11 @@ function sanitizeNode(raw, canvasData, idMap, usedIds) {
   let content = '{}';
   if (raw && typeof raw.content === 'string') content = raw.content;
   else if (raw && raw.content && typeof raw.content === 'object') content = serializeContent(raw.content);
-  // customSize (batch 22 node resize): accept node.customSize or content.customSize,
-  // clamp, and keep both representations in sync so the frontend reads either.
-  let customSize = null;
-  const rawCs = (raw && raw.customSize && typeof raw.customSize === 'object') ? raw.customSize : null;
+  // Node custom size was removed (2026-12-05): strip any legacy customSize
+  // so node size is decided only by type defaults and ratio sizing.
+  const customSize = null;
   const contentObj = parseContent({ content });
-  const contentCs = (contentObj.customSize && typeof contentObj.customSize === 'object') ? contentObj.customSize : null;
-  const csSrc = rawCs || contentCs;
-  if (csSrc && Number.isFinite(csSrc.w) && Number.isFinite(csSrc.h)) {
-    customSize = { w: clampNum(csSrc.w, 120, 1600, size.width), h: clampNum(csSrc.h, 84, 1600, size.height) };
-    contentObj.customSize = customSize;
-    content = serializeContent(contentObj);
-  } else if (contentCs) {
+  if (contentObj.customSize !== undefined) {
     delete contentObj.customSize;
     content = serializeContent(contentObj);
   }

@@ -125,10 +125,6 @@ html[data-theme="paper"] .proj-meta{background:linear-gradient(transparent,rgba(
 .node-card{position:relative;background:var(--card);border-radius:var(--radius-card);border:2px solid transparent;overflow:hidden;transition:border-color .15s var(--ease),box-shadow .15s var(--ease)}
 .node.sel .node-card{border-color:var(--sel);box-shadow:0 10px 28px rgba(0,0,0,.45)}
 .node.related .node-card{box-shadow:0 0 0 1.5px rgba(255,255,255,.38),0 10px 28px rgba(0,0,0,.35)}
-.nresize-handle{position:absolute;width:28px;height:28px;margin:-14px 0 0 -14px;transform:scale(var(--invZoom,1));transform-origin:center;z-index:8;touch-action:none;display:flex;align-items:center;justify-content:center}
-.nresize-handle i{width:12px;height:12px;border-radius:3px;background:#26262b;border:1.5px solid #fff;display:block}
-.nresize-handle[data-nresize="tl"],.nresize-handle[data-nresize="br"]{cursor:nwse-resize}
-.nresize-handle[data-nresize="tr"],.nresize-handle[data-nresize="bl"]{cursor:nesw-resize}
 .title-edit{width:140px;background:transparent;border:0;border-bottom:1px dashed var(--muted);color:var(--text);font-size:12px;outline:none;padding:0}
 #minimap{position:absolute;left:12px;bottom:150px;width:168px;height:112px;background:rgba(28,28,31,.88);border:1px solid var(--border,#333);border-radius:10px;overflow:hidden;z-index:30;display:none;touch-action:none;backdrop-filter:blur(8px)}
 #minimap.on{display:block}
@@ -319,7 +315,7 @@ html[data-theme="paper"] .asset-meta{background:linear-gradient(transparent,rgba
 .tag{font-size:10.5px;padding:2px 8px;border-radius:999px;background:var(--card2);color:var(--muted);font-family:var(--mono)}
 .note{font-size:12.5px;color:var(--faint);line-height:1.6;padding:8px 2px}
 #toast{position:fixed;left:50%;bottom:calc(96px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(8px);background:var(--card2);color:var(--text);border:1px solid var(--line);padding:11px 18px;border-radius:999px;font-size:13.5px;z-index:60;opacity:0;pointer-events:none;transition:opacity .2s var(--ease),transform .2s var(--ease);max-width:88vw;text-align:center}
-#toast.on{opacity:1;transform:translateX(-50%)}
+#toast.on{opacity:1;transform:translateX(-50%);pointer-events:auto}
 @media (min-width:720px){
 .home-body,.assets-grid,.mine-sec{max-width:760px;margin:0 auto;width:100%}
 .proj-grid{grid-template-columns:repeat(3,1fr)}
@@ -593,7 +589,6 @@ html[data-theme="paper"] .color-row .dot{border-color:rgba(43,38,32,.3)}
       <button id="nbMore"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg>更多</button>
     </div>
     <div class="action-bar" id="edgeBar">
-      <button id="ebCut"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.5 8.5L20 20M8.5 15.5L20 4"/></svg>断开连线</button>
       <button id="ebUp"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg>定位上游</button>
       <button id="ebDown"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 5l7 7-7 7"/></svg>定位下游</button>
     </div>
@@ -1757,8 +1752,6 @@ var RATIO_BASE = { video: { w: 264, h: 148 }, image: { w: 240, h: 240 } };
 function nodeSize(node) {
   if (!node) return { w: 240, h: 140 };
   var c = MC.parseContent(node);
-  var cs = (c && c.customSize) || node.customSize;
-  if (cs && cs.w && cs.h) return { w: cs.w, h: cs.h };
   var kind = MC.nodeKind(node);
   if (kind === 'merge') return { w: 264, h: 148 };
   if (kind === 'upload-video') return { w: 264, h: 148 };
@@ -2370,21 +2363,6 @@ function moveNodes(state, ids, dx, dy, commit) {
   if (commit) return persistGroups(state);
   state._localSeq = (state._localSeq || 0) + 1;
   return Promise.resolve();
-}
-function resizeNode(state, nodeId, w, h, x, y, commit) {
-  var n = findNode(state, nodeId);
-  if (!n) return Promise.resolve(null);
-  n.size = { width: w, height: h };
-  var c = MC.parseContent(n);
-  c.customSize = { w: w, h: h };
-  n.content = JSON.stringify(c);
-  n.customSize = { w: w, h: h };
-  n.position = { x: Math.round(x), y: Math.round(y) };
-  if (commit) {
-    var doc = clone({ nodes: state.canvas.nodes, edges: state.canvas.edges, viewport: state.canvas.viewport });
-    return applyDoc(state, doc).then(function (res) { syncGroups(state); saveGroups(state.ls, state.pid, state.groups); return res; });
-  }
-  return Promise.resolve(n);
 }
 function setNodeFields(state, id, fields) {
   snapshot(state);
@@ -3848,7 +3826,7 @@ return {
   moveGroup: moveGroup, resizeGroup: resizeGroup, groupTerminals: groupTerminals,
   groupRect: groupRect, groupPadOf: groupPadOf, syncGroups: syncGroups, setGroupPad: setGroupPad,
   groupOfNode: groupOfNode, removeFromGroup: removeFromGroup, addToGroup: addToGroup,
-  nodesInRect: nodesInRect, edgeMidpoint: edgeMidpoint, portPoint: portPoint, nodeCenter: nodeCenter, physicalPortPoint: physicalPortPoint, anchorSides: anchorSides, pathFromPoints: pathFromPoints, edgeGeometry: edgeGeometry, wirePathD: wirePathD, cubicPoint: cubicPoint, wireGeometries: wireGeometries, previewGeometry: previewGeometry, portSidesForNode: portSidesForNode, groupPortPoint: groupPortPoint, upstreamCurve: upstreamCurve, beginDrag: beginDrag, endDrag: endDrag, resizeNode: resizeNode, nodeSizeFromRatio: nodeSizeFromRatio, fitNodeSize: fitNodeSize,
+  nodesInRect: nodesInRect, edgeMidpoint: edgeMidpoint, portPoint: portPoint, nodeCenter: nodeCenter, physicalPortPoint: physicalPortPoint, anchorSides: anchorSides, pathFromPoints: pathFromPoints, edgeGeometry: edgeGeometry, wirePathD: wirePathD, cubicPoint: cubicPoint, wireGeometries: wireGeometries, previewGeometry: previewGeometry, portSidesForNode: portSidesForNode, groupPortPoint: groupPortPoint, upstreamCurve: upstreamCurve, beginDrag: beginDrag, endDrag: endDrag, nodeSizeFromRatio: nodeSizeFromRatio, fitNodeSize: fitNodeSize,
   beginWire: beginWire, beginGroupWire: beginGroupWire, completeWire: completeWire, addDownstream: addDownstream,
   wireBranches: wireBranches, BRANCH_LABELS: BRANCH_LABELS, upstreamFeedInfo: upstreamFeedInfo, kindOfNode: kindOfNode,
   mergeSegments: mergeSegments, mergeTotal: mergeTotal, setSegmentOrder: setSegmentOrder,
@@ -3936,6 +3914,7 @@ var jobProgress = {}; /* nodeId -> {pct,label} */
 var wireCtx = null; /* {nodeId, side, groupId} */
 var dropWire = null; /* wire held open by the drag-to-blank drop menu */
 var edgeSel = null; /* edge id */
+var edgeCut = null; /* edge id whose scissors are shown (double-tap wire) */
 var flashEdgeId = null; /* newly connected wire flashes once so the link is unmissable */
 var flashTimer = null;
 function flashEdge(edgeId) {
@@ -4512,14 +4491,14 @@ function scissorsHTML() {
     if (!mid) return '';
     return '<button class="scissors-btn" data-scissors="' + edge.id + '" style="left:' + mid.x + 'px;top:' + mid.y + 'px" aria-label="断开连线">' + ic('scissors') + '</button>';
   }
-  if (edgeSel) {
-    var e = (S.canvas.edges || []).find(function (x) { return x.id === edgeSel; });
+  if (edgeCut && edgeCut === edgeSel) {
+    var e = (S.canvas.edges || []).find(function (x) { return x.id === edgeCut; });
     if (e) out.push(btn(e));
   }
   if (groupSel) {
     var ids = DS.groupMembers(S, groupSel).map(function (n) { return n.id; });
     (S.canvas.edges || []).forEach(function (e2) {
-      if (ids.includes(e2.source) && ids.includes(e2.target) && e2.id !== edgeSel) out.push(btn(e2));
+      if (ids.includes(e2.source) && ids.includes(e2.target) && e2.id !== edgeCut) out.push(btn(e2));
     });
   }
   return out.join('');
@@ -4578,18 +4557,12 @@ function renderCanvas() {
     var dimCls = ''; /* batch 25: no global dimming at render; hover classes are applied live by updateWireHover */
     var psides = DS.portSidesForNode(S, n);
     var dragTop = S.dragLock && S.dragLock.ids.indexOf(n.id) >= 0;
-    var resizeHandles = (sel && S.selection.length === 1 && !S.multiMode && !wireCtx) ? ['tl', 'tr', 'bl', 'br'].map(function (c) {
-      var hx = (c === 'tr' || c === 'br') ? sz.w : 0;
-      var hy = (c === 'bl' || c === 'br') ? DS.TITLE_H + sz.h : DS.TITLE_H;
-      return '<div class="nresize-handle" data-nresize="' + c + '" data-node="' + n.id + '" style="left:' + hx + 'px;top:' + hy + 'px"><i></i></div>';
-    }).join('') : '';
     return '<div class="node' + (sel ? ' sel' : '') + (relatedSet[n.id] && !sel ? ' related' : '') + (S.multiMode && sel ? ' msel' : '') + (wireSrc ? ' wire-src' : '') + wireSrcCls + dimCls + '" data-node="' + n.id + '" style="left:' + n.position.x + 'px;top:' + n.position.y + 'px;width:' + sz.w + 'px;z-index:' + (dragTop ? 9 : (sel || wireSrc ? 5 : 2)) + '">' +
       '<div class="node-title">' + ic(nodeIcon(n)) + '<span class="t" data-title-for="' + n.id + '">' + esc(n.title) + '</span></div>' +
       '<div class="node-card" style="height:' + sz.h + 'px">' + nodeBodyHTML(n) + '</div>' +
       '<div class="node-check">' + ic('check') + '</div>' +
       '<div class="port in side-' + psides.in + '" data-port="in" data-side="' + psides.in + '" data-node="' + n.id + '" style="' + portStyleFor(psides.in, sz) + '"><i>' + ic('plus') + '</i></div>' +
       '<div class="port out side-' + psides.out + '" data-port="out" data-side="' + psides.out + '" data-node="' + n.id + '" style="' + portStyleFor(psides.out, sz) + '"><i>' + ic('plus') + '</i></div>' +
-      resizeHandles +
       '</div>';
   }).join('');
   $('scissorsLayer').innerHTML = scissorsHTML();
@@ -4599,7 +4572,7 @@ function renderCanvas() {
       e.stopPropagation();
       var edge = (S.canvas.edges || []).find(function (x) { return x.id === b.dataset.scissors; });
       if (!edge) return;
-      DS.disconnect(S, edge.source, edge.target).then(function () { edgeSel = null; renderCanvas(); toast('已断开连线'); });
+      DS.disconnect(S, edge.source, edge.target).then(function () { edgeSel = null; edgeCut = null; renderCanvas(); toastUndo('已断开连线'); });
     });
   });
   $('cvEmpty').style.display = nodes.length ? 'none' : 'flex';
@@ -5016,16 +4989,6 @@ function onPointerDown(e) {
     if (lastTitleTap.id === tid && nowT - lastTitleTap.t < 400) { lastTitleTap = { id: null, t: 0 }; startTitleEdit(tid); return; }
     lastTitleTap = { id: tid, t: nowT };
   }
-  var nrEl = e.target.closest('[data-nresize]');
-  if (nrEl) {
-    var rn = DS.findNode(S, nrEl.dataset.node);
-    if (rn) {
-      var rsz = DS.nodeSize(rn);
-      var rc = MC.parseContent(rn);
-      gesture = Object.assign({}, base, { mode: 'nresize', nodeId: rn.id, corner: nrEl.dataset.nresize, wx0: w.x, wy0: w.y, w0: rsz.w, h0: rsz.h, x0: rn.position.x, y0: rn.position.y, keepRatio: rn.nodeType === 'image' || rn.nodeType === 'video' || String(rn.nodeType).indexOf('upload') === 0, ratio: (rc.naturalWidth || rsz.w) / (rc.naturalHeight || rsz.h || 1), snapTaken: false });
-      return;
-    }
-  }
   var handleEl = e.target.closest('[data-ghandle]');
   if (handleEl) {
     var g0 = (S.groups || []).find(function (g) { return g.id === handleEl.dataset.gid; });
@@ -5170,23 +5133,6 @@ function onPointerMove(e) {
     groupSel = gesture.gid; edgeSel = null;
     DS.moveGroup(S, gesture.gid, dd2.x, dd2.y, false);
     renderCanvas();
-  } else if (gesture.mode === 'nresize') {
-    if (!gesture.snapTaken) { DS.snapshot(S); gesture.snapTaken = true; }
-    var dw = w.x - gesture.wx0, dh = w.y - gesture.wy0;
-    var fromL = gesture.corner === 'tl' || gesture.corner === 'bl';
-    var fromT = gesture.corner === 'tl' || gesture.corner === 'tr';
-    var nw = Math.max(120, gesture.w0 + (fromL ? -dw : dw));
-    var nh = Math.max(84, gesture.h0 + (fromT ? -dh : dh));
-    if (gesture.keepRatio) {
-      if (Math.abs(dw) >= Math.abs(dh)) nh = nw / gesture.ratio; else nw = nh * gesture.ratio;
-      if (nh < 84) { nh = 84; nw = nh * gesture.ratio; }
-      if (nw < 120) { nw = 120; nh = nw / gesture.ratio; }
-    }
-    nw = Math.round(nw); nh = Math.round(nh);
-    var nx = fromL ? gesture.x0 + gesture.w0 - nw : gesture.x0;
-    var ny = fromT ? gesture.y0 + gesture.h0 - nh : gesture.y0;
-    DS.resizeNode(S, gesture.nodeId, nw, nh, nx, ny, false);
-    renderCanvas();
   } else if (gesture.mode === 'gresize') {
     if (!gesture.snapTaken) { DS.snapshot(S); gesture.snapTaken = true; }
     var mids3 = DS.groupMembers(S, gesture.gid).map(function (n) { return n.id; });
@@ -5222,7 +5168,6 @@ function onPointerUp(e) {
   setPortsHidden(false);
   if (g.mode === 'dbl') return; /* prompt card already opened at pointerdown */
   var w = screenToWorld(e.clientX, e.clientY);
-  if (g.mode === 'nresize') { var rn2 = DS.findNode(S, g.nodeId); if (rn2) { var rsz2 = DS.nodeSize(rn2); DS.resizeNode(S, g.nodeId, rsz2.w, rsz2.h, rn2.position.x, rn2.position.y, true); } renderCanvas(); return; }
   if (g.mode === 'gresize') { var gg3 = S.groups.find(function (x) { return x.id === g.gid; }); DS.setGroupPad(S, g.gid, gg3 ? DS.groupPadOf(S, gg3) : g.pad0, true); renderCanvas(); return; }
   if (g.mode === 'gadd') {
     if (!g.moved) { wireCtx = DS.beginGroupWire(S, g.gid); groupSel = g.gid; renderCanvas(); toast('点击节点完成连线，或在下方添加下游'); }
@@ -5240,6 +5185,8 @@ function onPointerUp(e) {
     cancelPendingDeselect(); cancelPlayerTimer();
     if (wireCtx) { exitWire(true); return; }
     edgeSel = g.edgeId; groupSel = null; S.selection = []; S.multiMode = false;
+    if (isDoubleTap('edge:' + g.edgeId, e)) { clearLastTap(); edgeCut = g.edgeId; }
+    else { edgeCut = null; recordTap('edge:' + g.edgeId, e); }
     renderCanvas();
     return;
   }
@@ -5596,11 +5543,6 @@ $('nbMore').addEventListener('click', function () {
     var r = $('surface').getBoundingClientRect();
     DS.pasteNodes(S, screenToWorld(r.left + r.width / 2, r.top + r.height / 2)).then(function (ids) { S.selection = ids; renderCanvas(); toast('已粘贴'); });
   };
-});
-$('ebCut').addEventListener('click', function () {
-  var e = (S.canvas.edges || []).find(function (x) { return x.id === edgeSel; });
-  if (!e) return;
-  DS.disconnect(S, e.source, e.target).then(function () { edgeSel = null; renderCanvas(); toast('已断开连线'); });
 });
 $('ebUp').addEventListener('click', function () {
   var e = (S.canvas.edges || []).find(function (x) { return x.id === edgeSel; });
