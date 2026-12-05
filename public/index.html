@@ -341,9 +341,13 @@ html[data-theme="paper"]{--cyan:#0e7d99}
    松手立即还原（clearWireDimState）；源保持边框与端口。实测注：LibTV 边框高亮不等于可连
    （合成作源悬停也出框却被拒），我方只对真实可连目标高亮（更准），与 LibTV 的差异在此注明。 ---- */
 .node{transition:opacity .15s var(--ease),filter .15s var(--ease)}
-.node.wire-dim{opacity:.35;filter:grayscale(.8)}
-.node.wire-dim .node-title{color:var(--faint)}
-.node.wire-dim .node-card{border-color:transparent;box-shadow:none}
+/* batch 25 hover-style discrimination (LibTV final measurement): no global dimming while dragging over blank space; hovering an illegal target dims only that target to ~70% with no border; hovering a legal target gives it a bright border highlight and a slightly brighter interior; the source keeps its border and ports; quick buttons stay hidden while wiring; release/move-out restores immediately */
+.node.wire-hover-ok .node-card{border-color:#fff;box-shadow:0 0 0 2px var(--cyan),0 0 18px rgba(31,200,232,.45);filter:brightness(1.18)}
+.node.wire-hover-ok .port.in,.node.wire-hover-ok .port.out{display:flex}
+.node.wire-hover-ok .port.in i,.node.wire-hover-ok .port.out i{color:var(--cyan);border-color:var(--cyan)}
+.node.wire-hover-no{opacity:.7}
+.node.wire-hover-no .node-title{color:var(--faint)}
+.node.wire-hover-no .node-card{border-color:transparent;box-shadow:none}
 .node.wire-ok-in,.node.wire-ok-out{opacity:.82}
 .node.wire-ok-in .node-card,.node.wire-ok-out .node-card{border-color:var(--cyan);box-shadow:0 0 0 1px var(--cyan)}
 .node.wire-ok-in .port.in,.node.wire-ok-out .port.out{display:flex}
@@ -733,21 +737,21 @@ var KIND_LABELS = {
   merge: '合成', audio: '音频', account: '账号', 'upload-image': '上传图片', 'upload-video': '上传视频', 'upload-audio': '上传音频'
 };
 /* LibTV 网页实测校准（2026-12-05，实际拉线）：音频->图片/文本拒连、视频->图片拒连、
-   视频->音频可连（提取音轨）、图片/音频/视频/文本->分镜可连、合成->视频/文本/图片/音频/分镜拒连、
+   视频->音频可连（提取音轨）、图片/音频/文本->分镜可连、视频->分镜拒连（最终实测 9 次全拒+菜单禁用）、合成->视频/文本/图片/音频/分镜拒连、
    合成->合成可连（成片续接）。图片->音频：网页实测能连、用户口径不能连，pending 待用户裁定，
-   暂按不能连（矩阵不含 audio）。分镜上游=文本/图片/音频/视频；分镜产出保留图片/视频/文本。 */
+   暂按不能连（矩阵不含 audio）。分镜上游=文本/图片/音频；分镜产出保留图片/视频/文本。 */
 var DOWNSTREAM_MATRIX = {
   text: ['image', 'video', 'audio', 'storyboard', 'text', 'model', 'compress'],
   storyboard: ['image', 'video', 'text'],
   image: ['video', 'image', 'merge', 'text', 'model', 'storyboard'],
-  video: ['video', 'merge', 'text', 'audio', 'storyboard'],
+  video: ['video', 'merge', 'text', 'audio'],
   audio: ['video', 'merge', 'storyboard'],
   merge: ['merge'],
   account: ['image', 'video', 'audio', 'text'],
   model: ['text'],
   compress: ['text'],
   'upload-image': ['video', 'image', 'text', 'merge', 'model', 'storyboard'],
-  'upload-video': ['merge', 'video', 'text', 'storyboard'],
+  'upload-video': ['merge', 'video', 'text'],
   'upload-audio': ['merge', 'video', 'storyboard']
 };
 var BRANCH_LABELS = {
@@ -784,6 +788,10 @@ function canConnectNodes(canvas, srcId, tgtId) {
     return { ok: false, reason: '这条连线已经存在' };
   }
   var sk = nodeKind(s), tk = nodeKind(t);
+  /* batch 25: an audio node accepts a single inbound edge (LibTV final measurement) */
+  if (tk === 'audio' && (canvas.edges || []).some(function (e) { return e.target === tgtId && e.source !== srcId; })) {
+    return { ok: false, reason: '音频只能接一条上游，先断开现有连线' };
+  }
   if (!canConnectKinds(sk, tk)) {
     return { ok: false, reason: (KIND_LABELS[sk] || sk) + '不能连到' + (KIND_LABELS[tk] || tk) + '（上下游分支不允许）' };
   }
@@ -802,7 +810,6 @@ function feedForKinds(srcKind, tgtKind) {
     'video>audio': '上游视频音轨（提取音轨参考）',
     'image>storyboard': '参考图（参考定镜）',
     'audio>storyboard': '台词音频（台词定镜）',
-    'video>storyboard': '视频画面（反推分镜）',
     'merge>merge': '上游成片（成片续接）',
     'video>merge': '整段视频',
     'image>video': '参考图片（图生视频）',
@@ -839,7 +846,6 @@ function feedForKinds(srcKind, tgtKind) {
     'upload-audio>merge': '成片音轨',
     'upload-audio>video': '音轨',
     'upload-image>storyboard': '素材参考图（参考定镜）',
-    'upload-video>storyboard': '素材视频画面（反推分镜）',
     'upload-audio>storyboard': '素材台词音频（台词定镜）'
   };
   return map[key] || '上游数据';
@@ -970,7 +976,8 @@ adj.get(id).forEach(function (next) { indeg.set(next, indeg.get(next) - 1); if (
 }
 return { order: order, cycle: ids.filter(function (id) { return!order.includes(id);})};
 }
-var LAYOUT_PARAMS = { originX: 60, originY: 60, hGap: 80, vGap: 40, compGap: 120, isoGap: 48, lineClear: 14, maxWidth: 1500, maxLayersPerRow: 4, rowGap: 120, targetAspect: 1.6, scheme: 'compact', orientation: 'horizontal', isoMaxWidth: 1500 };
+/* batch 25 (LibTV final tidy calibration): left-to-right layers, same-layer left edges aligned in columns, column net gap ~100 (adaptive to card width), row net gap ~180, branch children centered on parent y, groups kept with compact-grid interiors, isolated nodes in a 4-column grid block below-left, idempotent */
+var LAYOUT_PARAMS = { originX: 60, originY: 60, hGap: 100, vGap: 180, compGap: 120, isoGap: 48, lineClear: 14, maxWidth: 1500, maxLayersPerRow: 4, rowGap: 180, targetAspect: 1.6, scheme: 'compact', orientation: 'horizontal', isoMaxWidth: 1500 };
 var TIDY_SCHEMES = [
 { id: 'compact', label: '一键整理', desc: '左到右分层、交叉最少、超宽才折行' }
 ];
@@ -1381,7 +1388,31 @@ if (rng > cap) { restoreCenters(best); break; }
 if (maxDelta < 0.05) break;
 }
 }
+function centerBranchBlocks() {
+/* batch 25: branch children spread centered around their parent's y */
+for (var iter = 0; iter < 3; iter++) {
+for (var l = 1; l < layers.length; l++) {
+var col = layers[l];
+var runs = [];
+col.forEach(function (u) {
+var ps = preds.get(u.id);
+var key = ps.length === 1? ps[0]: null;
+if (key && runs.length && runs[runs.length - 1].key === key) runs[runs.length - 1].items.push(u);
+else runs.push({ key: key, items: [u] });
+});
+var des = new Map(center);
+runs.forEach(function (run) {
+if (!run.key || !center.has(run.key)) return;
+var mean = run.items.reduce(function (s, u) { return s + center.get(u.id); }, 0) / run.items.length;
+var delta = center.get(run.key) - mean;
+run.items.forEach(function (u) { des.set(u.id, center.get(u.id) + delta); });
+});
+constrainLayer(col, des);
+}
+}
+}
 relaxCenters(48);
+centerBranchBlocks();
 // 折行与 x：层数 ≤4 单行；更多层时在 2/3/4 层每行中按整体宽高比最接近 targetAspect 选（行宽 ≤ maxWidth），蛇形续排成紧凑多行
 var layerW = layers.map(function (col) { return Math.max.apply(null, col.map(function (u) { return u.w;}));});
 function buildRows(k) {
@@ -1574,6 +1605,8 @@ if (centerRange(center) > round2Cap) { restoreCenters(preRound2); break; }
 }
 if (centerRange(center) <= round2Cap && findConflict()) avoidPasses();
 if (centerRange(center) > round2Cap) restoreCenters(preRound2);
+centerBranchBlocks();
+if (centerRange(center) <= round2Cap && findConflict()) avoidPasses();
 var roFinal = rowOffsets();
 comp.forEach(function (u) { u._ly = center.get(u.id) - u.h / 2 + roFinal.offs[rowOfLayer.get(layer.get(u.id))];});
 return roFinal.height;
@@ -1584,19 +1617,81 @@ var h = layoutComponent(comp);
 comp.forEach(function (u) { out[u.id] = { x: Math.round(u._lx), y: Math.round(bandY + u._ly)};});
 bandY += h + P.compGap;
 });
+/* batch 25: isolated nodes form a compact 4-column grid block below-left of the main graph, separated by compGap */
 if (isolated.length) {
-var ix = P.originX, iy = bandY, isoRowH = 0;
-isolated.slice().sort(function (a, b) { return a.id < b.id? -1: a.id > b.id? 1: 0;}).forEach(function (u) {
-if (ix > P.originX && ix + u.w - P.originX > (P.isoMaxWidth || P.maxWidth)) { ix = P.originX; iy += isoRowH + P.vGap; isoRowH = 0;}
-out[u.id] = { x: Math.round(ix), y: Math.round(iy)};
-ix += u.w + P.isoGap;
-isoRowH = Math.max(isoRowH, u.h);
+var isoSorted = isolated.slice().sort(function (a, b) { return a.id < b.id? -1: a.id > b.id? 1: 0;});
+var isoCols = Math.min(4, isoSorted.length);
+var isoColW = [], isoRowH2 = [];
+isoSorted.forEach(function (u, i) {
+var c = i % isoCols, r = Math.floor(i / isoCols);
+isoColW[c] = Math.max(isoColW[c] || 0, u.w);
+isoRowH2[r] = Math.max(isoRowH2[r] || 0, u.h);
+});
+var isoXs = [], isoYs = [], isoAcc = P.originX;
+isoColW.forEach(function (w) { isoXs.push(isoAcc); isoAcc += w + P.isoGap; });
+isoAcc = bandY;
+isoRowH2.forEach(function (h) { isoYs.push(isoAcc); isoAcc += h + P.isoGap; });
+isoSorted.forEach(function (u, i) {
+out[u.id] = { x: Math.round(isoXs[i % isoCols]), y: Math.round(isoYs[Math.floor(i / isoCols)]) };
 });
 }
 items.forEach(function (u) { delete u._lx; delete u._ly;});
 return out;
 }
-
+function groupGridLayout(items, edges, anchors) {
+/* batch 25: group members re-laid as a compact grid (2x2 style): order by
+   internal layer, then external-anchor barycenter, then id; fill row-major
+   into ceil(sqrt(n)) columns. Pure function of the graph -> idempotent. */
+var out = {};
+if (!items.length) return out;
+var byId = new Map(items.map(function (u) { return [u.id, u]; }));
+var preds = new Map(), succs = new Map();
+items.forEach(function (u) { preds.set(u.id, []); succs.set(u.id, []); });
+(edges || []).forEach(function (e) {
+if (!byId.has(e.source) || !byId.has(e.target) || e.source === e.target) return;
+preds.get(e.target).push(e.source); succs.get(e.source).push(e.target);
+});
+var layer = new Map();
+var indeg = new Map(items.map(function (u) { return [u.id, preds.get(u.id).length]; }));
+var queue = items.filter(function (u) { return !preds.get(u.id).length; }).map(function (u) { return u.id; });
+queue.forEach(function (id) { layer.set(id, 0); });
+while (queue.length) {
+var cur = queue.shift();
+succs.get(cur).forEach(function (nx) {
+layer.set(nx, Math.max(layer.has(nx)? layer.get(nx): 0, layer.get(cur) + 1));
+indeg.set(nx, indeg.get(nx) - 1);
+if (indeg.get(nx) === 0) queue.push(nx);
+});
+}
+var maxL = layer.size? Math.max.apply(null, Array.from(layer.values())): -1;
+items.forEach(function (u) { if (!layer.has(u.id)) { maxL += 1; layer.set(u.id, maxL); } });
+function anchorScore(id) {
+var a = (anchors || {})[id];
+if (!a) return 0;
+var offs = (a.predOff || []).concat(a.succOff || []);
+if (!offs.length) return 0;
+return offs.reduce(function (s, v) { return s + v; }, 0) / offs.length;
+}
+var ordered = items.slice().sort(function (a, b) {
+return (layer.get(a.id) - layer.get(b.id)) || (anchorScore(a.id) - anchorScore(b.id)) || (a.id < b.id? -1: a.id > b.id? 1: 0);
+});
+var cols = Math.ceil(Math.sqrt(ordered.length));
+var gap = 24;
+var colW = [], rowH = [];
+ordered.forEach(function (u, i) {
+var c = i % cols, r = Math.floor(i / cols);
+colW[c] = Math.max(colW[c] || 0, u.w);
+rowH[r] = Math.max(rowH[r] || 0, u.h);
+});
+var xs = [], ys = [], acc = 0;
+colW.forEach(function (w) { xs.push(acc); acc += w + gap; });
+acc = 0;
+rowH.forEach(function (h) { ys.push(acc); acc += h + gap; });
+ordered.forEach(function (u, i) {
+out[u.id] = { x: Math.round(xs[i % cols]), y: Math.round(ys[Math.floor(i / cols)]) };
+});
+return out;
+}
 return {
   clone: clone, clamp: clamp, parseContent: parseContent, findNode: findNode,
   mediaTypeOfNode: mediaTypeOfNode, nodeKind: nodeKind, KIND_LABELS: KIND_LABELS,
@@ -1606,7 +1701,7 @@ return {
   upstreamText: upstreamText, upstreamImage: upstreamImage,
   upstreamStoryboardDuration: upstreamStoryboardDuration, findPinnedAccountId: findPinnedAccountId,
   upstreamFeeds: upstreamFeeds, classifyError: classifyError, defaultPlanners: defaultPlanners,
-  topoOrder: topoOrder, layeredLayout: layeredLayout, LAYOUT_PARAMS: LAYOUT_PARAMS, TIDY_SCHEMES: TIDY_SCHEMES, TIDY_ROTATION: TIDY_ROTATION, tidySchemeOpts: tidySchemeOpts, isVerticalScheme: isVerticalScheme, reachableIds: reachableIds
+  topoOrder: topoOrder, layeredLayout: layeredLayout, groupGridLayout: groupGridLayout, LAYOUT_PARAMS: LAYOUT_PARAMS, TIDY_SCHEMES: TIDY_SCHEMES, TIDY_ROTATION: TIDY_ROTATION, tidySchemeOpts: tidySchemeOpts, isVerticalScheme: isVerticalScheme, reachableIds: reachableIds
 };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = CanvasCore;
@@ -2453,7 +2548,7 @@ function tidyCanvas(state, scheme) {
       var sz = nodeSize(n);
       return { id: n.id, kind: MC.nodeKind(n), w: sz.w, h: sz.h + TITLE_H, x: pos[n.id].x, y: pos[n.id].y };
     });
-    var lp = MC.layeredLayout(mItems, internal, Object.assign({}, MC.tidySchemeOpts(schemeId), { originX: 0, originY: 0, anchors: anchors, hGap: 48, vGap: 28 }));
+    var lp = MC.groupGridLayout(mItems, internal, anchors); /* batch 25: compact grid interior */
     var minX = 1e18, minY = 1e18, maxX = -1e18, maxY = -1e18;
     members.forEach(function (n) {
       var r = rectAt(n.id, lp[n.id]);
@@ -2725,12 +2820,12 @@ function tidyGroup(state, gid) {
   var gr = group ? groupRect(state, group) : null;
   var originX = gr ? gr.x + GROUP_PAD_DEFAULT : 60;
   var originY = gr ? gr.y + GROUP_PAD_DEFAULT + GROUP_STRIP : 60;
-  var layoutPos = MC.layeredLayout(members.map(function (n) {
+  var gridPos = MC.groupGridLayout(members.map(function (n) {
     var sz = nodeSize(n);
     return { id: n.id, w: sz.w, h: sz.h + TITLE_H, x: n.position.x, y: n.position.y };
-  }), edges, { originX: originX, originY: originY });
+  }), edges, null);
   members.forEach(function (n) {
-    if (layoutPos[n.id]) byId[n.id].position = layoutPos[n.id];
+    if (gridPos[n.id]) byId[n.id].position = { x: originX + gridPos[n.id].x, y: originY + gridPos[n.id].y };
   });
   state.groups = (state.groups || []).map(function (g) {
     return g.id === gid ? Object.assign({}, g, { pad: GROUP_PAD_DEFAULT }) : g;
@@ -3359,7 +3454,7 @@ function completeWire(state, wire, targetId) {
   return connect(state, targetId, wire.nodeId);
 }
 var DOWNSTREAM_BRANCHES = {
-  video: [{ type: 'video', use: '续接' }, { type: 'text', use: '反推描述' }, { type: 'merge', use: '拼成片' }, { type: 'audio', use: '提取音轨' }, { type: 'storyboard', use: '反推分镜' }],
+  video: [{ type: 'video', use: '续接' }, { type: 'text', use: '反推描述' }, { type: 'merge', use: '拼成片' }, { type: 'audio', use: '提取音轨' }],
   image: [{ type: 'video', use: '图生视频' }, { type: 'image', use: '图生图改图' }, { type: 'text', use: '看图说话' }, { type: 'merge', use: '作封面' }, { type: 'model', use: '看图输入' }, { type: 'storyboard', use: '参考定镜' }],
   text: [{ type: 'image', use: '文生图' }, { type: 'video', use: '文生视频' }, { type: 'audio', use: '配音' }, { type: 'storyboard', use: '拆镜' }, { type: 'text', use: '续写' }, { type: 'model', use: '输入模型' }, { type: 'compress', use: '压缩文本' }],
   storyboard: [{ type: 'image', use: '逐镜参考图' }, { type: 'video', use: '逐镜生成' }, { type: 'text', use: '台词' }],
@@ -3369,14 +3464,14 @@ var DOWNSTREAM_BRANCHES = {
   model: [{ type: 'text', use: '模型输出' }],
   compress: [{ type: 'text', use: '压缩后' }],
   'upload-image': [{ type: 'video', use: '图生视频' }, { type: 'image', use: '图生图改图' }, { type: 'text', use: '看图说话' }, { type: 'merge', use: '作封面' }, { type: 'model', use: '看图输入' }, { type: 'storyboard', use: '参考定镜' }],
-  'upload-video': [{ type: 'merge', use: '拼成片' }, { type: 'video', use: '续接' }, { type: 'text', use: '反推描述' }, { type: 'storyboard', use: '反推分镜' }],
+  'upload-video': [{ type: 'merge', use: '拼成片' }, { type: 'video', use: '续接' }, { type: 'text', use: '反推描述' }],
   'upload-audio': [{ type: 'merge', use: '进成片音轨' }, { type: 'video', use: '加音轨' }, { type: 'storyboard', use: '台词定镜' }]
 };
 var UPSTREAM_BRANCHES = {
   image: [{ type: 'image', use: '图生图参考' }, { type: 'text', use: '文生图' }, { type: 'storyboard', use: '逐镜参考图' }, { type: 'account', use: '固定账号' }],
   video: [{ type: 'text', use: '文生视频' }, { type: 'image', use: '图生视频' }, { type: 'video', use: '续接' }, { type: 'storyboard', use: '逐镜生成' }, { type: 'audio', use: '加音轨' }, { type: 'account', use: '固定账号' }],
   text: [{ type: 'text', use: '续写' }, { type: 'image', use: '看图说话' }, { type: 'storyboard', use: '台词' }, { type: 'video', use: '反推描述' }, { type: 'model', use: '模型输出' }, { type: 'compress', use: '压缩后' }, { type: 'account', use: '固定账号' }],
-  storyboard: [{ type: 'text', use: '拆镜' }, { type: 'image', use: '参考定镜' }, { type: 'audio', use: '台词定镜' }, { type: 'video', use: '反推分镜' }],
+  storyboard: [{ type: 'text', use: '拆镜' }, { type: 'image', use: '参考定镜' }, { type: 'audio', use: '台词定镜' }],
   audio: [{ type: 'text', use: '配音' }, { type: 'video', use: '提取音轨' }, { type: 'account', use: '固定账号' }],
   merge: [{ type: 'video', use: '成段' }, { type: 'audio', use: '成片音轨' }, { type: 'image', use: '作封面' }, { type: 'merge', use: '成片续接' }],
   account: [],
@@ -4477,7 +4572,7 @@ function renderCanvas() {
     var sel = S.selection.includes(n.id);
     var wireSrc = (wireCtx && wireCtx.nodeId === n.id) || (dimInfo && dimInfo.src[n.id] && wireCtx && wireCtx.groupId);
     var wireSrcCls = wireSrc ? ' wire-src-' + (wireCtx && wireCtx.nodeId === n.id ? wireCtx.side : 'out') : '';
-    var dimCls = dimInfo && !dimInfo.src[n.id] ? (dimInfo.legal[n.id] ? ' wire-ok-' + ((dimInfo.sideById && dimInfo.sideById[n.id]) || dimInfo.portSide) : ' wire-dim') : '';
+    var dimCls = ''; /* batch 25: no global dimming at render; hover classes are applied live by updateWireHover */
     var psides = DS.portSidesForNode(S, n);
     var dragTop = S.dragLock && S.dragLock.ids.indexOf(n.id) >= 0;
     var resizeHandles = (sel && S.selection.length === 1 && !S.multiMode && !wireCtx) ? ['tl', 'tr', 'bl', 'br'].map(function (c) {
@@ -4714,12 +4809,22 @@ function applyWireDim() {
     var id = el.dataset.node;
     el.classList.remove('wire-dim', 'wire-ok-in', 'wire-ok-out');
     el.classList.toggle('wire-src', !!(info && info.src[id]));
-    if (!info || info.src[id]) return;
-    el.classList.add(info.legal[id] ? 'wire-ok-' + ((info.sideById && info.sideById[id]) || info.portSide) : 'wire-dim');
+  });
+  if (!info) clearWireHover();
+}
+function updateWireHover(w) {
+  var info = wireDimInfo(activeWireForDim());
+  var hov = info ? nodeAtWorld(w) : null;
+  document.querySelectorAll('.node').forEach(function (el) {
+    var id = el.dataset.node;
+    var isHov = !!(hov && id === hov.id && !(info && info.src[id]));
+    el.classList.toggle('wire-hover-ok', isHov && !!(info && info.legal[id]));
+    el.classList.toggle('wire-hover-no', isHov && !(info && info.legal[id]));
+    el.classList.remove('wire-hover');
   });
 }
 function clearWireHover() {
-  document.querySelectorAll('.node.wire-hover').forEach(function (el) { el.classList.remove('wire-hover'); });
+  document.querySelectorAll('.node.wire-hover,.node.wire-hover-ok,.node.wire-hover-no').forEach(function (el) { el.classList.remove('wire-hover', 'wire-hover-ok', 'wire-hover-no'); });
 }
 function clearWireDimState() {
   document.body.classList.remove('wiring');
@@ -4996,6 +5101,7 @@ function drawBoxRect(a, b) {
   return rect;
 }
 function onPointerMove(e) {
+  if (wireCtx && e.pointerType === 'mouse' && !pointers.has(e.pointerId)) { updateWireHover(screenToWorld(e.clientX, e.clientY)); return; }
   if (!pointers.has(e.pointerId)) return;
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (!gesture) return;
@@ -5100,10 +5206,7 @@ function onPointerMove(e) {
     var pv = DS.previewGeometry(S, gesture.nodeId, gesture.side, w, hov ? hov.id : null);
     if (pv) tw.setAttribute('d', pv.d);
     applyWireDim();
-    var info = wireDimInfo(activeWireForDim());
-    document.querySelectorAll('.node').forEach(function (el) {
-      el.classList.toggle('wire-hover', !!(hov && info && info.legal[hov.id] && el.dataset.node === hov.id));
-    });
+    updateWireHover(w);
   }
 }
 function onPointerUp(e) {

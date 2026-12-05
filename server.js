@@ -57,14 +57,14 @@ const ASSET_MAX_BYTES = 8 * 1024 * 1024;
 // 上下游分支矩阵（成片管线）：源类型 -> 合法下游类型。upload 按媒体类型另算。
 // 分支用途：视频->视频=续接（喂尾帧）、视频->文本=反推、图片->视频=图生视频、视频/音频->合成=拼成片。
 // LibTV 网页实测校准（2026-12-05，实际拉线）：音频->图片/文本拒连、视频->图片拒连、
-// 视频->音频可连（提取音轨）、图片/音频/视频/文本->分镜可连、合成->视频/文本/图片/音频/分镜拒连、
+// 视频->音频可连（提取音轨）、图片/音频/文本->分镜可连、视频->分镜拒连（最终实测 9 次全拒+菜单禁用）、合成->视频/文本/图片/音频/分镜拒连、
 // 合成->合成可连（成片续接）。图片->音频：网页实测能连、用户口径不能连，pending 待用户裁定，
-// 暂按不能连（矩阵不含 audio）。分镜上游=文本/图片/音频/视频；分镜产出保留图片/视频/文本。
+// 暂按不能连（矩阵不含 audio）。分镜上游=文本/图片/音频；分镜产出保留图片/视频/文本。
 const CONNECTION_MATRIX = {
   text: ['image', 'video', 'audio', 'storyboard', 'text', 'model', 'compress'],
   storyboard: ['image', 'video', 'text'],
   image: ['video', 'image', 'compose', 'text', 'model', 'storyboard'],
-  video: ['video', 'text', 'audio', 'compose', 'storyboard'],
+  video: ['video', 'text', 'audio', 'compose'],
   audio: ['video', 'compose', 'storyboard'],
   compose: ['compose'],
   account: ['image', 'video', 'audio', 'text'],
@@ -74,11 +74,11 @@ const CONNECTION_MATRIX = {
 };
 const UPLOAD_DOWNSTREAM = {
   image: ['video', 'image', 'text', 'compose', 'model', 'storyboard'],
-  video: ['compose', 'video', 'text', 'storyboard'],
+  video: ['compose', 'video', 'text'],
   audio: ['compose', 'video', 'storyboard'],
 };
 const BRANCH_LABELS = {
-  'video>video': '续接下一段', 'video>text': '反推描述', 'video>audio': '提取音轨', 'video>compose': '拼成片', 'video>storyboard': '反推分镜',
+  'video>video': '续接下一段', 'video>text': '反推描述', 'video>audio': '提取音轨', 'video>compose': '拼成片',
   'image>video': '图生视频', 'image>image': '图生图', 'image>text': '看图说话', 'image>compose': '作封面', 'image>model': '看图输入', 'image>storyboard': '参考定镜',
   'text>image': '文生图', 'text>video': '文生视频', 'text>audio': '配音', 'text>storyboard': '拆分镜', 'text>text': '续写', 'text>model': '输入模型', 'text>compress': '压缩文本',
   'storyboard>image': '逐镜参考图', 'storyboard>video': '逐镜生成', 'storyboard>text': '台词',
@@ -540,7 +540,7 @@ function validateConnectionTypes(sourceNode, targetNode) {
     return { ok: false, reason: '「视频合成」只能连到下一个视频合成（成片续接），不能连到「' + tLabel + '」' };
   }
   if (targetNode.nodeType === 'storyboard') {
-    return { ok: false, reason: '分镜上游只能是文本/图片/音频/视频，「' + sLabel + '」不能连到分镜' };
+    return { ok: false, reason: '分镜上游只能是文本/图片/音频，「' + sLabel + '」不能连到分镜' };
   }
   return {
     ok: false,
@@ -585,6 +585,11 @@ function validateConnection(canvas, sourceId, targetId) {
   if (!v.ok) return v;
   const block = transitivePairBlock(canvas.edges || [], sourceId, targetId, sourceNode.nodeType, targetNode.nodeType);
   if (block) return { ok: false, reason: block };
+  // batch 25: an audio node accepts a single inbound edge (LibTV final measurement)
+  if (targetNode.nodeType === 'audio'
+    && (canvas.edges || []).some((e) => e.target === targetId && e.source !== sourceId)) {
+    return { ok: false, reason: '音频只能接一条上游，先断开现有连线' };
+  }
   return v;
 }
 
@@ -751,6 +756,7 @@ function sanitizeCanvas(input, existing) {
     const key = source + '->' + target;
     if (seenEdge.has(key)) { droppedEdges++; continue; }
     if (!validateConnectionTypes(nodeById.get(source), nodeById.get(target)).ok) { illegalEdges++; continue; }
+    if (nodeById.get(target).nodeType === 'audio' && canvasData.edges.some((e) => e.target === target)) { illegalEdges++; continue; }
     if (transitivePairBlock(canvasData.edges, source, target, nodeById.get(source).nodeType, nodeById.get(target).nodeType)) { illegalEdges++; continue; }
     seenEdge.add(key);
     let id = typeof e.id === 'string' ? e.id : '';
@@ -3247,7 +3253,8 @@ function topoOrder(ids, edges) {
 // 列内按节点高逐个堆叠，保证任意两个节点矩形不重叠；循环依赖节点排到最后几层。
 // 分层图布局（与演示第十四批同一算法与参数）：弱连通分量分带、最长路径分层、
 // barycenter 两轮、坐标松弛 48 轮阻尼 0.5、跨层长线避让 10 轮、孤立节点在下方横排
-const LAYOUT_PARAMS = { originX: 60, originY: 60, hGap: 80, vGap: 40, compGap: 120, isoGap: 48, lineClear: 14, maxWidth: 1500, maxLayersPerRow: 4, rowGap: 120, targetAspect: 1.6 };
+// batch 25 (LibTV final tidy calibration): column net gap ~100, row net gap ~180, branch children centered on parent y, group interiors compact grid, isolated 4-column grid below-left, idempotent
+const LAYOUT_PARAMS = { originX: 60, originY: 60, hGap: 100, vGap: 180, compGap: 120, isoGap: 48, lineClear: 14, maxWidth: 1500, maxLayersPerRow: 4, rowGap: 180, targetAspect: 1.6 };
 function layeredLayout(items, edges, opts) {
 var P = Object.assign({}, LAYOUT_PARAMS, opts || {});
 if (P.cluster) items.forEach(function (u) { if (P.cluster[u.id]) u.cluster = P.cluster[u.id]; });
@@ -3534,7 +3541,31 @@ if (rng > cap) { restoreCenters(best); break; }
 if (maxDelta < 0.05) break;
 }
 }
+function centerBranchBlocks() {
+/* batch 25: branch children spread centered around their parent's y */
+for (var iter = 0; iter < 3; iter++) {
+for (var l = 1; l < layers.length; l++) {
+var col = layers[l];
+var runs = [];
+col.forEach(function (u) {
+var ps = preds.get(u.id);
+var key = ps.length === 1? ps[0]: null;
+if (key && runs.length && runs[runs.length - 1].key === key) runs[runs.length - 1].items.push(u);
+else runs.push({ key: key, items: [u] });
+});
+var des = new Map(center);
+runs.forEach(function (run) {
+if (!run.key || !center.has(run.key)) return;
+var mean = run.items.reduce(function (s, u) { return s + center.get(u.id); }, 0) / run.items.length;
+var delta = center.get(run.key) - mean;
+run.items.forEach(function (u) { des.set(u.id, center.get(u.id) + delta); });
+});
+constrainLayer(col, des);
+}
+}
+}
 relaxCenters(48);
+centerBranchBlocks();
 // 折行与 x：层数 ≤4 单行；更多层时在 2/3/4 层每行中按整体宽高比最接近 targetAspect 选（行宽 ≤ maxWidth），蛇形续排成紧凑多行
 var layerW = layers.map(function (col) { return Math.max.apply(null, col.map(function (u) { return u.w;}));});
 function buildRows(k) {
@@ -3727,6 +3758,8 @@ if (centerRange(center) > round2Cap) { restoreCenters(preRound2); break; }
 }
 if (centerRange(center) <= round2Cap && findConflict()) avoidPasses();
 if (centerRange(center) > round2Cap) restoreCenters(preRound2);
+centerBranchBlocks();
+if (centerRange(center) <= round2Cap && findConflict()) avoidPasses();
 var roFinal = rowOffsets();
 comp.forEach(function (u) { u._ly = center.get(u.id) - u.h / 2 + roFinal.offs[rowOfLayer.get(layer.get(u.id))];});
 return roFinal.height;
@@ -3737,19 +3770,82 @@ var h = layoutComponent(comp);
 comp.forEach(function (u) { out[u.id] = { x: Math.round(u._lx), y: Math.round(bandY + u._ly)};});
 bandY += h + P.compGap;
 });
+/* batch 25: isolated nodes form a compact 4-column grid block below-left of the main graph, separated by compGap */
 if (isolated.length) {
-var ix = P.originX, iy = bandY, isoRowH = 0;
-isolated.slice().sort(function (a, b) { return a.id < b.id? -1: a.id > b.id? 1: 0;}).forEach(function (u) {
-if (ix > P.originX && ix + u.w - P.originX > (P.isoMaxWidth || P.maxWidth)) { ix = P.originX; iy += isoRowH + P.vGap; isoRowH = 0;}
-out[u.id] = { x: Math.round(ix), y: Math.round(iy)};
-ix += u.w + P.isoGap;
-isoRowH = Math.max(isoRowH, u.h);
+var isoSorted = isolated.slice().sort(function (a, b) { return a.id < b.id? -1: a.id > b.id? 1: 0;});
+var isoCols = Math.min(4, isoSorted.length);
+var isoColW = [], isoRowH2 = [];
+isoSorted.forEach(function (u, i) {
+var c = i % isoCols, r = Math.floor(i / isoCols);
+isoColW[c] = Math.max(isoColW[c] || 0, u.w);
+isoRowH2[r] = Math.max(isoRowH2[r] || 0, u.h);
+});
+var isoXs = [], isoYs = [], isoAcc = P.originX;
+isoColW.forEach(function (w) { isoXs.push(isoAcc); isoAcc += w + P.isoGap; });
+isoAcc = bandY;
+isoRowH2.forEach(function (h) { isoYs.push(isoAcc); isoAcc += h + P.isoGap; });
+isoSorted.forEach(function (u, i) {
+out[u.id] = { x: Math.round(isoXs[i % isoCols]), y: Math.round(isoYs[Math.floor(i / isoCols)]) };
 });
 }
 items.forEach(function (u) { delete u._lx; delete u._ly;});
 return out;
 }
 
+function groupGridLayout(items, edges, anchors) {
+/* batch 25: group members re-laid as a compact grid (2x2 style): order by
+   internal layer, then external-anchor barycenter, then id; fill row-major
+   into ceil(sqrt(n)) columns. Pure function of the graph -> idempotent. */
+var out = {};
+if (!items.length) return out;
+var byId = new Map(items.map(function (u) { return [u.id, u]; }));
+var preds = new Map(), succs = new Map();
+items.forEach(function (u) { preds.set(u.id, []); succs.set(u.id, []); });
+(edges || []).forEach(function (e) {
+if (!byId.has(e.source) || !byId.has(e.target) || e.source === e.target) return;
+preds.get(e.target).push(e.source); succs.get(e.source).push(e.target);
+});
+var layer = new Map();
+var indeg = new Map(items.map(function (u) { return [u.id, preds.get(u.id).length]; }));
+var queue = items.filter(function (u) { return !preds.get(u.id).length; }).map(function (u) { return u.id; });
+queue.forEach(function (id) { layer.set(id, 0); });
+while (queue.length) {
+var cur = queue.shift();
+succs.get(cur).forEach(function (nx) {
+layer.set(nx, Math.max(layer.has(nx)? layer.get(nx): 0, layer.get(cur) + 1));
+indeg.set(nx, indeg.get(nx) - 1);
+if (indeg.get(nx) === 0) queue.push(nx);
+});
+}
+var maxL = layer.size? Math.max.apply(null, Array.from(layer.values())): -1;
+items.forEach(function (u) { if (!layer.has(u.id)) { maxL += 1; layer.set(u.id, maxL); } });
+function anchorScore(id) {
+var a = (anchors || {})[id];
+if (!a) return 0;
+var offs = (a.predOff || []).concat(a.succOff || []);
+if (!offs.length) return 0;
+return offs.reduce(function (s, v) { return s + v; }, 0) / offs.length;
+}
+var ordered = items.slice().sort(function (a, b) {
+return (layer.get(a.id) - layer.get(b.id)) || (anchorScore(a.id) - anchorScore(b.id)) || (a.id < b.id? -1: a.id > b.id? 1: 0);
+});
+var cols = Math.ceil(Math.sqrt(ordered.length));
+var gap = 24;
+var colW = [], rowH = [];
+ordered.forEach(function (u, i) {
+var c = i % cols, r = Math.floor(i / cols);
+colW[c] = Math.max(colW[c] || 0, u.w);
+rowH[r] = Math.max(rowH[r] || 0, u.h);
+});
+var xs = [], ys = [], acc = 0;
+colW.forEach(function (w) { xs.push(acc); acc += w + gap; });
+acc = 0;
+rowH.forEach(function (h) { ys.push(acc); acc += h + gap; });
+ordered.forEach(function (u, i) {
+out[u.id] = { x: Math.round(xs[i % cols]), y: Math.round(ys[Math.floor(i / cols)]) };
+});
+return out;
+}
 function autoLayoutCanvas(canvas) {
   const nodes = canvas.nodes || [];
   if (!nodes.length) return 0;
@@ -3807,7 +3903,7 @@ function autoLayoutCanvas(canvas) {
       const sz = sizeOf(n);
       return { id: n.id, kind: n.nodeType, w: sz.w, h: sz.h, x: pos[n.id].x, y: pos[n.id].y };
     });
-    const lp = layeredLayout(mItems, internal, { originX: 0, originY: 0, anchors, hGap: 48, vGap: 28 });
+    const lp = groupGridLayout(mItems, internal, anchors); // batch 25: compact grid interior
     let minX = 1e18, minY = 1e18, maxX = -1e18, maxY = -1e18;
     members.forEach((n) => {
       const r = rectAt(n.id, lp[n.id]);
@@ -4713,7 +4809,7 @@ module.exports = {
   buildPlanningPrompt, parsePlanText, validatePlan, topoOrder,
   createWish, planWish, executeWish, undoWish, publicWish, updateWish, plannerChat,
   PLANNERS, PLANNER_LABELS, PLANNER_KINDS, ACTION_TYPES, ACTION_VOCABULARY,
-  sanitizePlannerPriority, autoLayoutCanvas, layeredLayout, LAYOUT_PARAMS, succeedJob, museApiChat, plannerLog,
+  sanitizePlannerPriority, autoLayoutCanvas, layeredLayout, groupGridLayout, LAYOUT_PARAMS, succeedJob, museApiChat, plannerLog,
   presetPlanners, defaultPlanners, plannersFromPriority, validatePlanners, sanitizePlanners,
   publicPlanner, publicAgentSettings, enabledPlanners, findPlanner, plannerIdOf, plannerLabelOf,
   plannerApiConfig, apiPlannerChat, testPlanner,

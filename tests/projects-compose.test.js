@@ -84,7 +84,7 @@ test('matrix: branch legality per node type with reasons', () => {
   const bad = S.validateConnectionTypes(node('a', 'compose'), node('b', 'video'));
   assert.match(bad.reason, /成片续接/);
   const bad2 = S.validateConnectionTypes(node('a', 'account'), node('b', 'storyboard'));
-  assert.match(bad2.reason, /分镜上游只能是文本\/图片\/音频\/视频/);
+  assert.match(bad2.reason, /分镜上游只能是文本\/图片\/音频/);
   // upload 按媒体类型
   const upImg = node('u', 'upload', { content: JSON.stringify({ mediaType: 'image' }), result: '/api/outputs/x.png' });
   assert.equal(S.validateConnectionTypes(upImg, node('b', 'video')).ok, true);

@@ -26,18 +26,18 @@ test('libtv calibration: rejected pairs stay rejected', () => {
   assert.equal(ok('account', 'storyboard'), false, '账号->分镜 ✗');
 });
 
-test('libtv calibration: storyboard upstream expanded to text/image/audio/video', () => {
+test('libtv final calibration: storyboard upstream is text/image/audio; video->storyboard rejected', () => {
   assert.equal(ok('text', 'storyboard'), true, '文本->分镜 ✓');
   assert.equal(ok('image', 'storyboard'), true, '图片->分镜 ✓');
   assert.equal(ok('audio', 'storyboard'), true, '音频->分镜 ✓');
-  assert.equal(ok('video', 'storyboard'), true, '视频->分镜 ✓');
+  assert.equal(ok('video', 'storyboard'), false, '视频->分镜 ✗（最终实测 9 次全拒+菜单禁用）');
   assert.equal(branch('image', 'storyboard'), '参考定镜');
   assert.equal(branch('audio', 'storyboard'), '台词定镜');
-  assert.equal(branch('video', 'storyboard'), '反推分镜');
   const ups = S.upstreamTypes(node('sb', 'storyboard'));
-  for (const t of ['text', 'image', 'audio', 'video', 'upload']) {
+  for (const t of ['text', 'image', 'audio', 'upload']) {
     assert.ok(ups.includes(t), '分镜上游含 ' + t);
   }
+  assert.ok(!ups.includes('video'), '分镜上游不含视频');
   // 分镜产出保留（我方分镜是产出镜头的节点，LibTV 脚本只进不出）
   assert.equal(ok('storyboard', 'image'), true);
   assert.equal(ok('storyboard', 'video'), true);
@@ -53,16 +53,17 @@ test('libtv calibration: video->audio kept as extract-track; compose->compose fi
   assert.equal(bad.ok, false);
   assert.match(bad.reason, /成片续接/);
   const badSb = S.validateConnectionTypes(node('a', 'account'), node('b', 'storyboard'));
-  assert.match(badSb.reason, /分镜上游只能是文本\/图片\/音频\/视频/);
+  assert.match(badSb.reason, /分镜上游只能是文本\/图片\/音频/);
 });
 
 test('libtv calibration: upload media kinds feed storyboard like their media type', () => {
   const upImg = node('u1', 'upload', { content: JSON.stringify({ mediaType: 'image' }) });
   const upVid = node('u2', 'upload', { content: JSON.stringify({ mediaType: 'video' }) });
   const upAud = node('u3', 'upload', { content: JSON.stringify({ mediaType: 'audio' }) });
-  for (const u of [upImg, upVid, upAud]) {
+  for (const u of [upImg, upAud]) {
     assert.equal(S.validateConnectionTypes(u, node('sb', 'storyboard')).ok, true, u.id + '->分镜 ✓');
   }
+  assert.equal(S.validateConnectionTypes(upVid, node('sb', 'storyboard')).ok, false, '视频素材->分镜 ✗');
   assert.equal(S.validateConnectionTypes(upImg, node('a', 'audio')).ok, false, '图片素材->音频 pending 拒连');
 });
 
@@ -87,7 +88,8 @@ test('libtv calibration: compose segments include upstream finished film', () =>
 test('libtv calibration: matrix and branch labels consistent for new pairs', () => {
   assert.ok(S.CONNECTION_MATRIX.image.includes('storyboard'));
   assert.ok(S.CONNECTION_MATRIX.audio.includes('storyboard'));
-  assert.ok(S.CONNECTION_MATRIX.video.includes('storyboard'));
+  assert.ok(!S.CONNECTION_MATRIX.video.includes('storyboard'), '视频->分镜已撤销');
+  assert.ok(!S.UPLOAD_DOWNSTREAM.video.includes('storyboard'), '视频素材->分镜已撤销');
   assert.deepEqual(S.CONNECTION_MATRIX.compose, ['compose']);
   assert.ok(!S.CONNECTION_MATRIX.image.includes('audio'), '图片->音频 pending 不进矩阵');
   assert.equal(S.branchLabel('compose', 'compose'), '成片续接');
