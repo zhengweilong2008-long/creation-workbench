@@ -56,29 +56,34 @@ const ASSET_PRESET_TAGS = ['人物', '场景', '物品', '风格', '音效', '3D
 const ASSET_MAX_BYTES = 8 * 1024 * 1024;
 // 上下游分支矩阵（成片管线）：源类型 -> 合法下游类型。upload 按媒体类型另算。
 // 分支用途：视频->视频=续接（喂尾帧）、视频->文本=反推、图片->视频=图生视频、视频/音频->合成=拼成片。
+// LibTV 网页实测校准（2026-12-05，实际拉线）：音频->图片/文本拒连、视频->图片拒连、
+// 视频->音频可连（提取音轨）、图片/音频/视频/文本->分镜可连、合成->视频/文本/图片/音频/分镜拒连、
+// 合成->合成可连（成片续接）。图片->音频：网页实测能连、用户口径不能连，pending 待用户裁定，
+// 暂按不能连（矩阵不含 audio）。分镜上游=文本/图片/音频/视频；分镜产出保留图片/视频/文本。
 const CONNECTION_MATRIX = {
   text: ['image', 'video', 'audio', 'storyboard', 'text', 'model', 'compress'],
   storyboard: ['image', 'video', 'text'],
-  image: ['video', 'image', 'compose', 'text', 'model'],
-  video: ['video', 'text', 'audio', 'compose'],
-  audio: ['video', 'compose'],
-  compose: [],
+  image: ['video', 'image', 'compose', 'text', 'model', 'storyboard'],
+  video: ['video', 'text', 'audio', 'compose', 'storyboard'],
+  audio: ['video', 'compose', 'storyboard'],
+  compose: ['compose'],
   account: ['image', 'video', 'audio', 'text'],
   model: ['text'],
   compress: ['text'],
   upload: [],
 };
 const UPLOAD_DOWNSTREAM = {
-  image: ['video', 'image', 'text', 'compose', 'model'],
-  video: ['compose', 'video', 'text'],
-  audio: ['compose', 'video'],
+  image: ['video', 'image', 'text', 'compose', 'model', 'storyboard'],
+  video: ['compose', 'video', 'text', 'storyboard'],
+  audio: ['compose', 'video', 'storyboard'],
 };
 const BRANCH_LABELS = {
-  'video>video': '续接下一段', 'video>text': '反推描述', 'video>audio': '配音轨', 'video>compose': '拼成片',
-  'image>video': '图生视频', 'image>image': '图生图', 'image>text': '看图说话', 'image>compose': '作封面', 'image>model': '看图输入',
+  'video>video': '续接下一段', 'video>text': '反推描述', 'video>audio': '提取音轨', 'video>compose': '拼成片', 'video>storyboard': '反推分镜',
+  'image>video': '图生视频', 'image>image': '图生图', 'image>text': '看图说话', 'image>compose': '作封面', 'image>model': '看图输入', 'image>storyboard': '参考定镜',
   'text>image': '文生图', 'text>video': '文生视频', 'text>audio': '配音', 'text>storyboard': '拆分镜', 'text>text': '续写', 'text>model': '输入模型', 'text>compress': '压缩文本',
   'storyboard>image': '逐镜参考图', 'storyboard>video': '逐镜生成', 'storyboard>text': '台词',
-  'audio>video': '加音轨', 'audio>compose': '进成片音轨',
+  'audio>video': '加音轨', 'audio>compose': '进成片音轨', 'audio>storyboard': '台词定镜',
+  'compose>compose': '成片续接',
   'account>image': '固定账号', 'account>video': '固定账号', 'account>audio': '固定账号', 'account>text': '固定账号',
   'model>text': '模型输出', 'compress>text': '压缩后',
 };
@@ -530,6 +535,12 @@ function validateConnectionTypes(sourceNode, targetNode) {
   const tLabel = NODE_TYPE_LABELS[targetNode.nodeType] || targetNode.nodeType;
   if (!allowed.length) {
     return { ok: false, reason: '「' + sLabel + '」是成片终点，没有下游分支，不能再连出' };
+  }
+  if (sourceNode.nodeType === 'compose') {
+    return { ok: false, reason: '「视频合成」只能连到下一个视频合成（成片续接），不能连到「' + tLabel + '」' };
+  }
+  if (targetNode.nodeType === 'storyboard') {
+    return { ok: false, reason: '分镜上游只能是文本/图片/音频/视频，「' + sLabel + '」不能连到分镜' };
   }
   return {
     ok: false,
@@ -2183,7 +2194,7 @@ function collectComposeSegments(canvas, node) {
   const content = parseContent(node);
   const ups = upstreamNodes(canvas, node.id);
   const byId = new Map(ups.map((n) => [n.id, n]));
-  const isUsableSeg = (n) => n && n.result && (n.nodeType === 'video' || (n.nodeType === 'upload' && nodeMediaType(n) === 'video'));
+  const isUsableSeg = (n) => n && n.result && (n.nodeType === 'video' || n.nodeType === 'compose' || (n.nodeType === 'upload' && nodeMediaType(n) === 'video'));
   let ordered = [];
   if (Array.isArray(content.segmentOrder) && content.segmentOrder.length) {
     ordered = content.segmentOrder.map((id) => byId.get(id)).filter(isUsableSeg);
@@ -2203,7 +2214,7 @@ function collectComposeSegments(canvas, node) {
     .filter((n) => n.result && (n.nodeType === 'audio' || (n.nodeType === 'upload' && nodeMediaType(n) === 'audio')))
     .map((n) => ({ nodeId: n.id, title: n.title, source: n.result }));
   const coverNode = ups.find((n) => n.result && (n.nodeType === 'image' || (n.nodeType === 'upload' && nodeMediaType(n) === 'image')));
-  const missing = ups.filter((n) => (n.nodeType === 'video' || (n.nodeType === 'upload' && nodeMediaType(n) === 'video')) && !n.result)
+  const missing = ups.filter((n) => (n.nodeType === 'video' || n.nodeType === 'compose' || (n.nodeType === 'upload' && nodeMediaType(n) === 'video')) && !n.result)
     .map((n) => n.title);
   return { segments, bgm, cover: coverNode ? coverNode.result : null, missing };
 }
