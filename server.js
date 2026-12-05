@@ -3263,7 +3263,8 @@ var shift = want - got;
 col.forEach(function (u, j) { center.set(u.id, tops[j] + shift + u.h / 2);});
 }
 var desired = new Map(center);
-for (var it = 0; it < 48; it++) {
+function relaxCenters(n) {
+for (var it = 0; it < n; it++) {
 comp.forEach(function (u) {
 var ns = preds.get(u.id).concat(succs.get(u.id));
 var cur = center.get(u.id);
@@ -3271,6 +3272,8 @@ desired.set(u.id, ns.length? cur + (bary(u.id, ns) - cur) * 0.5: cur);
 });
 layers.forEach(function (col) { constrainLayer(col, desired);});
 }
+}
+relaxCenters(48);
 // 折行与 x：层数 ≤4 单行；更多层时在 2/3/4 层每行中按整体宽高比最接近 targetAspect 选（行宽 ≤ maxWidth），蛇形续排成紧凑多行
 var layerW = layers.map(function (col) { return Math.max.apply(null, col.map(function (u) { return u.w;}));});
 function buildRows(k) {
@@ -3364,7 +3367,8 @@ var best = pts[0], bd = Infinity;
 pts.forEach(function (p) { var d = Math.abs(p.x - x); if (d < bd) { bd = d; best = p;} });
 return best.y;
 }
-// 长线与跨行线避让：按最终位置采样连线，压到节点时纵向让位后重约束该层
+// 长线与跨行线避让：按最终位置采样连线，压到节点时纵向让位后重约束该层；返回是否仍有冲突
+function avoidPasses() {
 for (var pass = 0; pass < 10; pass++) {
 var offsNow = rowOffsets().offs;
 var conflict = null;
@@ -3388,7 +3392,7 @@ if (ptsHitRect(pts, rect)) { conflict = { m: m, pts: pts}; break;}
 }
 }
 }
-if (!conflict) break;
+if (!conflict) return false;
 var m2 = conflict.m;
 var mr2 = finalRect(m2, offsNow);
 var lineY = pathYAt(conflict.pts, mr2.x + mr2.w / 2);
@@ -3400,6 +3404,38 @@ desired.set(m2.id, targetFinal - offsNow[rowOfLayer.get(layer.get(m2.id))]);
 comp.forEach(function (u) { if (u.id !== m2.id) desired.set(u.id, center.get(u.id));});
 constrainLayer(layers[layer.get(m2.id)], desired);
 }
+return true;
+}
+function findConflict() {
+var offsNow = rowOffsets().offs;
+for (var ei = 0; ei < comp.length; ei++) {
+var s = comp[ei];
+var outs = succs.get(s.id);
+for (var oi = 0; oi < outs.length; oi++) {
+var t = byId.get(outs[oi]);
+if (!t || !layer.has(t.id)) continue;
+var crossRow = rowOfLayer.get(layer.get(t.id)) !== rowOfLayer.get(layer.get(s.id));
+if (layer.get(t.id) - layer.get(s.id) < 2 && !crossRow) continue;
+var pts = wirePts(s, t, offsNow);
+for (var mi = 0; mi < comp.length; mi++) {
+var m = comp[mi];
+if (m.id === s.id || m.id === t.id) continue;
+var ml = layer.get(m.id);
+if (!crossRow && (ml <= layer.get(s.id) || ml >= layer.get(t.id))) continue;
+var mr = finalRect(m, offsNow);
+var rect = { x: mr.x - P.lineClear, y: mr.y - P.lineClear, w: mr.w + P.lineClear * 2, h: mr.h + P.lineClear * 2};
+if (ptsHitRect(pts, rect)) return { m: m, pts: pts};
+}
+}
+}
+return null;
+}
+for (var round2 = 0; round2 < 6; round2++) {
+relaxCenters(20);
+if (!findConflict()) break;
+avoidPasses();
+}
+if (findConflict()) avoidPasses();
 var roFinal = rowOffsets();
 comp.forEach(function (u) { u._ly = center.get(u.id) - u.h / 2 + roFinal.offs[rowOfLayer.get(layer.get(u.id))];});
 return roFinal.height;
