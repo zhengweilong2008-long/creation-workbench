@@ -809,3 +809,21 @@ test('access token gate', () => {
   assert.equal(S.isAuthorized({ headers: { 'x-access-token': 'wrong' } }), false);
   assert.equal(S.isAuthorized({ headers: {} }), false);
 });
+
+test('refineDolaPrompt: 无密钥时原样返回；带参考图不优化；有密钥时用文本模型改写', async () => {
+  const noKey = await S.refineDolaPrompt('image', { prompt: '一个女孩在雨里' }, { env: {} });
+  assert.equal(noKey, '一个女孩在雨里');
+  const withRef = await S.refineDolaPrompt('video', { prompt: '她回头看镜头', referenceImage: 'data:image/png;base64,xx' }, { env: { ZHIPU_API_KEY: 'k' } });
+  assert.equal(withRef, '她回头看镜头');
+  const plan = { prompt: '一个女孩在雨里' };
+  const fakeFetch = async (url, init) => ({
+    ok: true, status: 200,
+    text: async () => JSON.stringify({ choices: [{ message: { content: '雨夜街头，一名黑长直发年轻女子撑伞回望镜头，霓虹倒影，电影感光影' } }] }),
+  });
+  const refined = await S.refineDolaPrompt('image', plan, { env: { ZHIPU_API_KEY: 'k' }, fetchImpl: fakeFetch });
+  assert.match(refined, /雨夜街头/);
+  assert.equal(plan.originalPrompt, '一个女孩在雨里');
+  const failFetch = async () => { throw new Error('net down'); };
+  const fallback = await S.refineDolaPrompt('image', { prompt: '原提示词保留' }, { env: { ZHIPU_API_KEY: 'k' }, fetchImpl: failFetch });
+  assert.equal(fallback, '原提示词保留');
+});

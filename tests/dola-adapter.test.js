@@ -32,6 +32,9 @@ function makeFetch(dolaMode, calls) {
       return jsonResponse(200, { id: 'task42', status: 'success', file: 'x.bin', model: 'Seedance 2.0 Fast' });
     }
     if (url.includes('/files/')) return bytesResponse(Buffer.from('FAKE-MEDIA-BYTES'));
+    if (url.includes('/chat/completions')) {
+      return jsonResponse(200, { choices: [{ message: { content: '优化后的结构化提示词：主体清晰、镜头明确、电影感光影' } }] });
+    }
     if (url.includes('open.bigmodel.cn') && url.includes('/images/generations')) {
       return jsonResponse(200, { data: [{ url: 'https://example.com/zhipu.png' }] });
     }
@@ -76,7 +79,7 @@ test('executeJob: video goes Dola Seedance and succeeds via gateway', async () =
   assert.equal(done.status, 'success');
   assert.equal(done.platform, 'dola');
   assert.match(done.result, /^\/api\/outputs\/dola-video_.*\.mp4$/);
-  assert.ok(!calls.some((u) => u.includes('open.bigmodel.cn')), 'video must not touch zhipu');
+  assert.ok(!calls.some((u) => u.includes('open.bigmodel.cn') && !u.includes('/chat/completions')), 'video must not touch zhipu generation (chat/completions 仅用于提示词优化)');
 });
 
 test('executeJob: video Dola failure errors explicitly without zhipu fallback', async () => {
@@ -87,7 +90,7 @@ test('executeJob: video Dola failure errors explicitly without zhipu fallback', 
   assert.equal(done.status, 'failed');
   assert.match(done.error, /Dola 视频生成不可用/);
   assert.match(done.error, /不降级智谱/);
-  assert.ok(!calls.some((u) => u.includes('open.bigmodel.cn')), 'video must not fall back to zhipu');
+  assert.ok(!calls.some((u) => u.includes('open.bigmodel.cn') && !u.includes('/chat/completions')), 'video must not fall back to zhipu generation');
   assert.ok(!done.degradedFrom);
 });
 
@@ -110,7 +113,7 @@ test('executeJob: image Dola success does not touch zhipu', async () => {
   const done = await S.executeJob(store, job.id, fastOpts(makeFetch('ok', calls)));
   assert.equal(done.status, 'success');
   assert.equal(done.platform, 'dola');
-  assert.ok(!calls.some((u) => u.includes('open.bigmodel.cn')));
+  assert.ok(!calls.some((u) => u.includes('open.bigmodel.cn') && !u.includes('/chat/completions')), 'image success must not touch zhipu generation');
 });
 
 test('planGeneration: video forced to dola even when node platform says dreamina', () => {

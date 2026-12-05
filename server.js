@@ -2055,6 +2055,35 @@ async function zhipuVideo(opts) {
   }
 }
 
+// Dola 提示词优化层：生成前用文本模型把用户的话整理成结构化生成提示词（主体/动作/镜头/光影/风格），
+// 让 Dola 照着画而不是猜。规则：带参考图的节点不优化（用户图文原样送的铁律）；优化失败/无密钥时原样用原提示词，绝不阻断生成。
+async function refineDolaPrompt(kind, plan, opts) {
+  const original = String(plan.prompt || '').trim();
+  if (!original) return original;
+  if (plan.referenceImage) return original;
+  const env = (opts && opts.env) || process.env;
+  const fetchImpl = (opts && opts.fetchImpl) || fetch;
+  const candidates = [];
+  if (env.WORKBUDDY_API_KEY && env.WORKBUDDY_GATEWAY_URL) candidates.push({ provider: 'workbuddy', apiKey: env.WORKBUDDY_API_KEY, modelName: 'deepseek-v4.1-flash' });
+  if (env.ZHIPU_API_KEY) candidates.push({ provider: 'zhipu', apiKey: env.ZHIPU_API_KEY, modelName: 'glm-4-flash' });
+  if (!candidates.length) return original;
+  const ask = kind === 'video'
+    ? '把下面这段话改写成一条给 AI 视频生成模型用的中文提示词。要求：写清主体与外观、动作过程、镜头运动、场景与光影、画面风格；时长按 10 秒设计，动作不要太复杂以免人物变形；只输出提示词本身，不要解释，不要加引号。\n\n原话：' + original
+    : '把下面这段话改写成一条给 AI 图像生成模型用的中文提示词。要求：写清主体与外观、姿势与表情、场景、光影、构图与画面风格；只输出提示词本身，不要解释，不要加引号。\n\n原话：' + original;
+  for (const c of candidates) {
+    try {
+      const text = await chatCompletion({ fetchImpl, provider: c.provider, env, modelName: c.modelName, apiKey: c.apiKey, prompt: ask });
+      const refined = String(text || '').trim().replace(/^["“]|["”]$/g, '');
+      if (refined && refined.length >= 8) {
+        plan.originalPrompt = original;
+        plan.refinedPrompt = refined;
+        return refined;
+      }
+    } catch (e) { /* 优化失败就换下一个候选，全失败用原提示词 */ }
+  }
+  return original;
+}
+
 // Dola 池适配器：经本机池网关（浏览器驱动 Seedream/Seedance）异步任务生成，产物落盘到 outputs。
 // 网关地址来自 DOLA_GATEWAY_URL（resolveKey 注入为 apiKey），默认 http://127.0.0.1:18080。
 async function dolaGenerate(kind, opts) {
@@ -2831,8 +2860,9 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
   }
   if (plan.kind === 'image') {
     if (plan.platform === 'dola') {
+      const prompt = await refineDolaPrompt('image', plan, opts);
       return dolaImage({
-        fetchImpl, gatewayUrl: apiKey, prompt: plan.prompt, ratio: plan.ratio,
+        fetchImpl, gatewayUrl: apiKey, prompt, ratio: plan.ratio,
         referenceImage: plan.referenceImage, outputsDir: opts.outputsDir,
         pollMs: opts.pollMs, deadlineMs: opts.deadlineMs, sleep: opts.sleep, onProgress,
       });
@@ -2842,8 +2872,9 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
   }
   if (plan.kind === 'video') {
     if (plan.platform === 'dola') {
+      const prompt = await refineDolaPrompt('video', plan, opts);
       return dolaVideo({
-        fetchImpl, gatewayUrl: apiKey, prompt: plan.prompt,
+        fetchImpl, gatewayUrl: apiKey, prompt,
         referenceImage: plan.referenceImage, durationSeconds: plan.durationSeconds,
         outputsDir: opts.outputsDir,
         pollMs: opts.pollMs, deadlineMs: opts.deadlineMs, sleep: opts.sleep, onProgress,
@@ -5045,7 +5076,7 @@ module.exports = {
   NODE_TYPES, PLATFORMS, PROVIDERS, PLATFORM_ALLOWED_REGIONS, GENERATABLE,
   ProviderError, classifyError, cooldownUntilFor, regionOk, accountUsable,
   selectCandidates, pinnedCheck, recordAttempt, resolveKey,
-  chatCompletion, zhipuImage, zhipuVideo, dolaImage, dolaVideo, dolaGenerate, ensureDolaSeeds, planGeneration, jobKindForNode,
+  chatCompletion, zhipuImage, zhipuVideo, dolaImage, dolaVideo, dolaGenerate, refineDolaPrompt, ensureDolaSeeds, planGeneration, jobKindForNode,
   createJob, executeJob, attemptSequence, updateNode, updateJob,
   buildPlanningPrompt, parsePlanText, validatePlan, topoOrder,
   createWish, planWish, executeWish, undoWish, publicWish, updateWish, plannerChat,
