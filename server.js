@@ -21,6 +21,7 @@ const FILES = {
   models: process.env.MODELS_DATA_FILE || path.join(DATA_DIR, 'models.json'),
   jobs: process.env.JOBS_DATA_FILE || path.join(DATA_DIR, 'jobs.json'),
   projects: process.env.PROJECTS_DATA_FILE || path.join(DATA_DIR, 'projects.json'),
+  assets: process.env.ASSETS_DATA_FILE || path.join(DATA_DIR, 'assets.json'),
 };
 // 多项目画布：canvases/<projectId>.json；合成/音频产物：outputs/
 const CANVASES_DIR = process.env.CANVASES_DIR || path.join(DATA_DIR, 'canvases');
@@ -50,6 +51,9 @@ const NODE_STATUSES = ['idle', 'running', 'success', 'failed'];
 const GENERATABLE = ['text', 'model', 'compress', 'image', 'video', 'audio', 'compose'];
 const NODE_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
 const GROUP_COLORS = ['pink', 'purple', 'blue', 'cyan', 'green', 'yellow', 'orange', 'coral', 'gray'];
+const ASSET_TYPES = ['image', 'video', 'audio', 'text'];
+const ASSET_PRESET_TAGS = ['人物', '场景', '物品', '风格', '音效', '3D-BOX'];
+const ASSET_MAX_BYTES = 8 * 1024 * 1024;
 // 上下游分支矩阵（成片管线）：源类型 -> 合法下游类型。upload 按媒体类型另算。
 // 分支用途：视频->视频=续接（喂尾帧）、视频->文本=反推、图片->视频=图生视频、视频/音频->合成=拼成片。
 const CONNECTION_MATRIX = {
@@ -104,7 +108,7 @@ const COMPRESSION_INSTRUCTIONS = {
 // 存储层：文件存储（原子写）与内存存储（测试用），接口一致
 // ---------------------------------------------------------------------------
 function atomicWriteJson(file, data) {
-  const tmp = file + '.tmp';
+  const tmp = file + '.tmp-' + process.pid + '-' + crypto.randomBytes(4).toString('hex');
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
   fs.renameSync(tmp, file);
 }
@@ -255,7 +259,11 @@ function seedJobs() {
   return { jobs: [], wishes: [], counters: {} };
 }
 
-const SEEDS = { accounts: seedAccounts, models: seedModels, jobs: seedJobs };
+function seedAssets() {
+  return { assets: [], folders: [], tags: [], historyStars: {}, counters: {} };
+}
+
+const SEEDS = { accounts: seedAccounts, models: seedModels, jobs: seedJobs, assets: seedAssets };
 
 function ensureDataFiles(store) {
   for (const name of Object.keys(SEEDS)) {
@@ -558,8 +566,32 @@ function sanitizeNode(raw, canvasData, idMap, usedIds) {
     durationSec: raw && Number.isFinite(raw.durationSec) ? clampNum(raw.durationSec, 0.5, 3600, null) : null,
     modelId: raw && raw.modelId ? asStr(raw.modelId, 100) : null,
     status: NODE_STATUSES.includes(raw && raw.status) ? raw.status : 'idle',
+    generatedAt: raw && raw.generatedAt ? asStr(raw.generatedAt, 64) : null,
+    updatedAt: raw && raw.updatedAt ? asStr(raw.updatedAt, 64) : null,
     result: raw && raw.result !== null && raw.result !== undefined ? asStr(raw.result, 200000) : null,
     error: raw && raw.error !== null && raw.error !== undefined ? asStr(raw.error, 2000) : null,
+  };
+}
+
+function groupFrameFromMembers(canvasData, memberIds, pad) {
+  const byId = new Map((canvasData.nodes || []).map((n) => [n.id, n]));
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const id of memberIds || []) {
+    const n = byId.get(id);
+    if (!n) continue;
+    const size = n.size || NODE_DEFAULT_SIZE[n.nodeType] || { width: 300, height: 200 };
+    minX = Math.min(minX, n.position.x);
+    minY = Math.min(minY, n.position.y);
+    maxX = Math.max(maxX, n.position.x + size.width);
+    maxY = Math.max(maxY, n.position.y + size.height + 24);
+  }
+  if (!Number.isFinite(minX)) return { x: 0, y: 0, width: 400, height: 300 };
+  const p = clampNum(pad, 8, 160, 18);
+  return {
+    x: Math.round(minX - p),
+    y: Math.round(minY - p - 20),
+    width: Math.round((maxX - minX) + p * 2),
+    height: Math.round((maxY - minY) + p * 2 + 20),
   };
 }
 
@@ -580,18 +612,21 @@ function sanitizeGroups(input, canvasData, idMap, usedIds) {
       .map((mid) => idMap[mid] || mid)
       .filter((mid, i, arr) => nodeIds.has(mid) && arr.indexOf(mid) === i);
     if (!memberIds.length) continue;
-    const frame = g.frame || {};
+    let pad = Number.isFinite(g.pad) ? clampNum(g.pad, 8, 160, 18) : null;
+    if (pad === null && g.frame && Number.isFinite(g.frame.x)) {
+      const byId = new Map(canvasData.nodes.map((n) => [n.id, n]));
+      const first = memberIds.map((mid) => byId.get(mid)).filter(Boolean)
+        .sort((a, b) => a.position.x - b.position.x)[0];
+      if (first) pad = clampNum(first.position.x - g.frame.x, 8, 160, 18);
+    }
+    if (pad === null) pad = 18;
     groups.push({
       id,
       name: asStr(g.name, 100) || '分组',
-      color: GROUP_COLORS.includes(g.color) ? g.color : 'gray',
+      color: GROUP_COLORS.includes(g.color) ? g.color : (GROUP_COLORS.includes(g.colorId) ? g.colorId : 'gray'),
       memberIds,
-      frame: {
-        x: clampNum(frame.x, -100000, 100000, 0),
-        y: clampNum(frame.y, -100000, 100000, 0),
-        width: clampNum(frame.width, 80, 20000, 400),
-        height: clampNum(frame.height, 80, 20000, 300),
-      },
+      pad,
+      frame: groupFrameFromMembers(canvasData, memberIds, pad),
     });
   }
   return groups;
@@ -957,9 +992,482 @@ function handleState(req, res, section) {
 const store = createFileStore(FILES);
 ensureDataFiles(store);
 
+
+// ---------------------------------------------------------------------------
+// 资产库与生成历史：assets.json 存文件夹/资产/自定义标签/历史星标；文件本体在 outputs/
+// ---------------------------------------------------------------------------
+function loadAssetsData(storeArg) {
+  const st = storeArg || store;
+  const data = st.load('assets', seedAssets());
+  if (!Array.isArray(data.assets)) data.assets = [];
+  if (!Array.isArray(data.folders)) data.folders = [];
+  if (!Array.isArray(data.tags)) data.tags = [];
+  if (!data.historyStars || typeof data.historyStars !== 'object') data.historyStars = {};
+  data.counters = data.counters || {};
+  return data;
+}
+
+function allAssetTags(data) {
+  const out = [];
+  const seen = new Set();
+  for (const t of ASSET_PRESET_TAGS.concat((data && data.tags) || [])) {
+    const tag = asStr(t, 40).trim();
+    if (tag && !seen.has(tag)) { seen.add(tag); out.push(tag); }
+  }
+  return out;
+}
+
+function registerAssetTags(data, tags) {
+  const clean = sanitizeAssetTags(tags);
+  for (const tag of clean) {
+    if (!ASSET_PRESET_TAGS.includes(tag) && !data.tags.includes(tag)) data.tags.push(tag);
+  }
+  return clean;
+}
+
+function sanitizeAssetTags(tags) {
+  if (!Array.isArray(tags)) return [];
+  const out = [];
+  for (const t of tags) {
+    const tag = asStr(t, 40).trim();
+    if (tag && !out.includes(tag)) out.push(tag);
+    if (out.length >= 30) break;
+  }
+  return out;
+}
+
+function inferAssetType(input) {
+  const raw = String((input && (input.type || input.kind || input.mediaType)) || '').toLowerCase();
+  if (ASSET_TYPES.includes(raw)) return raw;
+  const mime = String((input && input.mime) || '').toLowerCase();
+  if (mime.startsWith('image/')) return 'image';
+  if (mime.startsWith('video/')) return 'video';
+  if (mime.startsWith('audio/')) return 'audio';
+  const url = String((input && (input.url || input.result || input.dataUrl)) || '');
+  if (url.startsWith('data:image') || /\.(png|jpe?g|webp|gif)(\?|$)/i.test(url)) return 'image';
+  if (url.startsWith('data:video') || /\.(mp4|webm|mov)(\?|$)/i.test(url)) return 'video';
+  if (url.startsWith('data:audio') || /\.(mp3|wav|m4a|ogg)(\?|$)/i.test(url)) return 'audio';
+  return 'text';
+}
+
+function sanitizeAssetInput(raw, existing, data) {
+  const now = nowIso();
+  const out = existing ? Object.assign({}, existing) : {
+    id: '', name: '', type: 'image', kind: 'image', mediaType: 'image', url: '', filename: '',
+    folderId: null, tags: [], star: false, size: 0,
+    sourceProjectId: null, sourceNodeId: null, createdAt: now, updatedAt: now,
+  };
+  if (!raw || typeof raw !== 'object') return out;
+  if (raw.name !== undefined) out.name = asStr(raw.name, 200).trim() || out.name || '未命名素材';
+  if (raw.url !== undefined || raw.result !== undefined || raw.dataUrl !== undefined) {
+    out.url = asStr(raw.url || raw.result || raw.dataUrl, 200000);
+  }
+  if (raw.filename !== undefined) out.filename = asStr(raw.filename, 300);
+  const type = inferAssetType(Object.assign({}, raw, { url: out.url }));
+  out.type = type; out.kind = type; out.mediaType = type;
+  if (raw.folderId !== undefined) {
+    const fid = raw.folderId ? asStr(raw.folderId, 100) : null;
+    out.folderId = fid && data && data.folders.some((f) => f.id === fid) ? fid : null;
+  }
+  if (raw.tags !== undefined) out.tags = data ? registerAssetTags(data, raw.tags) : sanitizeAssetTags(raw.tags);
+  if (raw.star !== undefined) out.star = raw.star === true;
+  if (raw.size !== undefined) out.size = Math.max(0, Math.floor(clampNum(raw.size, 0, 1024 * 1024 * 1024, 0)));
+  if (raw.sourceProjectId !== undefined) out.sourceProjectId = raw.sourceProjectId ? asStr(raw.sourceProjectId, 100) : null;
+  if (raw.sourceNodeId !== undefined) out.sourceNodeId = raw.sourceNodeId ? asStr(raw.sourceNodeId, 100) : null;
+  if (raw.projectId !== undefined) out.sourceProjectId = raw.projectId ? asStr(raw.projectId, 100) : null;
+  if (raw.nodeId !== undefined) out.sourceNodeId = raw.nodeId ? asStr(raw.nodeId, 100) : null;
+  out.updatedAt = now;
+  if (!out.name) out.name = '未命名素材';
+  return out;
+}
+
+function publicAsset(asset) {
+  const type = ASSET_TYPES.includes(asset.type) ? asset.type : inferAssetType(asset);
+  return Object.assign({}, asset, {
+    type, kind: type, mediaType: type,
+    url: asset.url || '', result: asset.url || '', dataUrl: asset.url || '',
+    folderId: asset.folderId || null, tags: sanitizeAssetTags(asset.tags), star: asset.star === true,
+  });
+}
+
+function publicFolder(folder, assets) {
+  return Object.assign({}, folder, {
+    assetCount: (assets || []).filter((a) => a.folderId === folder.id).length,
+  });
+}
+
+function filterAssets(assets, filters) {
+  const f = filters || {};
+  const types = f.types && f.types.length ? f.types : (f.type && f.type !== 'all' ? [f.type] : []);
+  const tags = f.tags && f.tags.length ? f.tags : (f.tag ? [f.tag] : []);
+  const q = String(f.q || '').trim().toLowerCase();
+  return (assets || []).filter((a) => {
+    const pub = publicAsset(a);
+    if (types.length && !types.includes(pub.type)) return false;
+    if (tags.length && !tags.some((t) => pub.tags.includes(t))) return false;
+    if (f.folderId !== undefined && f.folderId !== 'all') {
+      const want = (f.folderId === 'none' || f.folderId === 'null' || f.folderId === '') ? null : f.folderId;
+      if ((pub.folderId || null) !== want) return false;
+    }
+    if (f.star !== undefined && f.star !== null && f.star !== '' && pub.star !== (f.star === true || f.star === '1' || f.star === 'true')) return false;
+    if (f.projectId && pub.sourceProjectId !== f.projectId) return false;
+    if (q && !(pub.name.toLowerCase().includes(q) || pub.tags.some((t) => t.toLowerCase().includes(q)))) return false;
+    return true;
+  }).map(publicAsset);
+}
+
+function historyKey(projectId, nodeId) { return String(projectId || '') + '|' + String(nodeId || ''); }
+
+function historyTypeOfNode(node) {
+  if (!node) return 'text';
+  if (node.nodeType === 'compose') return 'video';
+  if (node.nodeType === 'image' || node.nodeType === 'video' || node.nodeType === 'audio') return node.nodeType;
+  if (node.nodeType === 'upload') return nodeMediaType(node) || 'text';
+  const result = String(node.result || '');
+  if (result.startsWith('data:image')) return 'image';
+  if (result.startsWith('data:video')) return 'video';
+  if (result.startsWith('data:audio')) return 'audio';
+  return 'text';
+}
+
+function collectHistory(storeArg) {
+  const st = storeArg || store;
+  const projectsData = loadProjects(st);
+  const assetsData = loadAssetsData(st);
+  const jobs = st.load('jobs', seedJobs()).jobs || [];
+  const latestJobByNode = new Map();
+  for (const job of jobs) {
+    if (job.status !== 'success') continue;
+    const key = historyKey(job.projectId, job.nodeId);
+    const prev = latestJobByNode.get(key);
+    if (!prev || String(job.updatedAt || '') > String(prev.updatedAt || '')) latestJobByNode.set(key, job);
+  }
+  const items = [];
+  const seen = new Set();
+  for (const project of projectsData.projects || []) {
+    const canvas = st.load('canvas:' + project.id, seedCanvas());
+    for (const node of canvas.nodes || []) {
+      if (!node.result || node.nodeType === 'upload') continue;
+      if (node.status && node.status !== 'success') continue;
+      const type = historyTypeOfNode(node);
+      const job = latestJobByNode.get(historyKey(project.id, node.id));
+      const content = parseContent(node);
+      const time = node.generatedAt || (content.genAt ? new Date(content.genAt).toISOString() : null)
+        || (job && job.updatedAt) || node.updatedAt || project.updatedAt || project.createdAt || nowIso();
+      const key = historyKey(project.id, node.id);
+      seen.add(key);
+      items.push({
+        id: key, projectId: project.id, pid: project.id, projectName: project.name,
+        nodeId: node.id, title: node.title || '未命名节点', nodeType: node.nodeType,
+        type, mediaKind: node.nodeType === 'compose' ? 'merge' : type, kind: type === 'text' ? 'text' : 'media',
+        result: node.result, url: node.result, resultUrl: node.result,
+        time, createdAt: time, updatedAt: time,
+        star: assetsData.historyStars[key] === true,
+        durationSec: node.durationSec || content.durationSec || content.totalDuration || null,
+        status: node.status || 'success',
+      });
+    }
+  }
+  // 成片兜底：节点已删但 outputs 成片任务仍在时保留历史入口
+  for (const job of jobs) {
+    if (job.status !== 'success' || !job.result || !String(job.result).includes('/api/outputs/film_')) continue;
+    const key = historyKey(job.projectId, job.nodeId);
+    if (seen.has(key)) continue;
+    const project = (projectsData.projects || []).find((p) => p.id === job.projectId);
+    const time = job.updatedAt || job.createdAt || nowIso();
+    items.push({
+      id: key, projectId: job.projectId, pid: job.projectId, projectName: project ? project.name : '已删除项目',
+      nodeId: job.nodeId, title: '成片', nodeType: 'compose', type: 'video', mediaKind: 'merge', kind: 'media',
+      result: job.result, url: job.result, resultUrl: job.result, time, createdAt: time, updatedAt: time,
+      star: assetsData.historyStars[key] === true, durationSec: null, status: 'success',
+    });
+  }
+  items.sort((a, b) => String(b.time).localeCompare(String(a.time)) || String(b.id).localeCompare(String(a.id)));
+  return items;
+}
+
+function filterHistoryItems(items, filters) {
+  const f = filters || {};
+  const types = f.types && f.types.length ? f.types : (f.type && f.type !== 'all' ? [f.type] : []);
+  const now = f.now ? Date.parse(f.now) : Date.now();
+  const day = new Date(now); day.setHours(0, 0, 0, 0);
+  const weekStart = day.getTime() - ((day.getDay() + 6) % 7) * 86400000;
+  const monthStart = new Date(day.getFullYear(), day.getMonth(), 1).getTime();
+  const q = String(f.q || '').trim().toLowerCase();
+  return (items || []).filter((it) => {
+    if (types.length && !types.includes(it.type)) return false;
+    if (f.star !== undefined && f.star !== null && f.star !== '' && it.star !== (f.star === true || f.star === '1' || f.star === 'true')) return false;
+    if (f.starOnly && !it.star) return false;
+    if (f.projectId && it.projectId !== f.projectId) return false;
+    const t = Date.parse(it.time || it.createdAt || 0) || 0;
+    if (f.range === 'today' && t < day.getTime()) return false;
+    if (f.range === 'week' && t < weekStart) return false;
+    if (f.range === 'month' && t < monthStart) return false;
+    if (q && !(String(it.title || '').toLowerCase().includes(q) || String(it.projectName || '').toLowerCase().includes(q))) return false;
+    return true;
+  });
+}
+
+function setHistoryStar(storeArg, projectId, nodeId, star) {
+  const st = storeArg || store;
+  const pid = resolveProjectId(st, projectId);
+  const canvas = loadCanvasOf(st, pid);
+  if (!findNode(canvas, nodeId)) throw new ProviderError('节点不存在', 404, 'provider');
+  const data = loadAssetsData(st);
+  const key = historyKey(pid, nodeId);
+  if (star) data.historyStars[key] = true; else delete data.historyStars[key];
+  st.save('assets', data);
+  return star === true;
+}
+
+function deleteHistoryItem(storeArg, projectId, nodeId) {
+  const st = storeArg || store;
+  const pid = resolveProjectId(st, projectId);
+  const canvas = loadCanvasOf(st, pid);
+  const node = findNode(canvas, nodeId);
+  if (!node) throw new ProviderError('节点不存在', 404, 'provider');
+  node.result = null;
+  node.status = 'idle';
+  node.error = null;
+  node.generatedAt = null;
+  const content = parseContent(node);
+  delete content.genAt;
+  node.content = serializeContent(content);
+  saveCanvasOf(st, pid, canvas);
+  const data = loadAssetsData(st);
+  delete data.historyStars[historyKey(pid, nodeId)];
+  st.save('assets', data);
+  return true;
+}
+
+function saveDataUrlUpload(body, opts) {
+  const dataUrl = String((body && body.dataUrl) || '');
+  const m = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
+  if (!m) throw new ProviderError('dataUrl 必须是 base64 data URL', 400, 'provider');
+  const mime = m[1].toLowerCase();
+  const extByMime = {
+    'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif',
+    'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov',
+    'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg',
+  };
+  const ext = extByMime[mime];
+  if (!ext) throw new ProviderError('不支持的媒体类型：' + mime, 400, 'provider');
+  const mediaType = mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : 'audio';
+  const buffer = Buffer.from(m[2], 'base64');
+  if (!buffer.length) throw new ProviderError('上传内容为空', 400, 'provider');
+  if (buffer.length > ASSET_MAX_BYTES) throw new ProviderError('文件太大了，上限 8MB', 413, 'provider');
+  const filename = saveOutputBuffer(opts || null, 'upload', ext, buffer);
+  return { url: outputUrl(filename), mediaType, type: mediaType, kind: mediaType, filename, size: buffer.length };
+}
+
 function loadAccounts() { return store.load('accounts', seedAccounts()); }
 function loadModels() { return store.load('models', seedModels()); }
 function loadJobs() { return store.load('jobs', seedJobs()); }
+function loadAssets() { return loadAssetsData(store); }
+
+
+function queryList(url, name) {
+  if (!url) return [];
+  const vals = url.searchParams.getAll(name);
+  const out = [];
+  for (const v of vals) for (const part of String(v).split(',')) { const t = part.trim(); if (t) out.push(t); }
+  return out;
+}
+
+function handleAssets(req, res, id, url) {
+  const data = loadAssets();
+  if (req.method === 'GET' && !id) {
+    const filters = {
+      type: url ? url.searchParams.get('type') : null,
+      types: queryList(url, 'types'),
+      tag: url ? url.searchParams.get('tag') : null,
+      tags: queryList(url, 'tags'),
+      folderId: url && url.searchParams.has('folderId') ? url.searchParams.get('folderId') : undefined,
+      star: url ? url.searchParams.get('star') : null,
+      projectId: url ? url.searchParams.get('projectId') : null,
+      q: url ? url.searchParams.get('q') : null,
+    };
+    return sendJson(res, 200, {
+      ok: true, assets: filterAssets(data.assets, filters),
+      folders: data.folders.map((f) => publicFolder(f, data.assets)), tags: allAssetTags(data),
+    });
+  }
+  if (req.method === 'POST' && !id) {
+    return readBody(req, res, (body) => {
+      try {
+        const fresh = loadAssets();
+        let input = body || {};
+        if (input.dataUrl) {
+          const up = saveDataUrlUpload(input);
+          input = Object.assign({}, input, up, { url: up.url, filename: up.filename, size: up.size });
+        }
+        const asset = sanitizeAssetInput(input, null, fresh);
+        if (!asset.url) return sendJson(res, 400, { ok: false, error: '资产缺少 url 或 dataUrl' });
+        asset.id = nextId(fresh, 'asset');
+        fresh.assets.unshift(asset);
+        store.save('assets', fresh);
+        sendJson(res, 200, { ok: true, asset: publicAsset(asset) });
+      } catch (e) { sendJson(res, e.status || 400, { ok: false, error: e.message }); }
+    });
+  }
+  if (req.method === 'PUT' && id) {
+    return readBody(req, res, (body) => {
+      const fresh = loadAssets();
+      const idx = fresh.assets.findIndex((a) => a.id === id);
+      if (idx < 0) return sendJson(res, 404, { ok: false, error: '资产不存在' });
+      fresh.assets[idx] = sanitizeAssetInput(body || {}, fresh.assets[idx], fresh);
+      store.save('assets', fresh);
+      sendJson(res, 200, { ok: true, asset: publicAsset(fresh.assets[idx]) });
+    });
+  }
+  if (req.method === 'DELETE' && id) {
+    const fresh = loadAssets();
+    const idx = fresh.assets.findIndex((a) => a.id === id);
+    if (idx < 0) return sendJson(res, 404, { ok: false, error: '资产不存在' });
+    const removed = fresh.assets.splice(idx, 1)[0];
+    store.save('assets', fresh);
+    // 仅当 outputs 文件不再被其他资产或画布节点引用时才删文件
+    if (removed.filename && removed.url === outputUrl(removed.filename)) {
+      const stillAsset = fresh.assets.some((a) => a.filename === removed.filename || a.url === removed.url);
+      let stillCanvas = false;
+      if (!stillAsset) {
+        for (const p of loadProjects(store).projects || []) {
+          const c = store.load('canvas:' + p.id, seedCanvas());
+          if ((c.nodes || []).some((n) => n.result === removed.url || parseContent(n).url === removed.url)) { stillCanvas = true; break; }
+        }
+      }
+      if (!stillAsset && !stillCanvas) {
+        try { fs.unlinkSync(path.join(OUTPUTS_DIR, path.basename(removed.filename))); } catch (e) { /* 文件已不存在 */ }
+      }
+    }
+    return sendJson(res, 200, { ok: true });
+  }
+  return sendJson(res, 405, { ok: false, error: '方法不支持' });
+}
+
+function handleAssetUpload(req, res) {
+  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '方法不支持' });
+  return readBody(req, res, (body) => {
+    try {
+      const up = saveDataUrlUpload(body || {});
+      const fresh = loadAssets();
+      const asset = sanitizeAssetInput(Object.assign({}, body || {}, up, {
+        name: (body && (body.name || body.filename)) || '未命名素材', url: up.url,
+      }), null, fresh);
+      asset.id = nextId(fresh, 'asset');
+      asset.filename = up.filename;
+      asset.size = up.size;
+      fresh.assets.unshift(asset);
+      store.save('assets', fresh);
+      sendJson(res, 200, { ok: true, asset: publicAsset(asset), url: up.url, mediaType: up.mediaType, filename: up.filename });
+    } catch (e) { sendJson(res, e.status || 400, { ok: false, error: e.message }); }
+  });
+}
+
+function handleAssetFolders(req, res, id) {
+  const data = loadAssets();
+  if (req.method === 'GET' && !id) {
+    return sendJson(res, 200, { ok: true, folders: data.folders.map((f) => publicFolder(f, data.assets)) });
+  }
+  if (req.method === 'POST' && !id) {
+    return readBody(req, res, (body) => {
+      const fresh = loadAssets();
+      const now = nowIso();
+      const folder = {
+        id: nextId(fresh, 'folder'),
+        name: asStr(body && body.name, 100).trim() || ('未命名文件夹' + (fresh.folders.length + 1)),
+        createdAt: now, updatedAt: now,
+      };
+      fresh.folders.unshift(folder);
+      store.save('assets', fresh);
+      sendJson(res, 200, { ok: true, folder: publicFolder(folder, fresh.assets), folders: fresh.folders.map((f) => publicFolder(f, fresh.assets)) });
+    });
+  }
+  if (req.method === 'PUT' && id) {
+    return readBody(req, res, (body) => {
+      const fresh = loadAssets();
+      const folder = fresh.folders.find((f) => f.id === id);
+      if (!folder) return sendJson(res, 404, { ok: false, error: '文件夹不存在' });
+      const name = asStr(body && body.name, 100).trim();
+      if (name) folder.name = name;
+      folder.updatedAt = nowIso();
+      store.save('assets', fresh);
+      sendJson(res, 200, { ok: true, folder: publicFolder(folder, fresh.assets), folders: fresh.folders.map((f) => publicFolder(f, fresh.assets)) });
+    });
+  }
+  if (req.method === 'DELETE' && id) {
+    const fresh = loadAssets();
+    const idx = fresh.folders.findIndex((f) => f.id === id);
+    if (idx < 0) return sendJson(res, 404, { ok: false, error: '文件夹不存在' });
+    fresh.folders.splice(idx, 1);
+    fresh.assets.forEach((a) => { if (a.folderId === id) { a.folderId = null; a.updatedAt = nowIso(); } });
+    store.save('assets', fresh);
+    return sendJson(res, 200, { ok: true, folders: fresh.folders.map((f) => publicFolder(f, fresh.assets)) });
+  }
+  return sendJson(res, 405, { ok: false, error: '方法不支持' });
+}
+
+function handleAssetTags(req, res) {
+  if (req.method === 'GET') {
+    const data = loadAssets();
+    return sendJson(res, 200, { ok: true, tags: allAssetTags(data), presetTags: ASSET_PRESET_TAGS.slice(), customTags: data.tags.slice() });
+  }
+  if (req.method === 'POST') {
+    return readBody(req, res, (body) => {
+      const tag = asStr(body && (body.tag || body.name), 40).trim();
+      if (!tag) return sendJson(res, 400, { ok: false, error: '标签不能为空' });
+      const fresh = loadAssets();
+      registerAssetTags(fresh, [tag]);
+      store.save('assets', fresh);
+      sendJson(res, 200, { ok: true, tag, tags: allAssetTags(fresh), presetTags: ASSET_PRESET_TAGS.slice(), customTags: fresh.tags.slice() });
+    });
+  }
+  return sendJson(res, 405, { ok: false, error: '方法不支持' });
+}
+
+function handleHistory(req, res, url, projectId, nodeId) {
+  if (req.method === 'GET' && !projectId) {
+    const filters = {
+      type: url ? url.searchParams.get('type') : null,
+      types: queryList(url, 'types'),
+      star: url ? url.searchParams.get('star') : null,
+      projectId: url ? url.searchParams.get('projectId') : null,
+      range: url ? url.searchParams.get('range') : null,
+      q: url ? url.searchParams.get('q') : null,
+    };
+    const history = filterHistoryItems(collectHistory(store), filters);
+    return sendJson(res, 200, { ok: true, history, items: history });
+  }
+  if (req.method === 'PUT' && projectId && nodeId) {
+    return readBody(req, res, (body) => {
+      try {
+        const star = setHistoryStar(store, projectId, nodeId, body && body.star === true);
+        const item = collectHistory(store).find((it) => it.projectId === projectId && it.nodeId === nodeId) || null;
+        sendJson(res, 200, { ok: true, star, item });
+      } catch (e) { sendJson(res, e.status || 400, { ok: false, error: e.message }); }
+    });
+  }
+  if (req.method === 'DELETE' && projectId && nodeId) {
+    try {
+      deleteHistoryItem(store, projectId, nodeId);
+      return sendJson(res, 200, { ok: true });
+    } catch (e) { return sendJson(res, e.status || 400, { ok: false, error: e.message }); }
+  }
+  return sendJson(res, 405, { ok: false, error: '方法不支持' });
+}
+
+function handleHistoryStar(req, res) {
+  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '方法不支持' });
+  return readBody(req, res, (body) => {
+    try {
+      const projectId = body && (body.projectId || body.pid);
+      const nodeId = body && body.nodeId;
+      if (!projectId || !nodeId) return sendJson(res, 400, { ok: false, error: '缺少 projectId 或 nodeId' });
+      const star = setHistoryStar(store, projectId, nodeId, body.star === true);
+      sendJson(res, 200, { ok: true, star });
+    } catch (e) { sendJson(res, e.status || 400, { ok: false, error: e.message }); }
+  });
+}
 
 function handleProjects(req, res, id) {
   if (req.method === 'GET' && !id) {
@@ -1702,6 +2210,7 @@ function updateNode(store, nodeId, mutate, projectId) {
   const node = findNode(canvas, nodeId);
   if (!node) return null;
   mutate(node);
+  node.updatedAt = nowIso();
   saveCanvasOf(store, pid, canvas);
   return node;
 }
@@ -2048,6 +2557,10 @@ function succeedJob(store, job, plan, result, accountId) {
     n.status = 'success';
     n.error = null;
     n.result = result;
+    n.generatedAt = nowIso();
+    const genContent = parseContent(n);
+    genContent.genAt = Date.now();
+    n.content = serializeContent(genContent);
     if (plan.kind === 'compress') {
       const c = parseContent(n);
       c.compressedText = result;
@@ -3242,6 +3755,52 @@ async function testPlanner(store, plannerId, opts) {
   return { ok: false, kind: 'api', latencyMs, error: sanitizeTestError('供应商返回 HTTP ' + res.status + (code ? '（' + code + '）' : ''), cfg.key) };
 }
 
+
+function buildOptimizePrompt(text, nodeType) {
+  return '请把下面这段生成提示词改写得更具体、更适合 AI 生成：补齐主体、场景、光影、镜头与氛围细节，保留原意和关键名词，不要解释，只输出改写后的提示词。\n'
+    + (nodeType ? '节点类型：' + nodeType + '\n' : '') + '原提示词：' + String(text || '');
+}
+
+async function optimizePromptText(storeArg, text, opts) {
+  const o = opts || {};
+  const clean = asStr(text, 8000).trim();
+  if (!clean) throw new ProviderError('先写一句画面描述', 400, 'provider');
+  const settings = sanitizeAgentSettings(null, storeArg.load('models', seedModels()).agentSettings);
+  const log = [];
+  for (const planner of enabledPlanners(settings)) {
+    const label = plannerLabelOf(planner);
+    if (planner.kind === 'bridge') {
+      log.push({ planner: plannerIdOf(planner), label, event: 'skipped', detail: '直连大脑不能同步改写，跳过' });
+      continue;
+    }
+    const cfg = plannerApiConfig(planner, o.env || process.env);
+    if (!cfg.baseUrl || !cfg.key) {
+      log.push({ planner: plannerIdOf(planner), label, event: 'skipped', detail: !cfg.baseUrl ? '未配置 baseUrl' : '未配置密钥环境变量 ' + (cfg.credentialRef || '') });
+      continue;
+    }
+    try {
+      const reply = await apiPlannerChat(planner, buildOptimizePrompt(clean, o.nodeType), o);
+      const out = String(reply || '').trim();
+      if (!out) throw new Error('大脑返回为空');
+      log.push({ planner: plannerIdOf(planner), label, event: 'optimized', detail: '已改写提示词' });
+      return { ok: true, text: out, plannerUsed: label, plannerLog: log };
+    } catch (e) {
+      log.push({ planner: plannerIdOf(planner), label, event: 'failed', detail: e.message });
+    }
+  }
+  throw new ProviderError('没有可用的 API 大脑能改写提示词，请在「我的」里启用并配置一个 API 大脑，或用对话许愿改提示词', 400, 'provider');
+}
+
+function handleOptimizePrompt(req, res) {
+  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '方法不支持' });
+  return readBody(req, res, async (body) => {
+    try {
+      const result = await optimizePromptText(store, body && (body.text || body.prompt), { nodeType: body && body.nodeType });
+      sendJson(res, 200, result);
+    } catch (e) { sendJson(res, e.status || 400, { ok: false, error: e.message }); }
+  });
+}
+
 function handlePlannerTest(req, res, id) {
   if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '方法不支持' });
   if (!requireBridgeAuth(req, res)) return;
@@ -3301,22 +3860,10 @@ function handleOutputs(req, res, filename) {
 function handleUpload(req, res) {
   if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '方法不支持' });
   return readBody(req, res, (body) => {
-    const dataUrl = String((body && body.dataUrl) || '');
-    const m = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
-    if (!m) return sendJson(res, 400, { ok: false, error: 'dataUrl 必须是 base64 data URL' });
-    const mime = m[1].toLowerCase();
-    const extByMime = {
-      'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif',
-      'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov',
-      'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg',
-    };
-    const ext = extByMime[mime];
-    if (!ext) return sendJson(res, 400, { ok: false, error: '不支持的媒体类型：' + mime });
-    const mediaType = mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : 'audio';
-    const buffer = Buffer.from(m[2], 'base64');
-    if (!buffer.length) return sendJson(res, 400, { ok: false, error: '上传内容为空' });
-    const filename = saveOutputBuffer(null, 'upload', ext, buffer);
-    sendJson(res, 200, { ok: true, url: outputUrl(filename), mediaType, filename: asStr(body.filename, 200) });
+    try {
+      const up = saveDataUrlUpload(body || {});
+      sendJson(res, 200, { ok: true, url: up.url, mediaType: up.mediaType, filename: asStr(body && body.filename, 200), storedFilename: up.filename, size: up.size });
+    } catch (e) { sendJson(res, e.status || 400, { ok: false, error: e.message }); }
   });
 }
 
@@ -3340,6 +3887,19 @@ const server = http.createServer((req, res) => {
   if (m) return handleProjects(req, res, decodeURIComponent(m[1]));
   if (pathname === '/api/canvas/state') return handleCanvasState(req, res, url);
   if (pathname === '/api/upload') return handleUpload(req, res);
+  if (pathname === '/api/assets/upload') return handleAssetUpload(req, res);
+  if (pathname === '/api/assets/tags') return handleAssetTags(req, res);
+  if (pathname === '/api/assets/folders') return handleAssetFolders(req, res, null);
+  m = pathname.match(/^\/api\/assets\/folders\/([^/]+)$/);
+  if (m) return handleAssetFolders(req, res, decodeURIComponent(m[1]));
+  if (pathname === '/api/assets') return handleAssets(req, res, null, url);
+  m = pathname.match(/^\/api\/assets\/([^/]+)$/);
+  if (m) return handleAssets(req, res, decodeURIComponent(m[1]), url);
+  if (pathname === '/api/history/star') return handleHistoryStar(req, res);
+  if (pathname === '/api/history') return handleHistory(req, res, url, null, null);
+  m = pathname.match(/^\/api\/history\/([^/]+)\/([^/]+)$/);
+  if (m) return handleHistory(req, res, url, decodeURIComponent(m[1]), decodeURIComponent(m[2]));
+  if (pathname === '/api/prompt/optimize') return handleOptimizePrompt(req, res);
   m = pathname.match(/^\/api\/outputs\/([^/]+)$/);
   if (m) return handleOutputs(req, res, decodeURIComponent(m[1]));
   if (pathname === '/api/accounts') return handleAccounts(req, res, null);
@@ -3381,7 +3941,7 @@ if (require.main === module) {
 
 // __EXPORTS__
 module.exports = {
-  createFileStore, createMemoryStore, seedCanvas, seedAccounts, seedModels, seedJobs, seedProjects,
+  createFileStore, createMemoryStore, seedCanvas, seedAccounts, seedModels, seedJobs, seedProjects, seedAssets,
   nextId, parseContent, serializeContent, findNode, upstreamNodes, upstreamText,
   upstreamImage, upstreamStoryboardDuration, findPinnedAccountId,
   ensureProjects, loadProjects, resolveProjectId, loadCanvasOf, saveCanvasOf,
@@ -3393,7 +3953,10 @@ module.exports = {
   resolveFfmpeg, runProcess, probeMedia, materializeMedia, executeCompose, extractTailFrame,
   zhipuTts, zhipuVisionChat, edgeTts, edgeTtsGec, edgeTtsSsml, wsEncodeTextFrame, wsParseFrames,
   saveOutputBuffer, outputUrl, outputsDirOf, probeAudioDuration,
-  sanitizeCanvas, sanitizeNode, sanitizeGroups, publicCanvas,
+  sanitizeCanvas, sanitizeNode, sanitizeGroups, publicCanvas, groupFrameFromMembers,
+  loadAssetsData, allAssetTags, sanitizeAssetTags, inferAssetType, sanitizeAssetInput, publicAsset, publicFolder,
+  filterAssets, historyKey, historyTypeOfNode, collectHistory, filterHistoryItems, setHistoryStar, deleteHistoryItem,
+  saveDataUrlUpload, buildOptimizePrompt, optimizePromptText, ASSET_TYPES, ASSET_PRESET_TAGS,
   maskAccount, maskModel, sanitizeAccountInput, sanitizeModelInput,
   sanitizeAgentSettings, sanitizeSchedulerRules, isAuthorized,
   NODE_TYPES, PLATFORMS, PROVIDERS, PLATFORM_ALLOWED_REGIONS, GENERATABLE,

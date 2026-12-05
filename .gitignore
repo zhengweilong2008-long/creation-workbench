@@ -2,3 +2,5 @@ canvases/
 outputs/
 projects.json
 node_modules/
+
+assets.json
