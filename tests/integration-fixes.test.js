@@ -119,7 +119,7 @@ test('autoLayoutCanvas: branches banded, isolated below, groups move as units, n
   }
 });
 
-test('autoLayoutCanvas: long chain wraps at 4 layers per row with 180px row gap', () => {
+test('autoLayoutCanvas: long chain wraps at 4 layers per row with 120px row gap', () => {
   const nodes = [];
   const edges = [];
   for (let i = 0; i < 9; i++) {
@@ -135,7 +135,7 @@ test('autoLayoutCanvas: long chain wraps at 4 layers per row with 180px row gap'
   assert.equal(byId.get('c4').position.x, byId.get('c3').position.x, '蛇形续排：第 5 层在第 4 层正下方');
   assert.equal(byId.get('c8').position.x, byId.get('c0').position.x, '第 9 层折到第三行行首');
   const row1Bottom = Math.max(...['c0', 'c1', 'c2', 'c3'].map((id) => byId.get(id).position.y + byId.get(id).size.height));
-  assert.ok(byId.get('c4').position.y - row1Bottom >= 179, '行间留空带约 180px');
+  assert.ok(byId.get('c4').position.y - row1Bottom >= 119, '行间留空带约 120px');
   const rects = canvas.nodes.map((n) => ({ id: n.id, x: n.position.x, y: n.position.y, w: n.size.width, h: n.size.height + 24 }));
   for (let i = 0; i < rects.length; i++) {
     for (let j = i + 1; j < rects.length; j++) {

@@ -3168,7 +3168,7 @@ function topoOrder(ids, edges) {
 // 列内按节点高逐个堆叠，保证任意两个节点矩形不重叠；循环依赖节点排到最后几层。
 // 分层图布局（与演示第十四批同一算法与参数）：弱连通分量分带、最长路径分层、
 // barycenter 两轮、坐标松弛 48 轮阻尼 0.5、跨层长线避让 10 轮、孤立节点在下方横排
-const LAYOUT_PARAMS = { originX: 60, originY: 60, hGap: 120, vGap: 56, compGap: 160, isoGap: 64, lineClear: 14, maxWidth: 1500, maxLayersPerRow: 4, rowGap: 180 };
+const LAYOUT_PARAMS = { originX: 60, originY: 60, hGap: 80, vGap: 40, compGap: 120, isoGap: 48, lineClear: 14, maxWidth: 1500, maxLayersPerRow: 4, rowGap: 120, targetAspect: 1.6 };
 function layeredLayout(items, edges, opts) {
 var P = Object.assign({}, LAYOUT_PARAMS, opts || {});
 var out = {};
@@ -3224,31 +3224,6 @@ ids.forEach(function (id) { if (!layer.has(id)) { maxL += 1; layer.set(id, maxL)
 var layers = [];
 comp.forEach(function (u) { var l = layer.get(u.id); if (!layers[l]) layers[l] = []; layers[l].push(u);});
 layers.forEach(function (col) { col.sort(function (a, b) { return (a.y - b.y) || (a.x - b.x);});});
-// x：层宽 + hGap 累进；层数超过 maxLayersPerRow 时折行（每行至多 maxLayersPerRow 层且行宽 ≤ maxWidth，蛇形续排）
-var layerW = layers.map(function (col) { return Math.max.apply(null, col.map(function (u) { return u.w;}));});
-var folding = layers.length > P.maxLayersPerRow;
-var rows = [], curRow = [], curRowW = 0;
-layers.forEach(function (col, l) {
-var addW = layerW[l] + (curRow.length? P.hGap: 0);
-if (folding && curRow.length && (curRow.length >= P.maxLayersPerRow || curRowW + addW > P.maxWidth)) {
-rows.push(curRow); curRow = []; curRowW = 0; addW = layerW[l];
-}
-curRow.push(l); curRowW += addW;
-});
-if (curRow.length) rows.push(curRow);
-var rowOfLayer = new Map();
-rows.forEach(function (row, r) { row.forEach(function (l) { rowOfLayer.set(l, r);});});
-var rowWidths = rows.map(function (row) { return row.reduce(function (s, l) { return s + layerW[l];}, 0) + P.hGap * (row.length - 1);});
-var maxRowW = Math.max.apply(null, rowWidths);
-var xs = [];
-rows.forEach(function (row, r) {
-var prefix = 0;
-row.forEach(function (l) {
-xs[l] = r % 2 === 0? P.originX + prefix: P.originX + maxRowW - prefix - layerW[l];
-prefix += layerW[l] + P.hGap;
-});
-});
-comp.forEach(function (u) { u._lx = xs[layer.get(u.id)];});
 // 纵向：初始堆叠中心
 var center = new Map();
 function restack() {
@@ -3296,6 +3271,51 @@ desired.set(u.id, ns.length? cur + (bary(u.id, ns) - cur) * 0.5: cur);
 });
 layers.forEach(function (col) { constrainLayer(col, desired);});
 }
+// 折行与 x：层数 ≤4 单行；更多层时在 2/3/4 层每行中按整体宽高比最接近 targetAspect 选（行宽 ≤ maxWidth），蛇形续排成紧凑多行
+var layerW = layers.map(function (col) { return Math.max.apply(null, col.map(function (u) { return u.w;}));});
+function buildRows(k) {
+var rs = [], cur = [], curW = 0;
+layers.forEach(function (col, l) {
+var addW = layerW[l] + (cur.length? P.hGap: 0);
+if (cur.length && (cur.length >= k || curW + addW > P.maxWidth)) { rs.push(cur); cur = []; curW = 0; addW = layerW[l];}
+cur.push(l); curW += addW;
+});
+if (cur.length) rs.push(cur);
+return rs;
+}
+function rowExtent(row) {
+var mn = Infinity, mx = -Infinity;
+row.forEach(function (l) { layers[l].forEach(function (u) { mn = Math.min(mn, center.get(u.id) - u.h / 2); mx = Math.max(mx, center.get(u.id) + u.h / 2);});});
+return mx - mn;
+}
+var rows;
+if (layers.length <= P.maxLayersPerRow) {
+rows = [layers.map(function (col, l) { return l;})];
+} else {
+var bestK = P.maxLayersPerRow, bestScore = Infinity;
+[2, 3, 4].forEach(function (k) {
+if (k > P.maxLayersPerRow) return;
+var rs = buildRows(k);
+var estW = Math.max.apply(null, rs.map(function (row) { return row.reduce(function (sum, l) { return sum + layerW[l];}, 0) + P.hGap * (row.length - 1);}));
+var estH = rs.reduce(function (sum, row) { return sum + rowExtent(row);}, 0) + P.rowGap * (rs.length - 1);
+var score = Math.abs(Math.log((estW / Math.max(1, estH)) / P.targetAspect));
+if (score < bestScore - 1e-9) { bestScore = score; bestK = k;}
+});
+rows = buildRows(bestK);
+}
+var rowOfLayer = new Map();
+rows.forEach(function (row, r) { row.forEach(function (l) { rowOfLayer.set(l, r);});});
+var rowWidths = rows.map(function (row) { return row.reduce(function (sum, l) { return sum + layerW[l];}, 0) + P.hGap * (row.length - 1);});
+var maxRowW = Math.max.apply(null, rowWidths);
+var xs = [];
+rows.forEach(function (row, r) {
+var prefix = 0;
+row.forEach(function (l) {
+xs[l] = r % 2 === 0? P.originX + prefix: P.originX + maxRowW - prefix - layerW[l];
+prefix += layerW[l] + P.hGap;
+});
+});
+comp.forEach(function (u) { u._lx = xs[layer.get(u.id)];});
 // 行带纵向偏移：每行按其层内中心范围定高，行间 rowGap
 function rowOffsets() {
 var offs = [], y = 0;
