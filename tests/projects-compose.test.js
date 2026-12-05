@@ -51,6 +51,39 @@ test('projects: legacy canvas migrates to first project; CRUD + isolation', () =
   assert.equal(pub.progress.composeStatus, 'none');
 });
 
+test('projects: seed only on first run; delete-all stays empty; create after empty works', () => {
+  // 首次运行（无 projects 文件）：种出示例项目并打 seeded 标记
+  const store = makeStore();
+  const first = S.loadProjects(store);
+  assert.equal(first.projects.length, 1);
+  assert.equal(first.seeded, true);
+  // 删光后重开（同存储）：保持空列表，不再重生
+  const data = S.loadProjects(store);
+  data.projects = [];
+  store.save('projects', data);
+  const reopened = S.loadProjects(store);
+  assert.equal(reopened.projects.length, 0, '删光后不再重生示例项目');
+  assert.equal(reopened.seeded, true);
+  // 空列表时无项目接口明确报错，不崩
+  assert.throws(() => S.resolveProjectId(store, null), /还没有项目/);
+  // 删光后新建项目正常
+  const fresh = S.loadProjects(store);
+  const p = { id: S.nextId(fresh, 'p'), name: '新项目', createdAt: 'x', updatedAt: 'x', cover: null };
+  fresh.projects.push(p);
+  store.save('projects', fresh);
+  store.save('canvas:' + p.id, S.seedCanvas());
+  assert.equal(S.loadProjects(store).projects.length, 1);
+  assert.equal(S.loadCanvasOf(store, p.id).nodes.length, 4);
+  // 旧存储迁移：projects 文件已存在但无 seeded 字段、列表为空 → 视为已种，不重生
+  const legacyStore = S.createMemoryStore({
+    canvas: S.seedCanvas(), accounts: S.seedAccounts(), models: S.seedModels(), jobs: S.seedJobs(),
+    projects: { projects: [], counters: {} },
+  });
+  const migrated = S.loadProjects(legacyStore);
+  assert.equal(migrated.projects.length, 0, '旧存储空列表迁移不重生');
+  assert.equal(migrated.seeded, true);
+});
+
 test('projects: progress counts finished video segments and compose status; cover from image', () => {
   const canvas = {
     nodes: [

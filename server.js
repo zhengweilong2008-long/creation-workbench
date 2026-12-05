@@ -222,7 +222,7 @@ function seedCanvas() {
 }
 
 function seedProjects() {
-  return { projects: [], counters: {} };
+  return { projects: [], counters: {}, seeded: false };
 }
 
 function seedAccounts() {
@@ -285,11 +285,17 @@ function ensureDataFiles(store) {
 // 旧文件保留不删（回滚兜底），迁移后以 canvases/ 下文件为准。
 // ---------------------------------------------------------------------------
 function ensureProjects(store) {
+  /* 示例项目只在首次运行（projects 文件不存在）时生成一次；
+     种过后 seeded=true 持久标记，用户删光保持空列表，不再重生。
+     旧存储迁移：projects 文件已存在即视为已种（哪怕列表为空）。 */
   if (store.exists('projects')) {
     const data = store.load('projects', seedProjects());
-    if (data.projects && data.projects.length) return data;
+    if (!Array.isArray(data.projects)) data.projects = [];
+    if (!data.seeded) { data.seeded = true; store.save('projects', data); }
+    return data;
   }
   const data = seedProjects();
+  data.seeded = true;
   const now = nowIso();
   const first = {
     id: nextId(data, 'p'), name: '未命名项目 1',
@@ -312,6 +318,7 @@ function resolveProjectId(store, projectId) {
     if (!found) throw new ProviderError('项目不存在：' + projectId, 404, 'provider');
     return found.id;
   }
+  if (!data.projects.length) throw new ProviderError('还没有项目，请先新建一个项目', 404, 'provider');
   return data.projects[0].id;
 }
 
@@ -1620,7 +1627,6 @@ function handleProjects(req, res, id) {
     const data = loadProjects(store);
     const idx = data.projects.findIndex((p) => p.id === id);
     if (idx < 0) return sendJson(res, 404, { ok: false, error: '项目不存在' });
-    if (data.projects.length <= 1) return sendJson(res, 400, { ok: false, error: '至少保留一个项目，不能删除最后一个' });
     data.projects.splice(idx, 1);
     store.save('projects', data);
     store.remove('canvas:' + id);
