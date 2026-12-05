@@ -215,6 +215,97 @@ test('executeJob: missing key fails with clear reason', async () => {
   const done = await S.executeJob(store, job.id, { fetchImpl: fakeFetch(), sleep: async () => {}, env: {}, nowMs: NOW });
   assert.equal(done.status, 'failed');
   assert.match(done.error, /未配置密钥/);
+  assert.match(done.error, /DEEPSEEK_API_KEY/);
+  assert.match(done.error, /ZHIPU_API_KEY/);
+  const node = S.loadCanvasOf(store).nodes.find((n) => n.id === 'n_seed_1');
+  assert.equal(node.status, 'failed');
+  assert.equal(node.result, null);
+});
+
+// 文本免费兜底：DeepSeek 失败/无钥匙 -> 智谱 glm-4-flash（按 URL 路由的假 fetch）
+function textRouteFetch(deepseekReply, zhipuReply, seen) {
+  return async (url, options) => {
+    const body = options && options.body ? JSON.parse(options.body) : {};
+    if (seen) seen.push({ url, model: body.model });
+    if (url.includes('api.deepseek.com')) return deepseekReply(body);
+    if (url.includes('open.bigmodel.cn')) return zhipuReply(body);
+    return jsonResponse(404, { error: { message: 'unknown url' } });
+  };
+}
+const zhipuOk = () => jsonResponse(200, { choices: [{ message: { content: '智谱免费文本结果' } }] });
+
+test('executeJob: text falls back to zhipu glm-4-flash when deepseek fails (insufficient balance)', async () => {
+  const store = makeStore();
+  const seen = [];
+  const fetchImpl = textRouteFetch(
+    () => jsonResponse(402, { error: { message: 'Insufficient Balance' } }),
+    zhipuOk,
+    seen,
+  );
+  const job = S.createJob(store, 'n_seed_1');
+  const done = await S.executeJob(store, job.id, fastOpts(fetchImpl));
+  assert.equal(done.status, 'success');
+  assert.equal(done.degradedFrom, 'deepseek');
+  assert.equal(done.result, '智谱免费文本结果');
+  const zhipuCall = seen.find((s) => s.url.includes('open.bigmodel.cn'));
+  assert.ok(zhipuCall, 'zhipu endpoint called');
+  assert.equal(zhipuCall.model, 'glm-4-flash');
+  const node = S.loadCanvasOf(store).nodes.find((n) => n.id === 'n_seed_1');
+  assert.equal(node.result, '智谱免费文本结果');
+  assert.equal(node.status, 'success');
+});
+
+test('executeJob: text uses zhipu free path when deepseek key missing but zhipu key set', async () => {
+  const store = makeStore();
+  const seen = [];
+  const fetchImpl = textRouteFetch(
+    () => jsonResponse(401, { error: { message: 'deepseek should not be called without key' } }),
+    zhipuOk,
+    seen,
+  );
+  const job = S.createJob(store, 'n_seed_1');
+  const done = await S.executeJob(store, job.id, { fetchImpl, sleep: async () => {}, env: { ZHIPU_API_KEY: 'test-key' }, nowMs: NOW });
+  assert.equal(done.status, 'success');
+  assert.equal(done.result, '智谱免费文本结果');
+  assert.ok(!seen.some((s) => s.url.includes('api.deepseek.com')), 'deepseek not called without key');
+});
+
+test('executeJob: text fails honestly when deepseek and zhipu both fail', async () => {
+  const store = makeStore();
+  const fetchImpl = textRouteFetch(
+    () => jsonResponse(402, { error: { message: 'Insufficient Balance' } }),
+    () => jsonResponse(500, { error: { message: 'zhipu down' } }),
+  );
+  const job = S.createJob(store, 'n_seed_1');
+  const done = await S.executeJob(store, job.id, fastOpts(fetchImpl));
+  assert.equal(done.status, 'failed');
+  assert.match(done.error, /降级到智谱免费文本也失败/);
+  const node = S.loadCanvasOf(store).nodes.find((n) => n.id === 'n_seed_1');
+  assert.equal(node.status, 'failed');
+  assert.equal(node.result, null);
+});
+
+test('executeJob: pinned deepseek account failure does not degrade to zhipu (fail-closed)', async () => {
+  const store = makeStore();
+  const canvas = S.loadCanvasOf(store);
+  canvas.nodes.push({
+    id: 'n_acc_ds', nodeType: 'account', title: '账号', position: { x: 0, y: 0 },
+    size: { width: 300, height: 220 }, prompt: '',
+    content: JSON.stringify({ accountId: 'a_seed_deepseek' }), status: 'idle', result: null, error: null,
+  });
+  canvas.edges.push({ id: 'e_acc_ds', source: 'n_acc_ds', target: 'n_seed_1' });
+  S.saveCanvasOf(store, null, canvas);
+  const seen = [];
+  const fetchImpl = textRouteFetch(
+    () => jsonResponse(402, { error: { message: 'Insufficient Balance' } }),
+    zhipuOk,
+    seen,
+  );
+  const job = S.createJob(store, 'n_seed_1');
+  const done = await S.executeJob(store, job.id, fastOpts(fetchImpl));
+  assert.equal(done.status, 'failed');
+  assert.match(done.error, /指定账号调用失败/);
+  assert.ok(!seen.some((s) => s.url.includes('open.bigmodel.cn')), 'zhipu not called for pinned failure');
 });
 
 test('executeJob: GPU platform queues honestly', async () => {
@@ -554,21 +645,22 @@ test('autoLayout: layered positions with zero overlap, undo restores', async () 
 
 test('settings sanitize: legacy plannerPriority migrates to planners; bridgeTimeoutSec clamped', () => {
   const s = S.sanitizeAgentSettings({ plannerPriority: ['deepseek', 'bogus', 'deepseek', 'muse-bridge'], bridgeTimeoutSec: 99999 }, null);
-  assert.deepEqual(s.planners.map((p) => p.id), ['deepseek', 'muse-bridge', 'muse-api', 'openai', 'claude', 'gemini', 'zhipu-glm']);
+  assert.deepEqual(s.planners.map((p) => p.id), ['deepseek', 'muse-bridge', 'muse-api', 'zhipu-glm', 'openai', 'claude', 'gemini']);
   assert.deepEqual(s.planners.filter((p) => p.enabled).map((p) => p.id), ['deepseek', 'muse-bridge']);
   assert.equal(s.plannerPriority, undefined);
   assert.equal(s.bridgeTimeoutSec, 3600);
   const s2 = S.sanitizeAgentSettings({ plannerPriority: [] }, null);
-  assert.deepEqual(s2.planners.map((p) => p.id), ['muse-bridge', 'muse-api', 'deepseek', 'openai', 'claude', 'gemini', 'zhipu-glm']);
-  assert.deepEqual(s2.planners.filter((p) => p.enabled).map((p) => p.id), ['muse-bridge', 'muse-api', 'deepseek']);
+  assert.deepEqual(s2.planners.map((p) => p.id), ['muse-bridge', 'muse-api', 'zhipu-glm', 'deepseek', 'openai', 'claude', 'gemini']);
+  assert.deepEqual(s2.planners.filter((p) => p.enabled).map((p) => p.id), ['muse-bridge', 'muse-api', 'zhipu-glm', 'deepseek']);
   assert.equal(s2.bridgeTimeoutSec, 120);
   // 已存旧设置（只有 plannerPriority）读时迁移
   const s3 = S.sanitizeAgentSettings(null, { plannerPriority: ['deepseek'] });
   assert.deepEqual(s3.planners.filter((p) => p.enabled).map((p) => p.id), ['deepseek']);
-  // 种子：七项预置，前三启用
+  // 种子：七项预置，智谱免费排 DeepSeek 前且启用（文本走免费路）
   const seed = S.seedModels().agentSettings.planners;
   assert.equal(seed.length, 7);
-  assert.deepEqual(seed.filter((p) => p.enabled).map((p) => p.id), ['muse-bridge', 'muse-api', 'deepseek']);
+  assert.deepEqual(seed.filter((p) => p.enabled).map((p) => p.id), ['muse-bridge', 'muse-api', 'zhipu-glm', 'deepseek']);
+  assert.ok(seed.findIndex((p) => p.id === 'zhipu-glm') < seed.findIndex((p) => p.id === 'deepseek'));
 });
 
 // ---------------------------------------------------------------------------

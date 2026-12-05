@@ -878,20 +878,20 @@ function sanitizeModelInput(raw, existing) {
 // 许愿大脑（规划器）列表：可配置，数组顺序即优先级，失败自动切下一个。
 // kind=bridge：Muse 本人直连接单；kind=api：任意 OpenAI 兼容 API（只出文本规划，不走生成）
 const PLANNER_KINDS = ['bridge', 'api'];
-const PLANNERS = ['muse-bridge', 'muse-api', 'deepseek']; // 旧三级链 id（迁移用）
-const PLANNER_LABELS = { 'muse-bridge': 'Muse 直连', 'muse-api': 'Muse 账号 API', deepseek: 'DeepSeek', openai: 'OpenAI', claude: 'Claude', gemini: 'Gemini', 'zhipu-glm': '智谱 GLM', 'muse-chat': 'Muse（聊天直达）' };
-const DEFAULT_PLANNER_PRIORITY = ['muse-bridge', 'muse-api', 'deepseek'];
+const PLANNERS = ['muse-bridge', 'muse-api', 'zhipu-glm', 'deepseek']; // 旧链 id（迁移用）；智谱免费排 DeepSeek 前（用户 DeepSeek 余额见底，文本走免费路）
+const PLANNER_LABELS = { 'muse-bridge': 'Muse 直连', 'muse-api': 'Muse 账号 API', deepseek: 'DeepSeek', openai: 'OpenAI', claude: 'Claude', gemini: 'Gemini', 'zhipu-glm': '智谱 GLM（免费）', 'muse-chat': 'Muse（聊天直达）' };
+const DEFAULT_PLANNER_PRIORITY = ['muse-bridge', 'muse-api', 'zhipu-glm', 'deepseek'];
 
 function presetPlanners(env) {
   const e = env || process.env;
   return [
     { id: 'muse-bridge', kind: 'bridge', label: 'Muse 直连', baseUrl: '', model: '', credentialRef: '', enabled: true },
     { id: 'muse-api', kind: 'api', label: 'Muse 账号 API', baseUrl: e.MUSE_API_BASE || '', model: 'muse-spark', credentialRef: 'MUSE_API_KEY', enabled: true },
+    { id: 'zhipu-glm', kind: 'api', label: '智谱 GLM（免费）', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', credentialRef: 'ZHIPU_API_KEY', enabled: true },
     { id: 'deepseek', kind: 'api', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', credentialRef: 'DEEPSEEK_API_KEY', enabled: true },
     { id: 'openai', kind: 'api', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5-mini', credentialRef: 'OPENAI_API_KEY', enabled: false },
     { id: 'claude', kind: 'api', label: 'Claude', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-5', credentialRef: 'ANTHROPIC_API_KEY', enabled: false },
     { id: 'gemini', kind: 'api', label: 'Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash', credentialRef: 'GEMINI_API_KEY', enabled: false },
-    { id: 'zhipu-glm', kind: 'api', label: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', credentialRef: 'ZHIPU_API_KEY', enabled: false },
   ];
 }
 
@@ -2992,6 +2992,25 @@ async function executeJob(store, jobId, opts) {
   const pinnedId = findPinnedAccountId(canvas, job.nodeId);
   let res = await attemptSequence(store, job, plan, pinnedId, o, false);
   if (res.ok) return succeedJob(store, job, plan, res.result, res.accountId);
+
+  // 降级：文本类主供应商全灭（无钥匙/余额不足/故障）-> 智谱 glm-4-flash 免费兜底（固定账号不降级，fail-closed）；
+  // 看图分支智谱视觉调用失败时同样降级为智谱纯文本（提示词注明图片引用）
+  if (!res.pinned && ['text', 'model', 'compress'].includes(plan.kind) && (plan.provider !== 'zhipu' || plan.visionImage)) {
+    const modelsData = store.load('models', seedModels());
+    const fallbackPlan = Object.assign({}, plan, {
+      platform: 'zhipu', provider: 'zhipu', visionImage: null,
+      prompt: plan.visionImage ? '（上游有参考图片，视觉模型调用失败，以下按文本理解）\n' + plan.prompt : plan.prompt,
+      model: pickModel(modelsData.models, (m) => m.provider === 'zhipu' && /glm-4-flash/i.test(m.modelName || '') && !/glm-4v/i.test(m.modelName || ''))
+        || { id: 'adhoc_glm4flash', provider: 'zhipu', displayName: '智谱 GLM-4-Flash（文本）', modelName: 'glm-4-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
+    });
+    updateJob(store, job.id, { degradedFrom: plan.platform });
+    const res2 = await attemptSequence(store, job, fallbackPlan, null, o, true);
+    if (res2.ok) return succeedJob(store, job, fallbackPlan, res2.result, res2.accountId);
+    const noKeys = /未配置密钥/.test(res.reason) && /未配置密钥/.test(res2.reason);
+    return failJob(store, job, noKeys
+      ? '未配置密钥：文本生成需要 DEEPSEEK_API_KEY 或 ZHIPU_API_KEY（智谱 glm-4-flash 免费），请在服务端环境变量设置后重试'
+      : res.reason + '；降级到智谱免费文本也失败：' + res2.reason);
+  }
 
   // 降级：音频智谱全灭（额度/故障）-> Edge TTS 兜底（固定账号不降级，fail-closed）
   if (!res.pinned && plan.kind === 'audio' && plan.platform === 'zhipu') {

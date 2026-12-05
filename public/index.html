@@ -977,8 +977,8 @@ function classifyError(err) {
 function defaultPlanners() {
   return [
     { id: 'planner_bridge', kind: 'bridge', label: 'Muse 直连', baseUrl: '', model: '', credentialRef: '', enabled: true },
-    { id: 'planner_deepseek', kind: 'api', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', credentialRef: 'DEEPSEEK_API_KEY', enabled: true },
-    { id: 'planner_zhipu', kind: 'api', label: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', credentialRef: 'ZHIPU_API_KEY', enabled: true }
+    { id: 'planner_zhipu', kind: 'api', label: '智谱 GLM（免费）', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', credentialRef: 'ZHIPU_API_KEY', enabled: true },
+    { id: 'planner_deepseek', kind: 'api', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', credentialRef: 'DEEPSEEK_API_KEY', enabled: true }
   ];
 }
 function topoOrder(ids, edges) {
