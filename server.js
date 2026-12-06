@@ -2216,6 +2216,19 @@ const EDGE_TTS_VOICES = {
   jam: 'zh-CN-YunjianNeural', kazi: 'zh-CN-YunyangNeural', douji: 'zh-CN-XiaoxiaoNeural', luodo: 'zh-CN-YunxiNeural',
 };
 
+// 代理 TTS：经本机池子代理 /tts 合成（Edge 音色，出口走香港家宽，绕开机房 IP 403）
+async function proxyTts(opts) {
+  const res = await opts.fetchImpl(opts.url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (opts.token || '') },
+    body: JSON.stringify({ text: opts.prompt, voice: opts.voice || 'zh-CN-XiaoxiaoNeural' }),
+  });
+  if (!res.ok) throw new ProviderError('代理 TTS 失败（HTTP ' + res.status + '）', res.status, 'transient');
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (!buf.length) throw new ProviderError('代理 TTS 返回空音频', 0, 'transient');
+  return { buffer: buf, ext: 'mp3' };
+}
+
 function edgeTtsGec(nowMs) {
   // Windows 纪元 100ns ticks 必须用 BigInt（float64 在 1e17 量级丢整数精度，哈希必错）
   const ms = BigInt(Math.floor(nowMs === undefined ? Date.now() : nowMs));
@@ -2889,7 +2902,16 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
     // 智谱 GLM-TTS 优先；无密钥时 executeJob 已切到 edge 平台，这里按平台分发
     let audio;
     if (plan.platform === 'edge') {
-      audio = await edgeTts({ prompt: plan.prompt, voice: plan.voice, nowMs: opts.nowMs, timeoutMs: opts.timeoutMs });
+      const env = opts.env || process.env;
+      if (env.PROXY_TTS_URL) {
+        try {
+          audio = await proxyTts({ fetchImpl, url: env.PROXY_TTS_URL, token: env.PROXY_TTS_TOKEN || env.ZHIPU_API_KEY || '', prompt: plan.prompt, voice: plan.voice });
+        } catch (e) {
+          audio = await edgeTts({ prompt: plan.prompt, voice: plan.voice, nowMs: opts.nowMs, timeoutMs: opts.timeoutMs });
+        }
+      } else {
+        audio = await edgeTts({ prompt: plan.prompt, voice: plan.voice, nowMs: opts.nowMs, timeoutMs: opts.timeoutMs });
+      }
     } else {
       audio = await zhipuTts({ fetchImpl, baseUrl: model.baseUrl, modelName: model.modelName, apiKey, prompt: plan.prompt, voice: plan.voice });
     }
