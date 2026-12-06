@@ -2907,7 +2907,11 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
         try {
           audio = await proxyTts({ fetchImpl, url: env.PROXY_TTS_URL, token: env.PROXY_TTS_TOKEN || env.ZHIPU_API_KEY || '', prompt: plan.prompt, voice: plan.voice });
         } catch (e) {
-          audio = await edgeTts({ prompt: plan.prompt, voice: plan.voice, nowMs: opts.nowMs, timeoutMs: opts.timeoutMs });
+          try {
+            audio = await edgeTts({ prompt: plan.prompt, voice: plan.voice, nowMs: opts.nowMs, timeoutMs: opts.timeoutMs });
+          } catch (e2) {
+            throw new ProviderError('代理 TTS 失败：' + e.message + '；直连 Edge 也失败：' + e2.message, 0, 'transient');
+          }
         }
       } else {
         audio = await edgeTts({ prompt: plan.prompt, voice: plan.voice, nowMs: opts.nowMs, timeoutMs: opts.timeoutMs });
