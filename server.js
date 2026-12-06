@@ -2221,7 +2221,7 @@ async function proxyTts(opts) {
   const res = await opts.fetchImpl(opts.url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (opts.token || '') },
-    body: JSON.stringify({ text: opts.prompt, voice: opts.voice || 'zh-CN-XiaoxiaoNeural' }),
+    body: JSON.stringify({ text: opts.prompt, voice: EDGE_TTS_VOICES[opts.voice] || (/^zh-CN-/.test(opts.voice || '') ? opts.voice : 'zh-CN-XiaoxiaoNeural') }),
   });
   if (!res.ok) throw new ProviderError('代理 TTS 失败（HTTP ' + res.status + '）', res.status, 'transient');
   const buf = Buffer.from(await res.arrayBuffer());
