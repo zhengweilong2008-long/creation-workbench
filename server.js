@@ -2095,8 +2095,11 @@ async function dolaGenerate(kind, opts) {
     if (String(opts.referenceImage).startsWith('data:image')) body.ref_image_data_url = opts.referenceImage;
     else if (/^https?:\/\//.test(String(opts.referenceImage))) body.ref_image_url = opts.referenceImage;
   }
+  // 网关对外（经隧道）时须带调用方令牌：DOLA_GATEWAY_TOKEN 环境变量，未设则不带头（本机回环旧行为）。
+  const gwToken = String(opts.gatewayToken || process.env.DOLA_GATEWAY_TOKEN || '');
+  const gwHeaders = gwToken ? { 'x-gateway-token': gwToken } : {};
   const submit = await httpJson(fetchImpl, gateway + (kind === 'image' ? '/v1/images/generations' : '/v1/videos/generations'), {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, gwHeaders), body: JSON.stringify(body),
   });
   const taskId = submit && submit.id;
   if (!taskId) throw new ProviderError('Dola 网关未返回任务 id', 200, 'provider');
@@ -2108,11 +2111,11 @@ async function dolaGenerate(kind, opts) {
     await sleep(pollMs);
     const elapsed = Date.now() - started;
     if (opts.onProgress) opts.onProgress(Math.min(90, Math.floor((elapsed / deadlineMs) * 90)));
-    const task = await httpJson(fetchImpl, gateway + '/v1/tasks/' + encodeURIComponent(taskId), { method: 'GET' });
+    const task = await httpJson(fetchImpl, gateway + '/v1/tasks/' + encodeURIComponent(taskId), { method: 'GET', headers: gwHeaders });
     if (task && task.status === 'success' && task.file) {
       let res;
       try {
-        res = await fetchImpl(gateway + '/files/' + encodeURIComponent(task.file), { method: 'GET' });
+        res = await fetchImpl(gateway + '/files/' + encodeURIComponent(task.file), { method: 'GET', headers: gwHeaders });
       } catch (e) {
         throw new ProviderError('Dola 产物下载失败：' + e.message, 0, 'transient');
       }
