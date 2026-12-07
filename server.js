@@ -2214,6 +2214,25 @@ function setChainPin(store, pid, chainKey, accountId) {
   }
 }
 
+// 链→模型钉住：同一条链不中途换模型（换模型必漂移）；节点明确选了模型时以明确选择为准并更新钉住
+function getChainModel(store, pid, chainKey) {
+  const data = store.load('projects', seedProjects());
+  const p = (data.projects || []).find((x) => x.id === pid);
+  return (p && p.chainModels && p.chainModels[chainKey]) || null;
+}
+
+function setChainModel(store, pid, chainKey, modelId) {
+  if (!modelId) return;
+  const data = store.load('projects', seedProjects());
+  const p = (data.projects || []).find((x) => x.id === pid);
+  if (!p) return;
+  p.chainModels = p.chainModels || {};
+  if (p.chainModels[chainKey] !== modelId) {
+    p.chainModels[chainKey] = modelId;
+    store.save('projects', data);
+  }
+}
+
 // 锚点包：每个账号开工前注入同一套锚点，跨账号一致性靠锚点包、不靠会话记忆（取舍见设计文档）。
 // 内容：角色参考图集（content.role='anchor' 或标题含 角色/锚点/定妆 的图片/上传图节点）、
 // 风格锁定提示词（content.role='style' 或标题含 风格 的文本节点）、剧本设定摘要（项目名+分镜描述拼接）。
@@ -2233,18 +2252,36 @@ function buildAnchorPack(store, canvas, pid) {
   const refUrls = refs.map((n) => (n.nodeType === 'upload'
     ? (parseContent(n).dataUrl) || n.result
     : n.result)).filter(Boolean);
+  // 角色文字锁定：锚点节点的标题+提示词写成文字外观描述，每段都带上（跨账号不靠会话记忆）
+  const characters = refs.map((n) => {
+    const desc = String(n.prompt || parseContent(n).description || '').trim();
+    return (n.title ? n.title + '：' : '') + desc;
+  }).filter((x) => x.replace(/[:：\s]/g, '').length > 1).join('；').slice(0, 800);
+  // 长剧跨集：资产库里打了 角色/锚点/定妆 标签的图片资产也进锚点包（同角色跨项目复用）
+  const assetRefs = [];
+  try {
+    const adata = store.load('assets', seedAssets());
+    for (const a of (adata.assets || [])) {
+      const tags = sanitizeAssetTags(a.tags);
+      const isImg = (ASSET_TYPES.includes(a.type) ? a.type : inferAssetType(a)) === 'image';
+      if (isImg && a.url && tags.some((t) => /角色|锚点|定妆/.test(t))) assetRefs.push(a.url);
+    }
+  } catch (e) { /* 资产库读不到不阻断生成 */ }
+  const allRefUrls = refUrls.concat(assetRefs.filter((u) => !refUrls.includes(u)));
   return {
     refNodeIds: refs.map((n) => n.id),
-    refUrls,
+    refUrls: allRefUrls,
+    characters,
     style,
     summary,
-    hasAnchor: !!(refUrls.length || style || summary),
+    hasAnchor: !!(allRefUrls.length || characters || style || summary),
   };
 }
 
 function anchorPrefixOf(pack) {
   if (!pack || !pack.hasAnchor) return '';
   const parts = ['【锚点包·一致性锁定】'];
+  if (pack.characters) parts.push('角色外观锁定（每段严格照此，不得改脸型/发型/服装/标志物）：' + pack.characters);
   if (pack.style) parts.push('风格锁定：' + pack.style);
   if (pack.summary) parts.push('剧本设定：' + pack.summary);
   if (pack.refUrls.length) parts.push('角色外观严格按参考图（同一角色同一张脸、同一服装），不得换脸换装。');
@@ -2510,8 +2547,8 @@ async function refineDolaPrompt(kind, plan, opts) {
   if (env.ZHIPU_API_KEY) candidates.push({ provider: 'zhipu', apiKey: env.ZHIPU_API_KEY, modelName: 'glm-4-flash' });
   if (!candidates.length) return original;
   const ask = kind === 'video'
-    ? '把下面这段话改写成一条给 AI 视频生成模型用的中文提示词。要求：写清主体与外观、动作过程、镜头运动、场景与光影、画面风格；时长按 10 秒设计，动作不要太复杂以免人物变形；只输出提示词本身，不要解释，不要加引号。\n\n原话：' + original
-    : '把下面这段话改写成一条给 AI 图像生成模型用的中文提示词。要求：写清主体与外观、姿势与表情、场景、光影、构图与画面风格；只输出提示词本身，不要解释，不要加引号。\n\n原话：' + original;
+    ? '把下面这段话改写成一条给 AI 视频生成模型用的中文提示词。要求：写清主体与外观、动作过程、镜头运动、场景与光影、画面风格；时长按 10 秒设计，动作不要太复杂以免人物变形；不得新增原话没有的人物、主体或物体，不得改变人物外观与服装；只输出提示词本身，不要解释，不要加引号。\n\n原话：' + original
+    : '把下面这段话改写成一条给 AI 图像生成模型用的中文提示词。要求：写清主体与外观、姿势与表情、场景、光影、构图与画面风格；不得新增原话没有的人物、主体或物体，不得改变人物外观与服装；只输出提示词本身，不要解释，不要加引号。\n\n原话：' + original;
   for (const c of candidates) {
     try {
       const text = await chatCompletion({ fetchImpl, provider: c.provider, env, modelName: c.modelName, apiKey: c.apiKey, prompt: ask });
@@ -3806,6 +3843,20 @@ async function executeJobInner(store, jobId, opts) {
     plan.anchorPack = pack;
     plan.anchorPrefix = anchorPrefixOf(pack);
     if (!plan.referenceImage && pack.refUrls.length) plan.referenceImage = pack.refUrls[0];
+    // 链模型钉住：同链不换模型；节点明确选了模型则以明确选择为准并更新钉住
+    const explicitModelId = node.modelId || parseContent(node).modelId || parseContent(node).videoModelId || null;
+    if (explicitModelId && plan.model) {
+      setChainModel(store, pid, plan.chainKey, plan.model.id);
+    } else {
+      const pinnedModelId = getChainModel(store, pid, plan.chainKey);
+      if (pinnedModelId) {
+        const modelsData = store.load('models', seedModels());
+        const pinned = modelsData.models.find((m) => m.id === pinnedModelId && m.enabled && m.provider === 'dola');
+        if (pinned) plan.model = pinned;
+      } else if (plan.model) {
+        setChainModel(store, pid, plan.chainKey, plan.model.id);
+      }
+    }
     updateJob(store, job.id, { anchorPack: { refNodeIds: pack.refNodeIds, style: !!pack.style, summaryChars: pack.summary.length }, chainKey: plan.chainKey });
   }
 
@@ -4084,6 +4135,7 @@ const ACTION_VOCABULARY = '每个动作的 type 只能是：createProject、swit
   + '生图/生视频 prompt 只写画面内容本身：不要加 "Generate image:" 之类元前缀，不要在 prompt 末尾拼比例数字（如 ", 4:3"）；比例只通过 ratio 字段给。用户说竖屏/竖版就 ratio=9:16，横屏 16:9。prompt 里写了比例词与 ratio 字段必须一致，不许一个写 9:16 一个给 4:3。\n'
   + '连线必须符合上下游分支矩阵：文本->图片/视频/音频/分镜/文本/模型/压缩；分镜->图片/视频/文本；图片->视频/图片/合成/文本/模型；视频->视频/文本/音频/合成；音频->视频/合成；合成无下游；账号->图片/视频/音频/文本；模型/压缩->文本；上传图片->视频/图片/文本/合成/模型；上传视频->合成/视频/文本；上传音频->合成/视频。做成片时搭 分镜->逐镜图片->逐镜视频->合成 链，并对合成节点 triggerGeneration。\n'
   + '分镜口径：用户只说分镜/拆镜/分镜表时，只建分镜节点排好镜，绝不 triggerGeneration 图片/视频/合成/音频（分镜只是分好镜，不要生成）；只有用户明确说生成/出图/出视频/成片时才搭生成链并触发生成。\n'
+  + '一致性镜头设计：分镜每镜不超过 10 秒，切点落在动作或视线转换处；人物身份关键的镜头避开大转头、长特写、正侧脸大幅切换，优先中景与短特写；同场戏保持镜头同侧与视线方向连续；每镜写清角色服装、场景、动作起点姿态，续接镜从上一镜尾帧姿态继续。\n'
   + 'setNodeTitle/setNodePrompt 字段：nodeId（已有节点 id）或 nodeRef（别名）、title/prompt。\n'
   + 'connectNodes 字段：source/target（已有节点 id）或 sourceRef/targetRef（别名）。\n'
   + 'setNodePositions 字段：positions[{nodeId 或 nodeRef, x, y}]。\n'
@@ -5689,6 +5741,15 @@ async function qaNodeMedia(store, node, opts) {
     }
     const up = upstreamImage(canvas, node.id);
     if (up) pushRef(/^https?:\/\//.test(up) || up.startsWith('data:') ? up : nodeMediaDataUrl({ result: up }, o));
+    // 续接段：上一段尾帧也进对比（接点漂移最容易漏检）
+    const continuedFrom = parseContent(node).continuedFrom;
+    if (continuedFrom) {
+      const prev = findNode(canvas, continuedFrom);
+      if (prev && prev.result) {
+        const tail = await extractTailFrame(prev.result, o).catch(() => null);
+        if (tail) pushRef(tail);
+      }
+    }
   } catch (e) { /* 参考图收集失败不阻断验收 */ }
   const criteria = '验收标准（逐项核对，任一明显不符判不过）：\n'
     + (refImages.length ? '图片顺序：第一张是生成结果，后面是角色参考图/上一段尾帧，请逐张对比。\n' : '')
@@ -6400,7 +6461,7 @@ module.exports = {
   ProviderError, classifyError, cooldownUntilFor, regionOk, accountUsable,
   withAccountLock, accountGapMs, ROUTES, routeChainFor, planForPlatform, downstreamNodes, upstreamReady, chainDownstream, accountLocks, dispatchProject,
   quotaExhausted, quotaResetPassed, dolaLimits, dolaLedgerOf, dolaQuotaExhausted, recordDolaQuota, markDolaQuotaExhausted, dolaQuotaSummary,
-  dolaDisabled, dolaPrecheck, chainKeyForNode, getChainPin, setChainPin, buildAnchorPack, anchorPrefixOf,
+  dolaDisabled, dolaPrecheck, chainKeyForNode, getChainPin, setChainPin, getChainModel, setChainModel, buildAnchorPack, anchorPrefixOf,
   jobIdempotencyKey, MAX_MANUAL_RETRIES, recoverInterruptedJobs, waitForJobTerminal, executingJobs,
   selectCandidates, pinnedCheck, recordAttempt, resolveKey,
   chatCompletion, zhipuImage, zhipuVideo, dolaImage, dolaVideo, dolaGenerate, refineDolaPrompt, ensureDolaSeeds, planGeneration, jobKindForNode,

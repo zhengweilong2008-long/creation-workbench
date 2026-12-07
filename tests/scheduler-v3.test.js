@@ -194,3 +194,29 @@ test('dola image model: explicit node selection wins, unset follows Dola current
   assert.equal(S.planGeneration(store, canvas.nodes[1], 'image', null).model.modelName, 'seedream-5.0-pro', '用户明确选 5.0 Pro 才用 5.0 Pro');
   assert.equal(S.planGeneration(store, canvas.nodes[2], 'image', null).model.modelName, 'seedream-4.5', '用户明确选 4.5 才用 4.5');
 });
+
+test('anchor pack: character text lock + tagged asset refs across projects', () => {
+  const canvas = { nodes: [
+    node('a1', 'image', { title: '蓝衣少女定妆', prompt: '黑长直发，蓝衣金纹，蓝花发饰', content: JSON.stringify({ role: 'anchor' }), status: 'success', result: 'data:image/png;base64,AAA' }),
+    node('i1', 'image', { prompt: '屋顶对峙' }),
+  ], edges: [], groups: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {} };
+  const store = makeStore(canvas);
+  store.save('assets', { assets: [
+    { id: 'as1', type: 'image', url: 'https://example.com/hero.png', tags: ['角色'], star: true },
+    { id: 'as2', type: 'image', url: 'https://example.com/other.png', tags: ['风景'], star: false },
+  ], folders: [], tags: [], historyStars: {}, historyDeleted: {}, counters: {} });
+  const pack = S.buildAnchorPack(store, canvas, null);
+  assert.ok(pack.characters.includes('黑长直发'));
+  assert.ok(pack.refUrls.includes('https://example.com/hero.png'), '打了角色标签的资产进锚点包');
+  assert.ok(!pack.refUrls.includes('https://example.com/other.png'));
+  assert.ok(S.anchorPrefixOf(pack).includes('角色外观锁定'));
+});
+
+test('chain model pin: same chain keeps model, explicit node choice updates pin', () => {
+  const store = makeStore();
+  const pid = S.resolveProjectId(store, null);
+  S.setChainModel(store, pid, 'chain-x', 'm_seed_dola_image');
+  assert.equal(S.getChainModel(store, pid, 'chain-x'), 'm_seed_dola_image');
+  S.setChainModel(store, pid, 'chain-x', 'm_seed_dola_image_45');
+  assert.equal(S.getChainModel(store, pid, 'chain-x'), 'm_seed_dola_image_45');
+});
