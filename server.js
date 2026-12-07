@@ -4120,6 +4120,9 @@ async function executeJobInner(store, jobId, opts) {
       role: ((plan.anchorPack.refRoles || [])[i]) || 'anchor',
     }))).filter((p) => p.image);
     const upstream = plan.upstreamImage ? resolveProviderImageUrl(plan.upstreamImage, o) : null;
+    // 节点上直接挂的参考图（上传/拖拽挂载，不走连线）：按挂载顺序带上
+    const ownRefs = (Array.isArray(parseContent(node).referenceImages) ? parseContent(node).referenceImages : [])
+      .map((u) => resolveProviderImageUrl(u, o)).filter(Boolean);
     const attachments = []; // {role, image?}，顺序即参考说明编号
     const droppedAtts = []; // 超 Dola 附件上限按优先序截断时丢弃的角色（日志注明丢了哪张）
     const pushAtt = (role, image) => {
@@ -4132,16 +4135,19 @@ async function executeJobInner(store, jobId, opts) {
       pushAtt('tail', plan.tailFrame ? resolveProviderImageUrl(plan.tailFrame, o) : null);
       // 节点自己的关键帧图也带上（与尾帧并存，不再二选一）：本镜画面与构图以它为准
       pushAtt(plan.upstreamRole || 'keyframe', upstream);
+      for (const r of ownRefs) pushAtt('userRef', r);
       for (const a of anchorPairs) pushAtt(a.role, a.image);
       plan.restriction = CONTINUATION_RESTRICTION;
     } else if (plan.kind === 'video') {
       if (anchorPairs.length) pushAtt(anchorPairs[0].role, anchorPairs[0].image);
       pushAtt(plan.upstreamRole || 'keyframe', upstream);
+      for (const r of ownRefs) pushAtt('userRef', r);
       for (const a of anchorPairs.slice(1)) pushAtt(a.role, a.image);
       if (anchorPairs.length) plan.restriction = ANCHOR_RESTRICTION;
     } else {
       for (const a of anchorPairs) pushAtt(a.role, a.image);
       pushAtt(plan.upstreamRole || 'refImage', upstream);
+      for (const r of ownRefs) pushAtt('userRef', r);
       if (anchorPairs.length) plan.restriction = ANCHOR_RESTRICTION;
     }
     if (droppedAtts.length) {

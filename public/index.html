@@ -144,6 +144,9 @@ html[data-theme="paper"] .node.sel .node-card{box-shadow:0 10px 24px rgba(43,38,
 .node-media{width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:var(--faint)}
 .node-media img{width:100%;height:100%;object-fit:cover;display:block}
 .node-media svg.ic{width:34px;height:34px}
+.node-refstrip{display:flex;align-items:center;gap:4px;padding:4px 6px}
+.node-refstrip img{width:26px;height:26px;border-radius:6px;object-fit:cover}
+.node-refstrip span{font-size:11px;color:var(--muted)}
 .node-text{padding:10px;font-size:12.5px;line-height:1.5;color:var(--muted);overflow:hidden;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;white-space:pre-wrap;word-break:break-word}
 .node-text b{color:var(--text)}
 .sb-shot{font-family:var(--serif);font-size:22px;color:var(--text);padding:10px 12px 2px}
@@ -4531,18 +4534,16 @@ function nodeBodyHTML(n) {
   var src = n.result ? DS.mediaUrl(n.result) : '';
   var modelMeta = (n.status === 'success' && c.modelUsed && (kind === 'image' || kind === 'video'))
     ? '<div class="node-status">模型：' + esc(c.modelUsed) + '</div>' : '';
+  var ownRefs = Array.isArray(c.referenceImages) ? c.referenceImages : (c.referenceImage ? [c.referenceImage] : []);
+  var refStrip = ownRefs.length ? '<div class="node-refstrip">' + ownRefs.slice(0, 4).map(function (u) { return '<img draggable="false" src="' + DS.mediaUrl(u) + '" alt="">'; }).join('') + '<span>参考×' + ownRefs.length + '</span></div>' : '';
   if (kind === 'video' || kind === 'merge' || kind === 'upload-video') {
-    var refImgV = (!n.result && c.referenceImage) ? '<img draggable="false" src="' + DS.mediaUrl(c.referenceImage) + '" alt="">' : '';
-    var inner = n.result ? '<video muted playsinline preload="metadata" src="' + src + '"></video>' : (refImgV || ic('play'));
+    var inner = n.result ? '<video muted playsinline preload="metadata" src="' + src + '"></video>' : ic('play');
     var mergeMeta = kind === 'merge' ? '<div class="node-status">' + (c.totalDuration ? '共 ' + esc(c.segmentCount || '') + ' 段 · 总时长 ' + esc(c.totalDuration) + ' 秒' : '连上游视频后点开合成') + '</div>' : '';
-    var refMetaV = refImgV ? '<div class="node-status">参考图已覆盖</div>' : '';
-    return '<div class="node-media">' + inner + '</div>' + (statusHTML || refMetaV || mergeMeta || modelMeta);
+    return '<div class="node-media">' + inner + '</div>' + refStrip + (statusHTML || mergeMeta || modelMeta);
   }
   if (kind === 'image' || kind === 'upload-image') {
-    var refImg = (!n.result && c.referenceImage) ? '<img draggable="false" src="' + DS.mediaUrl(c.referenceImage) + '" alt="">' : '';
-    var inner2 = n.result ? '<img draggable="false" src="' + src + '" alt="">' : (refImg || ic('image'));
-    var refMeta = refImg ? '<div class="node-status">参考图已覆盖</div>' : '';
-    return '<div class="node-media">' + inner2 + '</div>' + (statusHTML || refMeta || modelMeta);
+    var inner2 = n.result ? '<img draggable="false" src="' + src + '" alt="">' : ic('image');
+    return '<div class="node-media">' + inner2 + '</div>' + refStrip + (statusHTML || modelMeta);
   }
   if (kind === 'audio' || kind === 'upload-audio') {
     var durTxt = n.durationSec || c.durationSec || c.durationSeconds;
@@ -5357,16 +5358,17 @@ function onPointerUp(e) {
             if (centerW.x >= orc.x && centerW.x <= orc.x + orc.w && centerW.y >= orc.y && centerW.y <= orc.y + orc.h) { targetN = nodesRev[oi]; break; }
           }
           if (targetN && (targetN.nodeType === 'image' || targetN.nodeType === 'video' || targetN.nodeType === 'storyboard')) {
+            // 挂载落点：参考图直接挂到节点上（不连线），节点上显示已挂参考
             var tc = MC.parseContent(targetN);
-            tc.referenceImage = dMedia;
+            var refs = Array.isArray(tc.referenceImages) ? tc.referenceImages.slice() : (tc.referenceImage ? [tc.referenceImage] : []);
+            if (!refs.includes(dMedia)) refs.push(dMedia);
+            tc.referenceImages = refs;
+            tc.referenceImage = refs[0];
             targetN.content = JSON.stringify(tc);
-            var hasEdge = (S.canvas.edges || []).some(function (ed) { return ed.source === draggedN.id && ed.target === targetN.id; });
             overlayApplied = true;
             DS.applyDoc(S, DS.clone({ nodes: S.canvas.nodes, edges: S.canvas.edges })).then(function () {
               DS.syncGroups(S); DS.saveGroups(S.ls, S.pid, S.groups); renderCanvas();
-              if (!hasEdge) {
-                DS.completeWire(S, DS.beginWire(S, draggedN.id, 'out'), targetN.id).then(function (r) { renderCanvas(); toast(r.ok ? '参考图已覆盖到节点，并已连线' : '参考图已覆盖到节点'); });
-              } else toast('参考图已覆盖到节点');
+              toast('参考图已挂到节点上');
             });
           }
         }
@@ -5702,14 +5704,19 @@ $('refUploadInput').addEventListener('change', function (e) {
   var targetId = pendingRefNodeId; pendingRefNodeId = null;
   if (!targetId) return;
   readPickedFile(file, function (kind, url, name, meta) {
+    // 参考图直接挂到节点上（不新建上传节点、不连线）：存节点 content.referenceImages，生成时带上
     var target = DS.findNode(S, targetId);
-    var pos = target ? { x: target.position.x - 380, y: target.position.y + 80 } : { x: 200, y: 200 };
-    createUploadNode(kind, url, name, Object.assign({ pos: pos }, meta)).then(function (node) {
-      if (!node) { toast('素材放上画布失败'); return; }
-      DS.connect(S, node.id, targetId).then(function (r) {
-        renderCanvas();
-        if (r.ok) { openPromptCard(targetId); toast('已添加参考'); } else toast('素材已放上画布，但没连上：' + r.reason);
-      }).catch(errToast);
+    if (!target) { toast('节点不在了'); return; }
+    if (kind !== 'image') { toast('参考图只能挂图片'); return; }
+    DS.snapshot(S);
+    var tc = MC.parseContent(target);
+    var refs = Array.isArray(tc.referenceImages) ? tc.referenceImages.slice() : (tc.referenceImage ? [tc.referenceImage] : []);
+    refs.push(url);
+    tc.referenceImages = refs;
+    tc.referenceImage = refs[0];
+    target.content = JSON.stringify(tc);
+    DS.applyDoc(S, DS.clone({ nodes: S.canvas.nodes, edges: S.canvas.edges })).then(function () {
+      renderCanvas(); openPromptCard(targetId); toast('参考图已挂到节点上');
     }).catch(errToast);
   });
 });
@@ -6023,7 +6030,12 @@ function openPromptCard(nodeId) {
   var isAudio = kind === 'audio';
   var isCompress = n.nodeType === 'compress';
   var ups = upstreamOf(nodeId);
-  var refTiles = ups.map(function (u, i) {
+  var ownRefList = Array.isArray(c.referenceImages) ? c.referenceImages : (c.referenceImage ? [c.referenceImage] : []);
+  var ownRefTiles = ownRefList.map(function (u, i) {
+    return '<div class="ref-tile"><span class="ref-num">挂' + (i + 1) + '</span><img draggable="false" src="' + DS.mediaUrl(u) + '" alt=""><span class="cap">节点参考图</span>' +
+      '<button class="rm" data-rm-own-ref="' + i + '" aria-label="摘掉参考图">' + ic('x') + '</button></div>';
+  }).join('');
+  var refTiles = ownRefTiles + ups.map(function (u, i) {
     var uk = DS.kindOfNode(u);
     var thumb = !u.result ? ic(TYPE_ICON[u.nodeType] || 'text')
       : (uk === 'image' || uk === 'upload-image') ? '<img draggable="false" src="' + DS.mediaUrl(u.result) + '" alt="">'
@@ -6136,6 +6148,20 @@ function openPromptCard(nodeId) {
     ta.value = text;
     return DS.setNodeFields(S, nodeId, { prompt: text });
   }
+  document.querySelectorAll('[data-rm-own-ref]').forEach(function (b) {
+    b.onclick = function () {
+      var idx = Number(b.dataset.rmOwnRef);
+      DS.snapshot(S);
+      var nn = DS.findNode(S, nodeId); if (!nn) return;
+      var cc = MC.parseContent(nn);
+      var rr = Array.isArray(cc.referenceImages) ? cc.referenceImages.slice() : (cc.referenceImage ? [cc.referenceImage] : []);
+      rr.splice(idx, 1);
+      cc.referenceImages = rr;
+      cc.referenceImage = rr[0] || null;
+      nn.content = JSON.stringify(cc);
+      DS.applyDoc(S, DS.clone({ nodes: S.canvas.nodes, edges: S.canvas.edges })).then(function () { renderCanvas(); openPromptCard(nodeId); toast('已摘掉参考图'); }).catch(errToast);
+    };
+  });
   document.querySelectorAll('[data-rm-ref]').forEach(function (b) {
     b.onclick = function () {
       saveStrippedPrompt([b.dataset.rmRef]).then(function () {
