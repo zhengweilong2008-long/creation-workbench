@@ -198,3 +198,22 @@ test('restriction blocks carry style lock', () => {
   assert.ok(S.CONTINUATION_RESTRICTION.includes('画风与参考图及上一段完全一致'));
   assert.ok(S.ANCHOR_RESTRICTION.includes('禁止变成绘画'));
 });
+
+test('single-session discipline: one video session + one image session per project', () => {
+  const canvas = { nodes: [], edges: [] };
+  assert.equal(S.chainKeyForNode(canvas, { id: 'v1', nodeType: 'video' }), 'vid');
+  assert.equal(S.chainKeyForNode(canvas, { id: 'v2', nodeType: 'video' }), 'vid');
+  assert.equal(S.chainKeyForNode(canvas, { id: 'i1', nodeType: 'image' }), 'img');
+  assert.equal(S.chainKeyForNode(canvas, { id: 's1', nodeType: 'storyboard' }), 'img');
+  assert.ok(S.CONTINUATION_RESTRICTION.includes('剧情承接上一段'));
+  assert.ok(S.CONTINUATION_RESTRICTION.includes('场景布局'));
+});
+
+test('prev breakdown text: structured fields + inferred labeled separately', () => {
+  const t = S.buildPrevBreakdownText({ subjectState: '蓝衣女子持剑', actionArc: '站立→拔剑→横扫→收势', camera: '固定机位中景', sceneLight: '雨夜屋顶，冷光', effects: '雨丝', endState: '剑尖指向右侧', inferred: '可能有雷声' });
+  assert.ok(t.startsWith('【上一段拆解】'));
+  assert.ok(t.includes('动作时序'));
+  assert.ok(t.includes('结束状态（本段从此继续）：剑尖指向右侧'));
+  assert.ok(t.includes('推测，未确认：可能有雷声'));
+  assert.equal(S.buildPrevBreakdownText(null), '');
+});

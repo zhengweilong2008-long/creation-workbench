@@ -3415,6 +3415,100 @@ async function extractTailFrame(source, opts) {
   }
 }
 
+// 上一段拆解包（用户给的《视频提示词逆向工程》规范）：续接时先把上一段视频按时间轴拆解，
+// 拆解结果随发送包一起给模型——主体状态/动作时序终点/摄影机/场景光线/特效层/结束状态，证据分级（已观察/推测）。
+async function extractFrameAt(source, atSec, opts) {
+  const o = opts || {};
+  const ffmpeg = await resolveFfmpeg(o);
+  if (!ffmpeg) return null;
+  const outDir = outputsDirOf(o);
+  fs.mkdirSync(outDir, { recursive: true });
+  const tmpVideo = path.join(outDir, '.frm_' + randSuffix() + '.mp4');
+  const frameName = 'frm_' + Date.now().toString(36) + '_' + randSuffix() + '.jpg';
+  const frameFile = path.join(outDir, frameName);
+  try {
+    await materializeMedia(source, tmpVideo, o);
+    const r = await runProcess(ffmpeg, ['-y', '-ss', String(Math.max(0, atSec || 0)), '-i', tmpVideo, '-frames:v', '1', '-q:v', '3', frameFile], 60000);
+    if (!r.ok || !fs.existsSync(frameFile)) return null;
+    const buf = fs.readFileSync(frameFile);
+    return 'data:image/jpeg;base64,' + buf.toString('base64');
+  } catch (e) {
+    return null;
+  } finally {
+    try { fs.unlinkSync(tmpVideo); } catch (e) { /* 忽略 */ }
+    try { fs.unlinkSync(frameFile); } catch (e) { /* 忽略 */ }
+  }
+}
+
+function buildPrevBreakdownText(b) {
+  if (!b) return '';
+  const parts = [];
+  if (b.subjectState) parts.push('主体状态：' + b.subjectState);
+  if (b.actionArc) parts.push('动作时序（初始→触发→过程→终点）：' + b.actionArc);
+  if (b.camera) parts.push('摄影机：' + b.camera);
+  if (b.sceneLight) parts.push('场景与光线：' + b.sceneLight);
+  if (b.effects) parts.push('特效层：' + b.effects);
+  if (b.endState) parts.push('结束状态（本段从此继续）：' + b.endState);
+  if (!parts.length) return '';
+  let text = '【上一段拆解】' + parts.join('；') + '。';
+  if (b.inferred) text += '（推测，未确认：' + b.inferred + '）';
+  return text;
+}
+
+async function analyzePrevSegment(store, plan, opts) {
+  const o = opts || {};
+  const src = plan.continuationFrom && plan.continuationFrom.source;
+  if (!src) return '';
+  const srcHash = crypto.createHash('sha256').update(String(src).slice(0, 65536) + ':' + String(src).length).digest('hex').slice(0, 16);
+  // 缓存：同一段上一段只拆解一次，拆解存上游节点 content
+  try {
+    const canvas = loadCanvasOf(store, resolveProjectId(store, plan.projectId));
+    const prev = findNode(canvas, plan.continuationFrom.nodeId);
+    const c = prev ? parseContent(prev) : null;
+    if (c && c.prevBreakdown && c.prevBreakdownFor === srcHash) return buildPrevBreakdownText(c.prevBreakdown);
+  } catch (e) { /* 缓存读取失败继续拆解 */ }
+  const model = pickVisionModel(store);
+  if (!model) return '';
+  const accounts = store.load('accounts', seedAccounts()).accounts;
+  const account = accounts.find((a) => a.enabled && a.platform === model.provider) || null;
+  const apiKey = resolveKey(account, model, model.provider, model.provider, o.env || process.env);
+  if (!apiKey) return '';
+  const baseUrl = model.baseUrl || (model.provider === 'workbuddy' ? (((o.env || process.env).WORKBUDDY_GATEWAY_URL) || '') : '');
+  const frames = [];
+  for (const at of [0.3, 2.5, 5]) {
+    const f = await extractFrameAt(src, at, o).catch(() => null);
+    if (f) frames.push(f);
+  }
+  if (plan.tailFrame) frames.push(plan.tailFrame);
+  if (!frames.length) return '';
+  const prompt = '你是视频提示词逆向工程分析员。下面几张图按时间顺序取自同一段视频（最后一张是尾帧）。按规范拆解，只写能从画面确认的内容（已观察），推测单独标注，禁止把推测写成事实。\n'
+    + '只输出严格 JSON：{"subjectState":"主体外貌服装道具与当前状态","actionArc":"动作时序：初始状态→触发→过程→终点","camera":"摄影机角度/景别/运动路径/焦点变化（与主体运动分开写）","sceneLight":"场景纵深层次、光源方向颜色软硬、氛围","effects":"特效层：粒子/流体/烟雾/发光等的方向范围密度持续时间，没有则写无","endState":"视频结束时主体姿态、位置、情绪与画面状态","inferred":"推测内容（无依据确认的，单独写）"}';
+  try {
+    const text = await zhipuVisionChat({ fetchImpl: o.fetchImpl || fetch, baseUrl, modelName: model.modelName, apiKey, imageUrl: frames[0], extraImages: frames.slice(1, 4), prompt });
+    const m = String(text).match(/\{[\s\S]*\}/);
+    const b = m ? JSON.parse(m[0]) : null;
+    if (!b || typeof b !== 'object') return '';
+    const clean = {
+      subjectState: asStr(b.subjectState, 500), actionArc: asStr(b.actionArc, 800), camera: asStr(b.camera, 500),
+      sceneLight: asStr(b.sceneLight, 500), effects: asStr(b.effects, 500), endState: asStr(b.endState, 500), inferred: asStr(b.inferred, 300),
+    };
+    try {
+      const canvas = loadCanvasOf(store, resolveProjectId(store, plan.projectId));
+      const prev = findNode(canvas, plan.continuationFrom.nodeId);
+      if (prev) {
+        updateNode(store, prev.id, (n) => {
+          const c = parseContent(n) || {};
+          c.prevBreakdown = clean; c.prevBreakdownFor = srcHash;
+          n.content = JSON.stringify(c);
+        }, plan.projectId);
+      }
+    } catch (e) { /* 缓存写入失败不阻断生成 */ }
+    return buildPrevBreakdownText(clean);
+  } catch (e) {
+    return '';
+  }
+}
+
 const MAX_MANUAL_RETRIES = 2; // 同一提示词失败重试上限：复用同一任务 id，超限明确报错，绝不静默多发
 
 function jobIdempotencyKey(pid, nodeId, kind, plan) {
@@ -3534,7 +3628,7 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
   if (plan.kind === 'video') {
     if (plan.platform === 'dola') {
       const refined = await refineDolaPrompt('video', plan, opts);
-      const prompt = [plan.refNote, plan.restriction, plan.anchorPrefix, refined].filter(Boolean).join('\n');
+      const prompt = [plan.refNote, plan.restriction, plan.prevBreakdown, plan.anchorPrefix, refined].filter(Boolean).join('\n');
       plan.sentPrompt = prompt;
       const result = await dolaVideo({
         fetchImpl, gatewayUrl: apiKey, prompt, sessionKey: plan.sessionKey, accountId: plan.accountId, modelName: model.modelName,
@@ -3982,6 +4076,9 @@ async function executeJobInner(store, jobId, opts) {
     if (!plan.referenceVideo) logSkip('续接参考视频', '上一段视频文件读取失败或超过 25MB，已降级为尾帧+锚点续接');
     plan.tailFrame = await extractTailFrame(plan.continuationFrom.source, o);
     if (!plan.tailFrame) logSkip('续接尾帧', '未能抽取上游视频尾帧（ffmpeg 不可用或下载失败），续接姿态锚点缺失');
+    // 上一段拆解包：按逆向工程规范拆解上一段（主体/动作时序/摄影机/场景光线/特效/结束状态），随包给模型
+    plan.prevBreakdown = await analyzePrevSegment(store, plan, o).catch(() => '');
+    if (!plan.prevBreakdown) logSkip('上一段拆解', '上一段拆解未生成（无看图模型或抽帧失败），续接仍按视频+尾帧+锚点进行');
   }
 
   // 参考图解析：本地 outputs 转公网地址或 data URL，供应商才取得到。
@@ -4262,7 +4359,7 @@ function buildPlanningPrompt(canvas, text, settings, accounts, models, projects,
   const modelLines = (models || []).filter((m) => m.enabled).map((m) => 'id=' + m.id + ' 供应商=' + m.provider + ' 名称=' + m.displayName);
   const extra = settings && settings.systemPrompt ? '\n额外指令：' + settings.systemPrompt : '';
   return '你是一个画布创作代理。根据用户的一句中文许愿，规划一组画布动作，并只输出严格 JSON，不要任何解释或代码块标记。\n'
-    + '输出格式：{"reply":"给用户的一句话回话","actions":[ ... ]}。reply 由你自己写：用一两句话告诉用户你听懂了什么、打算怎么做、预计花多少生成额度（图片几张/视频几条；不生成就说不花生成额度）。像助手跟用户说话，口语自然，不要模板腔、不要罗列动作清单。' + ACTION_VOCABULARY + '\n'
+    + '输出格式：{"reply":"给用户的一句话回话","actions":[ ... ]}。reply 由你自己写：用一两句话告诉用户你听懂了什么、打算怎么做、预计花多少生成额度（图片几张/视频几条；不生成就说不花生成额度）。像助手跟用户说话，口语自然，不要模板腔、不要罗列动作清单。用户只是讨论、提问、商量方案时，actions 给空数组 []，在 reply 里认真回答、讨论利弊、给出你的判断，不要硬凑动作；只有用户明确要求动手（建/切项目、建节点、连线、改提示词、生成）才给动作。' + ACTION_VOCABULARY + '\n'
     + '第一步先定项目：用户说新建项目/新建画布/新开一个/另建，或许愿是与现有项目无关的新主题，第一个动作必须是 createProject；许愿提到某个已有项目名、或主题明显属于某个已有项目，第一个动作 switchProject 切过去；都不沾才留在许愿当前项目、不发项目动作。项目动作之后的全部动作都落到目标项目，不要拿分镜节点代替新建项目。\n'
     + '默认分镜帧数：' + (settings ? settings.defaultFrameCount : 6) + '（仅当用户明确要分镜/拆镜/剧本成片流水线时才用这个数；普通许愿不要拆分镜）。\n'
     + '按许愿的规模选最简结构：要一张图就只建一个 image 节点并 triggerGeneration；要一段视频就只建一个 video 节点；改标题/改提示词就只发对应动作。不要什么都套"分镜->图片->视频->合成"流水线，只有用户要成片/剧本拆镜时才搭那条链。\n'
@@ -5323,9 +5420,11 @@ function appendWishReply(store, wishId, kind, text, plannerLabel) {
   const data = store.load('jobs', seedJobs());
   const wish = data.wishes.find((w) => w.id === wishId);
   if (!wish) return null;
-  wish.replies = (wish.replies || []).concat([{ kind, text: clean, planner: plannerLabel || wish.plannerUsed || '', at: nowIso() }]);
+  const entry = { kind, text: clean, planner: plannerLabel || wish.plannerUsed || '', at: nowIso() };
+  wish.replies = (wish.replies || []).concat([entry]);
   wish.updatedAt = nowIso();
   store.save('jobs', data);
+  appendBrainMessage(store, wish.projectId, { role: 'brain', kind: entry.kind, text: entry.text, planner: entry.planner, wishId: wish.id });
   return wish;
 }
 
@@ -5354,6 +5453,30 @@ function fallbackSummaryReply(wish) {
   return '做完了：成功 ' + okCount + ' 个动作' + (failCount ? '，失败 ' + failCount + ' 个（详见动作日志）' : '') + '。' + qaText + (failCount ? '还剩失败项没处理，你说一声我接着弄。' : '没有剩下的了。');
 }
 
+// 大脑会话：按项目存消息流（用户↔大脑），打开页面能看历史；许愿的回话同步进会话流
+function seedBrain() { return { sessions: {} }; }
+function appendBrainMessage(store, projectId, msg) {
+  const pid = resolveProjectId(store, projectId);
+  const data = store.load('brain', seedBrain());
+  data.sessions = data.sessions || {};
+  const list = data.sessions[pid] || (data.sessions[pid] = []);
+  const entry = Object.assign({ id: 'm_' + Date.now().toString(36) + '_' + randSuffix(), at: nowIso() }, msg);
+  list.push(entry);
+  if (list.length > 500) data.sessions[pid] = list.slice(-500);
+  store.save('brain', data);
+  return entry;
+}
+function brainSessionOf(store, projectId) {
+  const pid = resolveProjectId(store, projectId);
+  const data = store.load('brain', seedBrain());
+  const messages = (data.sessions && data.sessions[pid]) || [];
+  const wishIds = new Set(messages.map((m) => m.wishId).filter(Boolean));
+  const wishes = store.load('jobs', seedJobs()).wishes
+    .filter((w) => w.projectId === pid || wishIds.has(w.id))
+    .map((w) => publicWish(w));
+  return { projectId: pid, messages, wishes };
+}
+
 function createWish(store, text, mode, projectId) {
   const settings = store.load('models', seedModels()).agentSettings;
   const data = store.load('jobs', seedJobs());
@@ -5368,6 +5491,7 @@ function createWish(store, text, mode, projectId) {
   };
   data.wishes.push(wish);
   store.save('jobs', data);
+  appendBrainMessage(store, wish.projectId, { role: 'user', text: wish.text, wishId: wish.id });
   return wish;
 }
 
@@ -5934,6 +6058,8 @@ async function qaNodeMedia(store, node, opts) {
     + (refImages.length ? '7. 画风一致性：渲染风格与质感须与参考图一致（写实保持写实、3D国漫保持3D国漫）；变成绘画、插画、动漫或油画感而参考图不是该风格时，判不过并写明画风漂移。\n' : '')
     + (refImages.length ? '8. 场景一致性：场景布局、关键道具、光线氛围须与参考图/上一段延续；场景明显换样判不过并写明。\n' : '')
     + '9. 剧情一致性：画面事件、人物关系与情绪状态须与提示词及剧情承接一致，不得出现提示词没有的人物或事件；明显跳戏判不过并写明。\n'
+    + '10. 动作与摄影机：主体动作须是完整过程（初始→触发→过程→终点），摄影机运动与主体运动不混淆；动作断裂或运镜明显错位判不过并写明。\n'
+    + '11. 光线材质与特效层：光源方向、色彩、材质质感与提示词/参考一致；特效层（粒子/流体/发光）方向范围密度合理、不无故遮挡主体；明显偏差判不过并写明。\n'
     + '只输出严格 JSON：{"pass":true或false,"issues":["问题1"],"fixPrompt":"不过时给出改好的完整提示词（只改有问题处），过时为空"}';
   try {
     const text = await zhipuVisionChat({ fetchImpl: o.fetchImpl || fetch, baseUrl, modelName: model.modelName, apiKey, imageUrl, extraImages: refImages, prompt: criteria });
@@ -6048,6 +6174,9 @@ async function executeWish(store, wishId, opts) {
     return updateWish(store, wishId, { status: 'needsUser', question, error: null });
   };
   let lastRoundStats = { generated: 0, failed: 0 };
+
+  // 纯讨论：大脑规划没给动作（只是回答/商量方案），接单回话即答复，不进循环、不生成
+  if (!o.resume && !(actions && actions.length)) return finish('completed', null);
 
   // 回答恢复：有待裁决的验收重生时，先按用户回复处理（保留/按建议重生/用用户给的提示词重生），重生是用户发话的真实使用
   if (o.resume && wish.pendingQaRetry) {
@@ -6603,6 +6732,22 @@ function routeRequest(req, res) {
   if (pathname === '/api/jobs') return handleJobs(req, res, null);
   m = pathname.match(/^\/api\/jobs\/([^/]+)$/);
   if (m) return handleJobs(req, res, safeDecode(m[1]));
+  if (pathname === '/api/brain/session' && req.method === 'GET') {
+    return sendJson(res, 200, Object.assign({ ok: true }, brainSessionOf(store, url.searchParams.get('projectId'))));
+  }
+  if (pathname === '/api/brain/message' && req.method === 'POST') {
+    return readBody(req, res, (body) => {
+      const text = asStr(body.text, 4000).trim();
+      if (!text) return sendJson(res, 400, { ok: false, error: '消息不能为空' });
+      const wish = createWish(store, text, body.mode, body.projectId || null);
+      sendJson(res, 200, { ok: true, wishId: wish.id, session: brainSessionOf(store, wish.projectId) });
+      setImmediate(() => {
+        planWish(store, wish.id).catch((e) => {
+          try { updateWish(store, wish.id, { status: 'failed', error: '规划失败：' + e.message }); } catch (e2) { /* 忽略 */ }
+        });
+      });
+    });
+  }
   if (pathname === '/api/wish') return handleWish(req, res, null, null);
   m = pathname.match(/^\/api\/wish\/([^/]+)\/(confirm|undo|stop|answer)$/);
   if (m) return handleWish(req, res, safeDecode(m[1]), m[2]);
@@ -6671,7 +6816,7 @@ module.exports = {
   ProviderError, classifyError, cooldownUntilFor, regionOk, accountUsable,
   withAccountLock, accountGapMs, ROUTES, routeChainFor, planForPlatform, downstreamNodes, upstreamReady, chainDownstream, accountLocks, dispatchProject,
   quotaExhausted, quotaResetPassed, dolaLimits, dolaLedgerOf, dolaQuotaExhausted, recordDolaQuota, markDolaQuotaExhausted, dolaQuotaSummary,
-  STYLE_LOCK, buildReferenceNote, referenceVideoDataUrl, CONTINUATION_RESTRICTION, ANCHOR_RESTRICTION, dolaDisabled, dolaPrecheck, chainKeyForNode, getChainPin, setChainPin, getChainModel, setChainModel, buildAnchorPack, anchorPrefixOf,
+  STYLE_LOCK, buildReferenceNote, referenceVideoDataUrl, buildPrevBreakdownText, analyzePrevSegment, CONTINUATION_RESTRICTION, ANCHOR_RESTRICTION, dolaDisabled, dolaPrecheck, chainKeyForNode, getChainPin, setChainPin, getChainModel, setChainModel, buildAnchorPack, anchorPrefixOf,
   jobIdempotencyKey, MAX_MANUAL_RETRIES, recoverInterruptedJobs, waitForJobTerminal, executingJobs,
   selectCandidates, pinnedCheck, recordAttempt, resolveKey,
   chatCompletion, zhipuImage, zhipuVideo, dolaImage, dolaVideo, dolaGenerate, refineDolaPrompt, ensureDolaSeeds, planGeneration, jobKindForNode,
@@ -6682,7 +6827,7 @@ module.exports = {
   sanitizePlannerPriority, autoLayoutCanvas, layeredLayout, groupGridLayout, LAYOUT_PARAMS, succeedJob, museApiChat, plannerLog,
   presetPlanners, defaultPlanners, plannersFromPriority, validatePlanners, sanitizePlanners,
   publicPlanner, publicAgentSettings, enabledPlanners, findPlanner, plannerIdOf, plannerLabelOf,
-  parsePlanReply, appendWishReply, fallbackAckReply, plannerApiConfig, apiPlannerChat, testPlanner,
+  seedBrain, appendBrainMessage, brainSessionOf, parsePlanReply, appendWishReply, fallbackAckReply, plannerApiConfig, apiPlannerChat, testPlanner,
   acceptPlan, tryPlanner, runPlannerChain, advanceAfterBridgeTimeout, checkBridgeTimeouts,
   submitBridgePlan, failBridgeWish, createWishFromPlan, buildPendingContext, ensureProjectRouting, stripStoryboardGeneration,
 };

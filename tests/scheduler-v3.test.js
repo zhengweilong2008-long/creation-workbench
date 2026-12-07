@@ -241,7 +241,11 @@ test('continuation recipe: prev video first, tail second, anchor third; restrict
     if (url.includes('/v1/videos/generations')) { sentBody = body; return { ok: true, status: 202, text: async () => JSON.stringify({ id: 'task9', status: 'running' }) }; }
     if (url.includes('/v1/tasks/')) return { ok: true, status: 200, text: async () => JSON.stringify({ id: 'task9', status: 'success', file: 'x.bin', model: 'Seedance 2.0 Fast', media_count: 1 }) };
     if (url.includes('/files/')) { const buf = Buffer.from('FAKE-VIDEO'); return { ok: true, status: 200, text: async () => '', arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) }; }
-    if (url.includes('/chat/completions')) { refineCalls++; return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: '不该出现的润色' } }] }) }; }
+    if (url.includes('/chat/completions')) {
+      const raw = JSON.stringify(body);
+      if (raw.includes('逆向工程分析员')) return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: '{"subjectState":"蓝衣少女持剑","actionArc":"站立→拔剑→收势","camera":"固定机位中景","sceneLight":"雨夜屋顶冷光","effects":"雨丝","endState":"剑尖指向右侧"}' } }] }) };
+      refineCalls++; return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: '不该出现的润色' } }] }) };
+    }
     return { ok: false, status: 404, text: async () => JSON.stringify({ error: { message: 'unknown ' + url } }) };
   };
   const job = S.createJob(store, 'v2', null, null);
@@ -264,6 +268,8 @@ test('continuation recipe: prev video first, tail second, anchor third; restrict
   assert.ok(sentBody.prompt.includes('剧情承接上一段'), '限制块带剧情延续');
   assert.ok(sentBody.prompt.endsWith('用户原话：蓝衣少女拔剑回身，雨夜屋顶，不要改我的话'), '作者原提示词逐字在后');
   assert.equal(refineCalls, 0, '用户自写提示词不润色');
+  assert.ok(sentBody.prompt.includes('【上一段拆解】'), '续接包带上一段拆解');
+  assert.ok(sentBody.prompt.includes('结束状态（本段从此继续）：剑尖指向右侧'));
   assert.ok(done.sentPrompt.includes('【参考说明】'), '发送记录可查参考说明原文');
 });
 
