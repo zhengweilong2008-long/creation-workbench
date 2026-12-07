@@ -656,21 +656,21 @@ test('autoLayout: layered positions with zero overlap, undo restores', async () 
 
 test('settings sanitize: legacy plannerPriority migrates to planners; bridgeTimeoutSec clamped', () => {
   const s = S.sanitizeAgentSettings({ plannerPriority: ['deepseek', 'bogus', 'deepseek', 'muse-bridge'], bridgeTimeoutSec: 99999 }, null);
-  assert.deepEqual(s.planners.map((p) => p.id), ['deepseek', 'muse-bridge', 'muse-api', 'zhipu-glm', 'openai', 'claude', 'gemini']);
+  assert.deepEqual(s.planners.map((p) => p.id), ['deepseek', 'muse-bridge', 'workbuddy', 'muse-api', 'zhipu-glm', 'openai', 'claude', 'gemini']);
   assert.deepEqual(s.planners.filter((p) => p.enabled).map((p) => p.id), ['deepseek', 'muse-bridge']);
   assert.equal(s.plannerPriority, undefined);
   assert.equal(s.bridgeTimeoutSec, 3600);
   const s2 = S.sanitizeAgentSettings({ plannerPriority: [] }, null);
-  assert.deepEqual(s2.planners.map((p) => p.id), ['muse-bridge', 'muse-api', 'zhipu-glm', 'deepseek', 'openai', 'claude', 'gemini']);
-  assert.deepEqual(s2.planners.filter((p) => p.enabled).map((p) => p.id), ['muse-bridge', 'muse-api', 'zhipu-glm', 'deepseek']);
+  assert.deepEqual(s2.planners.map((p) => p.id), ['muse-bridge', 'workbuddy', 'muse-api', 'zhipu-glm', 'deepseek', 'openai', 'claude', 'gemini']);
+  assert.deepEqual(s2.planners.filter((p) => p.enabled).map((p) => p.id), ['muse-bridge', 'workbuddy', 'muse-api', 'zhipu-glm', 'deepseek']);
   assert.equal(s2.bridgeTimeoutSec, 120);
   // 已存旧设置（只有 plannerPriority）读时迁移
   const s3 = S.sanitizeAgentSettings(null, { plannerPriority: ['deepseek'] });
   assert.deepEqual(s3.planners.filter((p) => p.enabled).map((p) => p.id), ['deepseek']);
-  // 种子：七项预置，智谱免费排 DeepSeek 前且启用（文本走免费路）
+  // 种子：八项预置，WorkBuddy 免费大脑在桥后、智谱免费排 DeepSeek 前且启用（文本走免费路）
   const seed = S.seedModels().agentSettings.planners;
-  assert.equal(seed.length, 7);
-  assert.deepEqual(seed.filter((p) => p.enabled).map((p) => p.id), ['muse-bridge', 'muse-api', 'zhipu-glm', 'deepseek']);
+  assert.equal(seed.length, 8);
+  assert.deepEqual(seed.filter((p) => p.enabled).map((p) => p.id), ['muse-bridge', 'workbuddy', 'muse-api', 'zhipu-glm', 'deepseek']);
   assert.ok(seed.findIndex((p) => p.id === 'zhipu-glm') < seed.findIndex((p) => p.id === 'deepseek'));
 });
 

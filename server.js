@@ -1075,11 +1075,13 @@ function sanitizeAgentSettings(raw, existing) {
   // planners 基线：已有 planners 用之（用户删空也尊重）；只有旧 plannerPriority 则迁移；都没有用默认种子
   if (Array.isArray(ex.planners)) {
     out.planners = sanitizePlanners(ex.planners, null);
-    // 新预置大脑（WorkBuddy）补进存量列表：桥之后、其余之前；用户删过则尊重（删空基线时不补）
+    // 新预置大脑（WorkBuddy）补进存量列表：桥之后、其余之前；仅当网关已配置时补（未配置不污染链）；用户删空基线时不补
     if (out.planners.length && !out.planners.some((p) => p.id === 'workbuddy')) {
       const wb = presetPlanners().find((p) => p.id === 'workbuddy');
-      const bridgeIdx = out.planners.findIndex((p) => p.kind === 'bridge');
-      out.planners.splice(bridgeIdx >= 0 ? bridgeIdx + 1 : 0, 0, wb);
+      if (wb && wb.baseUrl) {
+        const bridgeIdx = out.planners.findIndex((p) => p.kind === 'bridge');
+        out.planners.splice(bridgeIdx >= 0 ? bridgeIdx + 1 : 0, 0, wb);
+      }
     }
   }
   else if (ex.plannerPriority !== undefined) out.planners = plannersFromPriority(ex.plannerPriority);
