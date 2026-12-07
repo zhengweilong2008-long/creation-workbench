@@ -177,44 +177,45 @@ test('轮询瞬时失败不判失败、不重提', async () => {
   assert.equal(gw.state.submits.length, 1);
 });
 
-test('连续链划分：同组分镜同链、独立分镜异链、视频继承分镜链', () => {
+test('单一会话纪律：一个项目视频一条链、图片一条链（会话按模态分开）', () => {
   const canvas = {
     nodes: [
       node('sb1', 'storyboard', { content: '{"groupId":"sceneA"}' }),
-      node('sb2', 'storyboard', { content: '{"groupId":"sceneA"}' }),
-      node('sb3', 'storyboard', { content: '{"groupId":"sceneB"}' }),
+      node('sb2', 'storyboard', { content: '{"groupId":"sceneB"}' }),
       node('v1', 'video'),
+      node('v2', 'video'),
       node('i9', 'image'),
+      node('i10', 'image'),
+      node('c1', 'compose'),
     ],
     edges: [{ id: 'e1', source: 'sb1', target: 'v1' }],
     groups: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {},
   };
   const byId = Object.fromEntries(canvas.nodes.map((n) => [n.id, n]));
-  assert.equal(S.chainKeyForNode(canvas, byId.sb1), S.chainKeyForNode(canvas, byId.sb2));
-  assert.notEqual(S.chainKeyForNode(canvas, byId.sb1), S.chainKeyForNode(canvas, byId.sb3));
-  assert.equal(S.chainKeyForNode(canvas, byId.v1), S.chainKeyForNode(canvas, byId.sb1));
-  assert.equal(S.chainKeyForNode(canvas, byId.i9), 'node:i9');
+  assert.equal(S.chainKeyForNode(canvas, byId.v1), 'vid');
+  assert.equal(S.chainKeyForNode(canvas, byId.v2), 'vid', '全部视频段同属一个 Dola 会话链');
+  assert.equal(S.chainKeyForNode(canvas, byId.c1), 'vid');
+  assert.equal(S.chainKeyForNode(canvas, byId.i9), 'img');
+  assert.equal(S.chainKeyForNode(canvas, byId.i10), 'img', '全部图片同属一个生图会话链');
+  assert.equal(S.chainKeyForNode(canvas, byId.sb1), 'img');
+  assert.equal(S.chainKeyForNode(canvas, byId.sb2), 'img');
 });
 
-test('多账号并行：两条链并行派发、会话键按链区分、链钉住账号', async () => {
+test('多账号并行：图片链与视频链并行派发、会话键按模态区分、链钉住账号', async () => {
   const canvas = {
     nodes: [
-      node('sb1', 'storyboard', { content: '{"groupId":"sceneA","description":"雨夜屋顶"}' }),
-      node('sb2', 'storyboard', { content: '{"groupId":"sceneB","description":"白天街道"}' }),
       node('i1', 'image', { prompt: '屋顶对峙', content: '{"platform":"dola"}' }),
-      node('i2', 'image', { prompt: '街道行人', content: '{"platform":"dola"}' }),
+      node('v1', 'video', { prompt: '屋顶打斗十秒', content: '{"platform":"dola"}' }),
     ],
-    edges: [
-      { id: 'e1', source: 'sb1', target: 'i1' },
-      { id: 'e2', source: 'sb2', target: 'i2' },
-    ],
+    edges: [],
     groups: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {},
   };
   const store = makeStore(canvas, [dolaAccount('d1'), dolaAccount('d2')]);
   const gw = fakeGateway({ taskMs: 60 });
   const j1 = S.createJob(store, 'i1', null, null, { manual: true });
-  const j2 = S.createJob(store, 'i2', null, null, { manual: true });
-  assert.notEqual(j1.chainKey, j2.chainKey);
+  const j2 = S.createJob(store, 'v1', null, null, { manual: true });
+  assert.equal(j1.chainKey, 'img');
+  assert.equal(j2.chainKey, 'vid');
   const [done1, done2] = await Promise.all([
     S.executeJob(store, j1.id, fastOpts(gw.fetchImpl)),
     S.executeJob(store, j2.id, fastOpts(gw.fetchImpl)),
@@ -223,13 +224,14 @@ test('多账号并行：两条链并行派发、会话键按链区分、链钉�
   assert.equal(done2.status, 'success');
   assert.equal(gw.state.submits.length, 2);
   const keys = gw.state.submits.map((b) => b.session_key).sort();
-  assert.notEqual(keys[0], keys[1], '不同链不同 Dola 会话');
-  assert.ok(keys[0].includes('sb:sceneA') || keys[1].includes('sb:sceneA'));
+  assert.notEqual(keys[0], keys[1], '图片与视频不同 Dola 会话');
+  assert.ok(keys.some((k) => k.endsWith(':img')) && keys.some((k) => k.endsWith(':vid')), '会话键按项目+模态：' + keys.join(','));
   assert.ok(gw.state.submits.every((b) => b.idempotency_key), '提交带幂等键');
-  assert.ok(gw.state.submits.every((b) => b.model === 'seedream-auto'), '未明确选模型时提交 auto，跟随 Dola 当前选择');
+  const imgSubmit = gw.state.submits.find((b) => b.session_key.endsWith(':img'));
+  assert.equal(imgSubmit.model, 'seedream-auto', '未明确选模型时提交 auto，跟随 Dola 当前选择');
   const pid = done1.projectId;
-  assert.ok(S.getChainPin(store, pid, j1.chainKey), '链 A 已钉账号');
-  assert.ok(S.getChainPin(store, pid, j2.chainKey), '链 B 已钉账号');
+  assert.ok(S.getChainPin(store, pid, 'img'), '图片链已钉账号');
+  assert.ok(S.getChainPin(store, pid, 'vid'), '视频链已钉账号');
 });
 
 test('锚点包注入：风格/设定进提示词、无自带参考图时用角色锚点图', async () => {

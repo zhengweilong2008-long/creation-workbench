@@ -257,7 +257,11 @@ test('continuation recipe: prev video first, tail second, anchor third; restrict
   assert.ok(sentBody.prompt.startsWith('【参考说明】附件1：上一段视频'), '参考说明在前且编号对应');
   assert.ok(sentBody.prompt.includes('附件2：上一段尾帧'));
   assert.ok(sentBody.prompt.includes('附件3：角色定妆图'));
-  assert.ok(sentBody.prompt.includes('【续接限制】人物长相、服装、场景与上一段保持一致'));
+  assert.ok(sentBody.prompt.includes('【续接限制】'));
+  assert.ok(sentBody.prompt.includes('人物长相、服装、发型与上一段完全一致'));
+  assert.ok(sentBody.prompt.includes(S.STYLE_LOCK), '续接限制块带画风锁');
+  assert.ok(sentBody.prompt.includes('禁止变成绘画、插画、动漫或油画感'));
+  assert.ok(sentBody.prompt.includes('剧情承接上一段'), '限制块带剧情延续');
   assert.ok(sentBody.prompt.endsWith('用户原话：蓝衣少女拔剑回身，雨夜屋顶，不要改我的话'), '作者原提示词逐字在后');
   assert.equal(refineCalls, 0, '用户自写提示词不润色');
   assert.ok(done.sentPrompt.includes('【参考说明】'), '发送记录可查参考说明原文');

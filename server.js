@@ -2180,47 +2180,11 @@ function dolaDisabled(env) {
 // 视频/图片节点继承其关联分镜（上下游 BFS 找到的最近分镜）的链；
 // 无分镜关联的视频续接链按续接根视频归链；其余独立节点自成一条链。
 function chainKeyForNode(canvas, node) {
-  if (!node) return 'node:unknown';
-  const sbKey = (sb) => { const c = parseContent(sb); return 'sb:' + ((c && (c.shotGroupId || c.groupId)) || sb.id); };
-  if (node.nodeType === 'storyboard') return sbKey(node);
-  const nodes = canvas.nodes || [];
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const adj = new Map();
-  for (const e of canvas.edges || []) {
-    if (!adj.has(e.source)) adj.set(e.source, []);
-    if (!adj.has(e.target)) adj.set(e.target, []);
-    adj.get(e.source).push(e.target);
-    adj.get(e.target).push(e.source);
-  }
-  const walkTypes = new Set(['storyboard', 'video', 'image', 'upload', 'compose']);
-  const seen = new Set([node.id]);
-  const queue = [node.id];
-  while (queue.length) {
-    const id = queue.shift();
-    const cur = byId.get(id);
-    if (cur && cur.nodeType === 'storyboard' && id !== node.id) return sbKey(cur);
-    for (const nb of adj.get(id) || []) {
-      if (seen.has(nb)) continue;
-      const n = byId.get(nb);
-      if (!n || !walkTypes.has(n.nodeType)) continue;
-      seen.add(nb);
-      queue.push(nb);
-    }
-  }
-  if (node.nodeType === 'video') {
-    // 续接根：沿上游视频链走到头
-    let cur = node;
-    const guard = new Set([cur.id]);
-    for (;;) {
-      const ups = (canvas.edges || []).filter((e) => e.target === cur.id)
-        .map((e) => byId.get(e.source)).filter((n) => n && n.nodeType === 'video' && !guard.has(n.id));
-      if (!ups.length) break;
-      cur = ups[0];
-      guard.add(cur.id);
-    }
-    return 'vid:' + cur.id;
-  }
-  return 'node:' + node.id;
+  // 用户定版：单一会话纪律——一个项目内，视频生成只用一个 Dola 会话，图片生成另开一个会话只生图；
+  // 全部段落/图片在同一会话里延续上下文，保剧情、风格、人物、场景一致性。链钉（账号/模型）随之按模态钉。
+  if (!node) return 'img';
+  if (node.nodeType === 'video' || node.nodeType === 'compose') return 'vid';
+  return 'img';
 }
 
 // 链→账号钉住：存 projects.json 的 project.chainPins{chainKey: accountId}。
@@ -2320,7 +2284,8 @@ function anchorPrefixOf(pack) {
   if (!pack || !pack.hasAnchor) return '';
   const parts = ['【锚点包·一致性锁定】'];
   if (pack.characters) parts.push('角色外观锁定（每段严格照此，不得改脸型/发型/服装/标志物）：' + pack.characters);
-  if (pack.style) parts.push('风格锁定：' + pack.style);
+  if (pack.style) parts.push('画风锁定（每段严格照此，不得换渲染风格与质感）：' + pack.style + '。画风与定妆图完全一致，保持同一渲染风格与质感，禁止变成绘画、插画、动漫或油画感（原提示词明确要求该风格时除外）。');
+  else if (pack.refUrls.length) parts.push('画风锁定：画风与定妆图完全一致，保持同一渲染风格与质感，禁止变成绘画、插画、动漫或油画感（原提示词明确要求该风格时除外）。');
   if (pack.summary) parts.push('剧本设定：' + pack.summary);
   if (pack.refUrls.length) parts.push('角色外观严格按参考图（同一角色同一张脸、同一服装），不得换脸换装。');
   return parts.join('\n');
@@ -2589,8 +2554,8 @@ function buildReferenceNote(roles) {
   return '【参考说明】' + list.map((r, i) => '附件' + (i + 1) + '：' + REF_ROLE_TEXT[r]).join('；') + '。';
 }
 const STYLE_LOCK = '画风与参考图及上一段完全一致，保持同一渲染风格与质感，禁止变成绘画、插画、动漫或油画感（原提示词明确要求该风格时除外）。';
-const CONTINUATION_RESTRICTION = '【续接限制】人物长相、服装、场景与上一段保持一致，不得改变；从上一段尾帧的姿态继续，动作衔接自然；镜头保持同侧、视线方向连续；避开大转头与长特写；' + STYLE_LOCK + '画面无文字、无水印。';
-const ANCHOR_RESTRICTION = '【生成限制】人物长相与服装严格按定妆图，不得改变；' + STYLE_LOCK + '画面无文字、无水印。';
+const CONTINUATION_RESTRICTION = '【续接限制】全部一致性锁定，一丝不许漂：人物长相、服装、发型与上一段完全一致；场景布局、道具位置、光线氛围与上一段延续一致；剧情承接上一段——事件顺序、人物关系与情绪状态延续，不得跳戏、不得改设定、不得新增原剧情没有的人物；从上一段尾帧的姿态继续，动作衔接自然；镜头保持同侧、视线方向连续；避开大转头与长特写；' + STYLE_LOCK + '画面无文字、无水印。';
+const ANCHOR_RESTRICTION = '【生成限制】全部一致性锁定，一丝不许漂：人物长相、服装、发型严格按定妆图，不得改变；场景与参考图延续一致；剧情与设定按提示词，不得新增原提示词没有的人物与事件；' + STYLE_LOCK + '画面无文字、无水印。';
 
 // 上一段视频文件作参考：物化到临时文件后转 data URL（超上限返回 null，调用方降级尾帧+锚点并记日志）
 async function referenceVideoDataUrl(source, opts) {
@@ -2649,6 +2614,7 @@ async function dolaGenerate(kind, opts) {
   const wantsMany = /(多张|几张|组图|套图|系列图|一组|一套|[二两三四五六七八九十\d]+\s*张|multiple images|set of|series of)/i.test(String(opts.prompt || ''));
   const body = { prompt: kind === 'image' && !wantsMany ? String(opts.prompt || '') + '\n只生成一张图片，不要生成多张变体。' : opts.prompt };
   if (opts.sessionKey) body.session_key = String(opts.sessionKey);
+  if (opts.accountId) body.account_id = String(opts.accountId);
   if (opts.modelName) body.model = String(opts.modelName);
   if (opts.idempotencyKey) body.idempotency_key = String(opts.idempotencyKey);
   if (opts.ratio) body.ratio = opts.ratio;
@@ -3556,7 +3522,7 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
       const prompt = [plan.refNote, plan.restriction, plan.anchorPrefix, refined].filter(Boolean).join('\n');
       plan.sentPrompt = prompt;
       return dolaImage({
-        fetchImpl, gatewayUrl: apiKey, prompt, ratio: plan.ratio, sessionKey: plan.sessionKey, modelName: model.modelName,
+        fetchImpl, gatewayUrl: apiKey, prompt, ratio: plan.ratio, sessionKey: plan.sessionKey, accountId: plan.accountId, modelName: model.modelName,
         idempotencyKey: plan.idempotencyKey, onMeta: (m) => { plan.gatewayMeta = m; },
         referenceImage: plan.referenceImage, referenceImages: plan.referenceImages || null, outputsDir: opts.outputsDir,
         pollMs: opts.pollMs, deadlineMs: opts.deadlineMs, sleep: opts.sleep, onProgress,
@@ -3571,7 +3537,7 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
       const prompt = [plan.refNote, plan.restriction, plan.anchorPrefix, refined].filter(Boolean).join('\n');
       plan.sentPrompt = prompt;
       const result = await dolaVideo({
-        fetchImpl, gatewayUrl: apiKey, prompt, sessionKey: plan.sessionKey, modelName: model.modelName,
+        fetchImpl, gatewayUrl: apiKey, prompt, sessionKey: plan.sessionKey, accountId: plan.accountId, modelName: model.modelName,
         idempotencyKey: plan.idempotencyKey, onMeta: (m) => { plan.gatewayMeta = m; },
         referenceImage: plan.referenceImage, referenceImages: plan.referenceImages || null, referenceVideo: plan.referenceVideo || null, durationSeconds: plan.durationSeconds, ratio: plan.ratio,
         outputsDir: opts.outputsDir,
@@ -3828,6 +3794,7 @@ async function attemptSequence(store, job, plan, pinnedId, opts, isDegrade) {
     j.updatedAt = nowIso();
     store.save('jobs', data);
     try {
+      plan.accountId = account.id; // 会话按账号隔离：每个账号各自的单一视频/图片会话，互不串话
       // 统一调度：同一账号串行 + 任务间隔，账号之间并行
       const result = await withAccountLock(account.id, opts, () => runAdapter(plan, keyInfo.key, opts, (p) => {
         updateJob(store, job.id, { progress: Math.max(10, p) });
@@ -5965,6 +5932,8 @@ async function qaNodeMedia(store, node, opts) {
     + '5. 画面完整可用，不是空白、纯色或严重模糊\n'
     + (refImages.length ? '6. 与参考图对比一致性：人物是否同一人（脸型、发型、服装、标志物）、场景是否延续；明显漂移判不过并写明漂移点。注意：你只能粗判明显漂移，细微差异可能漏检，不要声称保证一致。\n' : '')
     + (refImages.length ? '7. 画风一致性：渲染风格与质感须与参考图一致（写实保持写实、3D国漫保持3D国漫）；变成绘画、插画、动漫或油画感而参考图不是该风格时，判不过并写明画风漂移。\n' : '')
+    + (refImages.length ? '8. 场景一致性：场景布局、关键道具、光线氛围须与参考图/上一段延续；场景明显换样判不过并写明。\n' : '')
+    + '9. 剧情一致性：画面事件、人物关系与情绪状态须与提示词及剧情承接一致，不得出现提示词没有的人物或事件；明显跳戏判不过并写明。\n'
     + '只输出严格 JSON：{"pass":true或false,"issues":["问题1"],"fixPrompt":"不过时给出改好的完整提示词（只改有问题处），过时为空"}';
   try {
     const text = await zhipuVisionChat({ fetchImpl: o.fetchImpl || fetch, baseUrl, modelName: model.modelName, apiKey, imageUrl, extraImages: refImages, prompt: criteria });
@@ -6702,7 +6671,7 @@ module.exports = {
   ProviderError, classifyError, cooldownUntilFor, regionOk, accountUsable,
   withAccountLock, accountGapMs, ROUTES, routeChainFor, planForPlatform, downstreamNodes, upstreamReady, chainDownstream, accountLocks, dispatchProject,
   quotaExhausted, quotaResetPassed, dolaLimits, dolaLedgerOf, dolaQuotaExhausted, recordDolaQuota, markDolaQuotaExhausted, dolaQuotaSummary,
-  buildReferenceNote, referenceVideoDataUrl, CONTINUATION_RESTRICTION, ANCHOR_RESTRICTION, dolaDisabled, dolaPrecheck, chainKeyForNode, getChainPin, setChainPin, getChainModel, setChainModel, buildAnchorPack, anchorPrefixOf,
+  STYLE_LOCK, buildReferenceNote, referenceVideoDataUrl, CONTINUATION_RESTRICTION, ANCHOR_RESTRICTION, dolaDisabled, dolaPrecheck, chainKeyForNode, getChainPin, setChainPin, getChainModel, setChainModel, buildAnchorPack, anchorPrefixOf,
   jobIdempotencyKey, MAX_MANUAL_RETRIES, recoverInterruptedJobs, waitForJobTerminal, executingJobs,
   selectCandidates, pinnedCheck, recordAttempt, resolveKey,
   chatCompletion, zhipuImage, zhipuVideo, dolaImage, dolaVideo, dolaGenerate, refineDolaPrompt, ensureDolaSeeds, planGeneration, jobKindForNode,

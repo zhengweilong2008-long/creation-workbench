@@ -301,3 +301,26 @@ test('wish replies: QA fail question is brain-written, fallback ack when brain o
   assert.ok(ask && ask.text.startsWith('图生出来了'), '提问进对话回话列表');
   assert.equal(counters.image, 1, '提问前没有自动重生');
 });
+
+test('qa criteria include style-drift check against reference images', async () => {
+  const store = makeStore();
+  const canvas = S.loadCanvasOf(store);
+  canvas.nodes = [
+    { id: 'a1', nodeType: 'image', title: '蓝衣少女定妆', prompt: '黑长直发，蓝衣金纹，真人写实', content: JSON.stringify({ role: 'anchor' }), position: { x: 0, y: 0 }, size: { width: 264, height: 148 }, status: 'success', result: 'data:image/png;base64,ANCHOR', error: null },
+    { id: 'i1', nodeType: 'image', title: '图1', prompt: '蓝衣少女拔剑', content: '{}', position: { x: 300, y: 0 }, size: { width: 264, height: 148 }, status: 'success', result: 'data:image/png;base64,RESULT', error: null },
+  ];
+  canvas.edges = [{ id: 'e1', source: 'a1', target: 'i1' }];
+  S.saveCanvasOf(store, null, canvas);
+  let visionPrompt = '';
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    const parts = body.messages[0].content;
+    visionPrompt = parts.filter((p) => p.type === 'text').map((p) => p.text).join('');
+    return chatReply(JSON.stringify({ pass: false, issues: ['画风漂移：真人写实变成了插画感'], fixPrompt: '蓝衣少女拔剑，真人写实' }));
+  };
+  const verdict = await S.qaNodeMedia(store, canvas.nodes[1], { fetchImpl, env: ENV });
+  assert.ok(visionPrompt.includes('画风一致性'), '粗检标准含画风一致性检查项');
+  assert.ok(visionPrompt.includes('画风漂移'), '粗检要求写明画风漂移');
+  assert.equal(verdict.pass, false);
+  assert.ok(verdict.issues[0].includes('画风漂移'), '画风漂移判不过并报告');
+});
