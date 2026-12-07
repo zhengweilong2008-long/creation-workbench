@@ -310,6 +310,20 @@ html[data-theme="paper"] .asset-meta{background:linear-gradient(transparent,rgba
 /* mine */
 .mine-sec{padding:6px 16px 8px}
 .mine-sec h3{font-size:15px;margin:18px 2px 10px;font-weight:600}
+.mine-nav{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:14px 2px;border-bottom:1px solid var(--line);min-height:60px}
+.mine-nav:last-child{border-bottom:0}
+.mine-nav .grow{flex:1;min-width:0}
+.mine-nav .t1{font-size:15px;font-weight:500}
+.mine-nav .t2{font-size:12px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mine-nav .chev{color:var(--faint);flex:none;display:flex}
+.mine-nav .chev svg{width:18px;height:18px}
+.mine-back{display:flex;align-items:center;gap:6px;padding:14px 16px 2px;max-width:760px;margin:0 auto;width:100%}
+.mine-back button{display:flex;align-items:center;gap:2px;font-size:14px;color:var(--muted);padding:6px 8px 6px 0}
+.mine-back button svg{width:18px;height:18px}
+.mine-back .pt{font-size:16px;font-weight:600}
+.list-row.tap{cursor:pointer}
+.list-row.tap:active{background:var(--card2)}
+.mine-sec .sec-note{font-size:12px;color:var(--faint);margin:0 2px 8px;line-height:1.5}
 .list-card{background:var(--card);border-radius:16px;padding:6px 14px}
 .list-row{display:flex;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid var(--line);min-height:56px}
 .list-row:last-child{border-bottom:0}
@@ -7346,53 +7360,85 @@ document.addEventListener('pointerdown', function (e) {
 }, true);
 /* ---------- mine ---------- */
 function switchHTML(on, attr) { return '<button class="switch' + (on ? ' on' : '') + '" ' + attr + '><i></i></button>'; }
+var minePage = 'home';
+function mineChevron() { return '<span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg></span>'; }
+function mineBackHTML(title) {
+  return '<div class="mine-back"><button id="mineBackBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>我的</button><span class="pt">' + esc(title) + '</span></div>';
+}
 function renderMine() {
   var theme = document.documentElement.dataset.theme || 'black';
   var planners = (settings && settings.planners) || MC.defaultPlanners();
-  $('mineBody').innerHTML =
-    '<div class="mine-sec"><h3>主题</h3><div class="list-card">' +
-    '<div class="list-row"><div class="grow"><div class="t1">极简黑</div><div class="t2">近黑底、白选中描边，LibTV 式</div></div>' + switchHTML(theme === 'black', 'data-theme-set="black"') + '</div>' +
-    '<div class="list-row"><div class="grow"><div class="t1">纸面卷轴</div><div class="t2">宣纸底、墨色、朱红印章</div></div>' + switchHTML(theme === 'paper', 'data-theme-set="paper"') + '</div></div></div>' +
-    '<div class="mine-sec"><h3>账号池</h3><div class="list-card" id="accList">' +
-    accounts.map(function (a) {
-      return '<div class="list-row"><div class="grow"><div class="t1">' + esc(a.name) + '</div><div class="t2">' + esc(a.platform) + ' · ' + esc(a.region || '无地区') + ' · 额度 ' + (a.quotaRemaining == null ? '不限' : a.quotaRemaining) + ' · 凭据' + (a.hasCredential ? '已配置' : '未配置') + (a.cooldownUntil && new Date(a.cooldownUntil).getTime() > Date.now() ? ' · 冷却中' : '') + '</div></div>' +
-        '<button class="mini-btn" data-acc-edit="' + a.id + '">编辑</button>' +
-        '<button class="mini-btn" data-acc-quota="' + a.id + '">额度 ' + (a.quotaRemaining === 0 ? '设 5' : '设 0') + '</button>' + switchHTML(a.enabled !== false, 'data-acc-toggle="' + a.id + '"') + '</div>';
-    }).join('') + '</div><div style="height:10px"></div><button class="btn block" id="addAccBtn">添加账号</button></div>' +
-    '<div class="mine-sec"><h3>调度规则</h3><div class="list-card"><div class="list-row"><div class="grow"><div class="t1">轮换策略</div><div class="t2">地区匹配 + 额度够 + 健康才派活；额度满冷却切同地区下一个</div></div></div>' +
-    '<div class="chip-row" style="padding:4px 0 12px">' +
-    [['leastUsed', '最少用优先'], ['roundRobin', '轮流'], ['priority', '优先账号']].map(function (r) {
-      return '<button class="chip' + (rules && rules.rotation === r[0] ? ' on' : '') + '" data-rule="' + r[0] + '">' + r[1] + '</button>';
-    }).join('') + '</div>' +
-    '<div class="field"><label>优先账号（优先策略时先派它）</label><select id="prefAccSelect"><option value="">不指定</option>' +
-    accounts.map(function (a) { return '<option value="' + a.id + '"' + (rules && rules.preferredAccountId === a.id ? ' selected' : '') + '>' + esc(a.name) + '（' + esc(a.platform) + '）</option>'; }).join('') +
-    '</select></div></div></div>' +
-    '<div class="mine-sec"><h3>模型</h3><div class="list-card">' +
-    models.map(function (m) {
-      return '<div class="list-row"><div class="grow"><div class="t1">' + esc(m.displayName) + '</div><div class="t2">' + esc(m.provider) + ' · ' + esc(m.modelName) + ' · 凭据' + (m.hasCredential ? '已配置' : '未配置') + '</div></div>' +
-        '<button class="mini-btn" data-model-edit="' + m.id + '">编辑</button>' + switchHTML(m.enabled !== false, 'data-model-toggle="' + m.id + '"') + '</div>';
-    }).join('') + '</div><div style="height:10px"></div><button class="btn block" id="addModelBtn">添加模型</button></div>' +
-    '<div class="mine-sec"><h3>许愿大脑</h3><div class="list-card">' +
-    planners.map(function (p, i) {
-      return '<div class="list-row"><div class="grow"><div class="t1">' + esc(p.label) + '</div><div class="t2">' + esc(p.kind === 'bridge' ? '直连接单' : (p.model || 'API') + ' · ' + (p.baseUrl || '未填地址') + ' · 凭据' + (p.hasCredential ? '已配置' : '未配置')) + '</div></div>' +
-        '<button class="mini-btn" data-brain-up="' + i + '" ' + (i === 0 ? 'disabled' : '') + '>上移</button>' +
-        '<button class="mini-btn" data-brain-test="' + p.id + '">测试</button>' +
-        '<button class="mini-btn" data-brain-edit="' + p.id + '">编辑</button>' + switchHTML(p.enabled !== false, 'data-brain-toggle2="' + p.id + '"') + '</div>';
-    }).join('') + '</div><div style="height:10px"></div><button class="btn block" id="addBrainBtn">添加大脑（任意 OpenAI 兼容 API）</button></div>' +
-    '<div class="mine-sec"><h3>许愿设置</h3><div class="list-card">' +
-    '<div class="list-row"><div class="grow"><div class="t1">默认分镜数</div><div class="t2">许愿没说数量时按这个排</div></div><input type="number" id="frameCount" value="' + esc(settings ? settings.defaultFrameCount : 6) + '" style="width:76px;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px"></div>' +
-    '<div class="list-row"><div class="grow"><div class="t1">系统指令</div><div class="t2">给大脑的长期偏好，如风格、人物设定</div></div></div>' +
-    '<div class="field" style="margin:0 0 12px"><textarea id="sysPrompt" placeholder="例如：分镜默认雨夜霓虹风，女主黑长直冷脸">' + esc(settings ? settings.systemPrompt : '') + '</textarea></div>' +
-    '<button class="btn primary block" id="saveWishSettings" style="margin-bottom:12px">保存许愿设置</button></div></div>' +
-    '<div class="mine-sec"><h3>访问令牌</h3><div class="list-card"><div class="list-row"><div class="grow"><div class="t1">' + (DS.hasAccessToken(LS) ? '已保存令牌' : '未保存令牌') + '</div><div class="t2">服务端开启 ACCESS_TOKEN 时，写操作需要令牌；令牌只存在本机浏览器，不回显</div></div></div>' +
-    '<div style="display:flex;gap:8px;padding-bottom:12px"><button class="btn" id="setTokenBtn" style="flex:1">设置令牌</button><button class="btn" id="clearTokenBtn" style="flex:1">清除令牌</button></div></div></div>' +
-    '<div class="mine-sec"><h3>旧版追踪</h3><div class="list-card">' +
-    '<button class="menu-item" id="openVideoTracking">' + ic('video') + '视频追踪</button>' +
-    '<button class="menu-item" id="openImageTracking">' + ic('image') + '图片追踪</button>' +
-    '</div><div style="height:22px"></div></div>';
+  var el = $('mineBody');
+  if (minePage === 'home') {
+    var brainOn = planners.filter(function (p) { return p.enabled !== false; });
+    var accOn = accounts.filter(function (a) { return a.enabled !== false; }).length;
+    var mdlOn = models.filter(function (m) { return m.enabled !== false; }).length;
+    el.innerHTML =
+      '<div class="mine-sec"><div class="list-card">' +
+      '<button class="mine-nav" data-mine-go="accounts"><div class="grow"><div class="t1">模型与账号</div><div class="t2">' + accOn + ' 个账号启用 · ' + mdlOn + ' 个模型启用</div></div>' + mineChevron() + '</button>' +
+      '<button class="mine-nav" data-mine-go="brains"><div class="grow"><div class="t1">许愿大脑</div><div class="t2">' + (brainOn.length ? '先接单：' + esc(brainOn[0].label) : '未启用') + '</div></div>' + mineChevron() + '</button>' +
+      '<button class="mine-nav" data-mine-go="wish"><div class="grow"><div class="t1">许愿设置</div><div class="t2">默认 ' + esc(settings ? settings.defaultFrameCount : 6) + ' 个分镜' + (settings && settings.systemPrompt ? ' · 已设系统指令' : '') + '</div></div>' + mineChevron() + '</button>' +
+      '<button class="mine-nav" data-mine-go="appearance"><div class="grow"><div class="t1">外观</div><div class="t2">' + (theme === 'paper' ? '纸面卷轴' : '极简黑') + '</div></div>' + mineChevron() + '</button>' +
+      '<button class="mine-nav" data-mine-go="advanced"><div class="grow"><div class="t1">高级设置</div><div class="t2">调度规则 · 访问令牌 · 旧版追踪</div></div>' + mineChevron() + '</button>' +
+      '</div><div style="height:22px"></div></div>';
+  } else if (minePage === 'accounts') {
+    el.innerHTML = mineBackHTML('模型与账号') +
+      '<div class="mine-sec"><h3>账号池</h3><div class="sec-note">点一行看详情和编辑，开关控制调度是否派它。</div><div class="list-card" id="accList">' +
+      accounts.map(function (a) {
+        var cool = a.cooldownUntil && new Date(a.cooldownUntil).getTime() > Date.now();
+        return '<div class="list-row tap" data-acc-open="' + a.id + '"><div class="grow"><div class="t1">' + esc(a.name) + '</div><div class="t2">' + esc(a.platform) + (a.region ? ' · ' + esc(a.region) : '') + ' · 额度 ' + (a.quotaRemaining == null ? '不限' : a.quotaRemaining) + (cool ? ' · 冷却中' : '') + (a.hasCredential ? '' : ' · 未配凭据') + '</div></div>' + switchHTML(a.enabled !== false, 'data-acc-toggle="' + a.id + '"') + '</div>';
+      }).join('') + '</div><div style="height:10px"></div><button class="btn block" id="addAccBtn">添加账号</button></div>' +
+      '<div class="mine-sec"><h3>模型</h3><div class="sec-note">按文本 / 图片 / 视频 / 音频在节点里选，开关控制是否可选。</div><div class="list-card">' +
+      models.map(function (m) {
+        return '<div class="list-row tap" data-model-open="' + m.id + '"><div class="grow"><div class="t1">' + esc(m.displayName) + '</div><div class="t2">' + esc(m.provider) + ' · ' + esc(m.modelName) + (m.hasCredential ? '' : ' · 未配凭据') + '</div></div>' + switchHTML(m.enabled !== false, 'data-model-toggle="' + m.id + '"') + '</div>';
+      }).join('') + '</div><div style="height:10px"></div><button class="btn block" id="addModelBtn">添加模型</button></div><div style="height:22px"></div>';
+  } else if (minePage === 'brains') {
+    el.innerHTML = mineBackHTML('许愿大脑') +
+      '<div class="mine-sec"><div class="sec-note">按顺序接单，失败自动切下一个。点一行编辑和测试。</div><div class="list-card">' +
+      planners.map(function (p, i) {
+        return '<div class="list-row tap" data-brain-open="' + p.id + '"><div class="grow"><div class="t1">' + (i + 1) + '. ' + esc(p.label) + '</div><div class="t2">' + esc(p.kind === 'bridge' ? '直连接单' : (p.model || 'API') + ' · 凭据' + (p.hasCredential ? '已配置' : '未配置')) + '</div></div>' +
+          (i > 0 ? '<button class="mini-btn" data-brain-up="' + i + '">上移</button>' : '') + switchHTML(p.enabled !== false, 'data-brain-toggle2="' + p.id + '"') + '</div>';
+      }).join('') + '</div><div style="height:10px"></div><button class="btn block" id="addBrainBtn">添加大脑（任意 OpenAI 兼容 API）</button></div><div style="height:22px"></div>';
+  } else if (minePage === 'wish') {
+    el.innerHTML = mineBackHTML('许愿设置') +
+      '<div class="mine-sec"><div class="list-card">' +
+      '<div class="list-row"><div class="grow"><div class="t1">默认分镜数</div><div class="t2">许愿没说数量时按这个排</div></div><input type="number" id="frameCount" value="' + esc(settings ? settings.defaultFrameCount : 6) + '" style="width:76px;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px"></div>' +
+      '<div class="list-row"><div class="grow"><div class="t1">系统指令</div><div class="t2">给大脑的长期偏好，如风格、人物设定</div></div></div>' +
+      '<div class="field" style="margin:0 0 12px"><textarea id="sysPrompt" placeholder="例如：分镜默认雨夜霓虹风，女主黑长直冷脸">' + esc(settings ? settings.systemPrompt : '') + '</textarea></div>' +
+      '<button class="btn primary block" id="saveWishSettings" style="margin-bottom:12px">保存许愿设置</button></div></div><div style="height:22px"></div>';
+  } else if (minePage === 'appearance') {
+    el.innerHTML = mineBackHTML('外观') +
+      '<div class="mine-sec"><div class="list-card">' +
+      '<div class="list-row tap" data-theme-set="black"><div class="grow"><div class="t1">极简黑</div><div class="t2">近黑底、白选中描边，LibTV 式</div></div>' + (theme === 'black' ? '<span class="tag">使用中</span>' : '') + '</div>' +
+      '<div class="list-row tap" data-theme-set="paper"><div class="grow"><div class="t1">纸面卷轴</div><div class="t2">宣纸底、墨色、朱红印章</div></div>' + (theme === 'paper' ? '<span class="tag">使用中</span>' : '') + '</div>' +
+      '</div></div><div style="height:22px"></div>';
+  } else if (minePage === 'advanced') {
+    el.innerHTML = mineBackHTML('高级设置') +
+      '<div class="mine-sec"><h3>调度规则</h3><div class="list-card"><div class="list-row"><div class="grow"><div class="t1">轮换策略</div><div class="t2">地区匹配 + 额度够 + 健康才派活；额度满冷却切同地区下一个</div></div></div>' +
+      '<div class="chip-row" style="padding:4px 0 12px">' +
+      [['leastUsed', '最少用优先'], ['roundRobin', '轮流'], ['priority', '优先账号']].map(function (r) {
+        return '<button class="chip' + (rules && rules.rotation === r[0] ? ' on' : '') + '" data-rule="' + r[0] + '">' + r[1] + '</button>';
+      }).join('') + '</div>' +
+      '<div class="field"><label>优先账号（优先策略时先派它）</label><select id="prefAccSelect"><option value="">不指定</option>' +
+      accounts.map(function (a) { return '<option value="' + a.id + '"' + (rules && rules.preferredAccountId === a.id ? ' selected' : '') + '>' + esc(a.name) + '（' + esc(a.platform) + '）</option>'; }).join('') +
+      '</select></div></div></div>' +
+      '<div class="mine-sec"><h3>访问令牌</h3><div class="list-card"><div class="list-row"><div class="grow"><div class="t1">' + (DS.hasAccessToken(LS) ? '已保存令牌' : '未保存令牌') + '</div><div class="t2">服务端开启 ACCESS_TOKEN 时，写操作需要令牌；令牌只存在本机浏览器，不回显</div></div></div>' +
+      '<div style="display:flex;gap:8px;padding-bottom:12px"><button class="btn" id="setTokenBtn" style="flex:1">设置令牌</button><button class="btn" id="clearTokenBtn" style="flex:1">清除令牌</button></div></div></div>' +
+      '<div class="mine-sec"><h3>旧版追踪</h3><div class="list-card">' +
+      '<button class="menu-item" id="openVideoTracking">' + ic('video') + '视频追踪</button>' +
+      '<button class="menu-item" id="openImageTracking">' + ic('image') + '图片追踪</button>' +
+      '</div><div style="height:22px"></div></div>';
+  }
   bindMine(planners);
 }
 function bindMine(planners) {
+  function on(id, fn) { var e = $(id); if (e) e.onclick = fn; }
+  function refreshGlobals() { return loadGlobals().then(function () { renderMine(); renderCvTop(); }); }
+  function savePlanners(next) { return saveSettings({ planners: next }).then(function () { renderMine(); renderChatHead(); }).catch(errToast); }
+  document.querySelectorAll('[data-mine-go]').forEach(function (b) {
+    b.onclick = function () { minePage = b.dataset.mineGo; renderMine(); $('mineBody').scrollTop = 0; };
+  });
+  on('mineBackBtn', function () { minePage = 'home'; renderMine(); });
   document.querySelectorAll('[data-theme-set]').forEach(function (b) {
     b.onclick = function () {
       document.documentElement.dataset.theme = b.dataset.themeSet;
@@ -7400,84 +7446,69 @@ function bindMine(planners) {
       renderMine(); renderCanvas();
     };
   });
-  function refreshGlobals() { return loadGlobals().then(function () { renderMine(); renderCvTop(); }); }
+  document.querySelectorAll('[data-acc-open]').forEach(function (r) {
+    r.onclick = function () { openAccountSheet(accounts.find(function (x) { return x.id === r.dataset.accOpen; })); };
+  });
   document.querySelectorAll('[data-acc-toggle]').forEach(function (b) {
-    b.onclick = function () {
+    b.onclick = function (e) {
+      e.stopPropagation();
       var a = accounts.find(function (x) { return x.id === b.dataset.accToggle; });
       globalApi().saveAccount({ id: a.id, enabled: a.enabled === false }).then(refreshGlobals).catch(errToast);
     };
   });
-  document.querySelectorAll('[data-acc-quota]').forEach(function (b) {
-    b.onclick = function () {
-      var a = accounts.find(function (x) { return x.id === b.dataset.accQuota; });
-      var next = a.quotaRemaining === 0 ? 5 : 0;
-      var patch = { id: a.id, quotaRemaining: next };
-      if (next === 0) patch.quotaResetAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
-      globalApi().saveAccount(patch).then(refreshGlobals).then(function () { toast(next === 0 ? '额度已设 0，调度会跳过它' : '额度已恢复'); }).catch(errToast);
+  on('addAccBtn', function () { openAccountSheet(null); });
+  document.querySelectorAll('[data-model-open]').forEach(function (r) {
+    r.onclick = function () { openModelSheet(models.find(function (x) { return x.id === r.dataset.modelOpen; })); };
+  });
+  document.querySelectorAll('[data-model-toggle]').forEach(function (b) {
+    b.onclick = function (e) {
+      e.stopPropagation();
+      var m = models.find(function (x) { return x.id === b.dataset.modelToggle; });
+      globalApi().saveModel({ id: m.id, enabled: m.enabled === false }).then(refreshGlobals).catch(errToast);
     };
   });
-  document.querySelectorAll('[data-acc-edit]').forEach(function (b) {
-    b.onclick = function () { openAccountSheet(accounts.find(function (x) { return x.id === b.dataset.accEdit; })); };
+  on('addModelBtn', function () { openModelSheet(null); });
+  document.querySelectorAll('[data-brain-open]').forEach(function (r) {
+    r.onclick = function () { openBrainSheet(planners.find(function (x) { return x.id === r.dataset.brainOpen; }), planners, savePlanners, false); };
   });
-  $('addAccBtn').onclick = function () { openAccountSheet(null); };
+  document.querySelectorAll('[data-brain-toggle2]').forEach(function (b) {
+    b.onclick = function (e) { e.stopPropagation(); savePlanners(planners.map(function (p) { return p.id === b.dataset.brainToggle2 ? Object.assign({}, p, { enabled: p.enabled === false }) : p; })); };
+  });
+  document.querySelectorAll('[data-brain-up]').forEach(function (b) {
+    b.onclick = function (e) {
+      e.stopPropagation();
+      var i = Number(b.dataset.brainUp); if (i <= 0) return;
+      var next = planners.slice(); var t = next[i - 1]; next[i - 1] = next[i]; next[i] = t;
+      savePlanners(next);
+    };
+  });
+  on('addBrainBtn', function () {
+    openBrainSheet({ id: 'custom-' + Date.now().toString(36), kind: 'api', label: '自定义大脑', baseUrl: '', model: '', credentialRef: '', enabled: true }, planners, savePlanners, true);
+  });
   document.querySelectorAll('[data-rule]').forEach(function (b) {
     b.onclick = function () {
       globalApi().saveRules({ rotation: b.dataset.rule, preferredAccountId: rules ? rules.preferredAccountId : null })
         .then(function (r) { rules = r.rules || r; renderMine(); toast('调度策略已切换'); }).catch(errToast);
     };
   });
-  $('prefAccSelect').onchange = function () {
-    globalApi().saveRules({ rotation: rules ? rules.rotation : 'leastUsed', preferredAccountId: $('prefAccSelect').value || null })
+  var pref = $('prefAccSelect');
+  if (pref) pref.onchange = function () {
+    globalApi().saveRules({ rotation: rules ? rules.rotation : 'leastUsed', preferredAccountId: pref.value || null })
       .then(function (r) { rules = r.rules || r; toast('优先账号已保存'); }).catch(errToast);
   };
-  document.querySelectorAll('[data-model-toggle]').forEach(function (b) {
-    b.onclick = function () {
-      var m = models.find(function (x) { return x.id === b.dataset.modelToggle; });
-      globalApi().saveModel({ id: m.id, enabled: m.enabled === false }).then(refreshGlobals).catch(errToast);
-    };
-  });
-  document.querySelectorAll('[data-model-edit]').forEach(function (b) {
-    b.onclick = function () { openModelSheet(models.find(function (x) { return x.id === b.dataset.modelEdit; })); };
-  });
-  $('addModelBtn').onclick = function () { openModelSheet(null); };
-  function savePlanners(next) { return saveSettings({ planners: next }).then(function () { renderMine(); renderChatHead(); }).catch(errToast); }
-  document.querySelectorAll('[data-brain-toggle2]').forEach(function (b) {
-    b.onclick = function () { savePlanners(planners.map(function (p) { return p.id === b.dataset.brainToggle2 ? Object.assign({}, p, { enabled: p.enabled === false }) : p; })); };
-  });
-  document.querySelectorAll('[data-brain-up]').forEach(function (b) {
-    b.onclick = function () {
-      var i = Number(b.dataset.brainUp); if (i <= 0) return;
-      var next = planners.slice(); var t = next[i - 1]; next[i - 1] = next[i]; next[i] = t;
-      savePlanners(next);
-    };
-  });
-  document.querySelectorAll('[data-brain-test]').forEach(function (b) {
-    b.onclick = function () {
-      DS.testPlanner(LS, b.dataset.brainTest).then(function (r) {
-        if (r.ok) toast('测试通过' + (r.latencyMs != null ? ' · ' + r.latencyMs + 'ms' : '') + (r.note ? ' · ' + r.note : ''));
-        else toast('测试失败：' + (r.error || '未知原因'));
-      }).catch(errToast);
-    };
-  });
-  document.querySelectorAll('[data-brain-edit]').forEach(function (b) {
-    b.onclick = function () { openBrainSheet(planners.find(function (x) { return x.id === b.dataset.brainEdit; }), planners, savePlanners, false); };
-  });
-  $('addBrainBtn').onclick = function () {
-    openBrainSheet({ id: 'custom-' + Date.now().toString(36), kind: 'api', label: '自定义大脑', baseUrl: '', model: '', credentialRef: '', enabled: true }, planners, savePlanners, true);
-  };
-  $('saveWishSettings').onclick = function () {
+  on('saveWishSettings', function () {
     saveSettings({ defaultFrameCount: Number($('frameCount').value) || 6, systemPrompt: $('sysPrompt').value })
       .then(function () { toast('许愿设置已保存'); }).catch(errToast);
-  };
-  $('setTokenBtn').onclick = function () {
+  });
+  on('setTokenBtn', function () {
     if (DS.promptAccessToken(LS)) {
       toast('令牌已保存');
       DS.refreshProjects(LS).then(function () { return loadGlobals(); }).then(function () { renderHome(true); renderMine(); renderChatHead(); }).catch(errToast);
     } else renderMine();
-  };
-  $('clearTokenBtn').onclick = function () { DS.clearAccessToken(LS); renderMine(); toast('令牌已清除'); };
-  $('openVideoTracking').onclick = function () { openTracking('video'); };
-  $('openImageTracking').onclick = function () { openTracking('image'); };
+  });
+  on('clearTokenBtn', function () { DS.clearAccessToken(LS); renderMine(); toast('令牌已清除'); });
+  on('openVideoTracking', function () { openTracking('video'); });
+  on('openImageTracking', function () { openTracking('image'); });
 }
 function openAccountSheet(a) {
   var isEdit = !!a;
@@ -7495,6 +7526,7 @@ function openAccountSheet(a) {
     '<div class="field"><label>额度重置时间（可留空）</label><input type="datetime-local" id="acReset" value="' + esc(resetVal) + '"></div>' +
     '<div class="field"><label>备注</label><input type="text" id="acNote" value="' + esc(a.note || '') + '"></div>' +
     '<button class="btn primary block" id="acSave">' + (isEdit ? '保存' : '添加') + '</button>' +
+    (isEdit ? '<div style="height:8px"></div><button class="btn block" id="acQuotaToggle">' + (a.quotaRemaining === 0 ? '恢复额度（设 5）' : '额度设 0（调度跳过它）') + '</button>' : '') +
     (isEdit ? '<div style="height:8px"></div><button class="btn danger block" id="acDelete">删除账号</button>' : ''));
   $('acSave').onclick = function () {
     var name = $('acName').value.trim();
@@ -7512,6 +7544,12 @@ function openAccountSheet(a) {
       else if ($('acCred').value.trim()) obj.credentialRef = $('acCred').value.trim();
     } else obj.credentialRef = $('acCred').value.trim();
     globalApi().saveAccount(obj).then(function () { closeSheet(); return loadGlobals(); }).then(function () { renderMine(); renderCvTop(); toast(isEdit ? '账号已保存' : '账号已添加'); }).catch(errToast);
+  };
+  if (isEdit) $('acQuotaToggle').onclick = function () {
+    var next = a.quotaRemaining === 0 ? 5 : 0;
+    var patch = { id: a.id, quotaRemaining: next };
+    if (next === 0) patch.quotaResetAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+    globalApi().saveAccount(patch).then(function () { closeSheet(); return loadGlobals(); }).then(function () { renderMine(); renderCvTop(); toast(next === 0 ? '额度已设 0，调度会跳过它' : '额度已恢复'); }).catch(errToast);
   };
   if (isEdit) $('acDelete').onclick = function () {
     openSheet('<h3>删除这个账号？</h3><div class="note">删掉后调度不会再派它，绑它的账号节点需要重新选账号。</div><button class="btn danger block" id="acDelYes">删除</button><div style="height:8px"></div><button class="btn block" id="acDelNo">取消</button>');
@@ -7564,6 +7602,7 @@ function openBrainSheet(p, planners, savePlanners, isNew) {
       '<div class="field"><label>凭据环境变量名</label><input type="text" id="bpCred" value="' + esc(p.credentialRef || '') + '" placeholder="如 DEEPSEEK_API_KEY"></div>') +
     '<div class="field"><label><input type="checkbox" id="bpEnabled"' + (p.enabled !== false ? ' checked' : '') + '> 启用这个大脑</label></div>' +
     '<button class="btn primary block" id="bpSave">保存</button>' +
+    (isNew ? '' : '<div style="height:8px"></div><button class="btn block" id="bpTest">测试连接</button>') +
     (isNew ? '' : '<div style="height:8px"></div><button class="btn danger block" id="bpDel">删除这个大脑</button>'));
   $('bpSave').onclick = function () {
     var label = $('bpLabel').value.trim() || p.label;
@@ -7582,6 +7621,12 @@ function openBrainSheet(p, planners, savePlanners, isNew) {
     }
     var list = isNew ? planners.concat([next]) : planners.map(function (x) { return x.id === p.id ? next : x; });
     savePlanners(list).then(closeSheet);
+  };
+  if (!isNew) $('bpTest').onclick = function () {
+    DS.testPlanner(LS, p.id).then(function (r) {
+      if (r.ok) toast('测试通过' + (r.latencyMs != null ? ' · ' + r.latencyMs + 'ms' : '') + (r.note ? ' · ' + r.note : ''));
+      else toast('测试失败：' + (r.error || '未知原因'));
+    }).catch(errToast);
   };
   if (!isNew) $('bpDel').onclick = function () {
     if (planners.length <= 1) { toast('至少保留一个大脑'); return; }
