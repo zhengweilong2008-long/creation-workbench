@@ -65,7 +65,7 @@ function opts(fetchImpl) {
   return { fetchImpl, env: ENV, sleep: async () => {}, pollMs: 1, deadlineMs: 60000, accountGapMs: 0, outputsDir: OUT };
 }
 
-test('wish loop: QA fail regenerates only that node with fixPrompt, then done', async () => {
+test('wish loop: QA fail asks user (no auto-regen), answer regenerates only that node', async () => {
   const store = makeStore();
   const counters = { qa: 0, decision: 0, image: 0 };
   const fetchImpl = mockFetch({
@@ -76,9 +76,19 @@ test('wish loop: QA fail regenerates only that node with fixPrompt, then done', 
     decisions: [{ done: true, summary: '图已验收通过' }],
   }, counters);
   const wish = S.createWish(store, '做一张橘猫图', 'auto', null);
-  const done = await S.planWish(store, wish.id, opts(fetchImpl));
+  const paused = await S.planWish(store, wish.id, opts(fetchImpl));
+  assert.equal(paused.status, 'needsUser', '验收不过停下问用户，不自动烧额度重生');
+  assert.equal(counters.image, 1, '问用户前只生成了原图 1 次');
+  assert.ok(String(paused.question).includes('画面出现了文字'));
+  assert.ok(paused.pendingQaRetry && paused.pendingQaRetry.fixPrompt.includes('无任何文字'));
+  const data = store.load('jobs', S.seedJobs());
+  const w = data.wishes.find((x) => x.id === wish.id);
+  w.userAnswers = (w.userAnswers || []).concat(['重生']);
+  w.question = null; w.status = 'executing';
+  store.save('jobs', data);
+  const done = await S.executeWish(store, wish.id, Object.assign(opts(fetchImpl), { resume: true }));
   assert.equal(done.status, 'completed');
-  assert.equal(counters.image, 2, '原图+验收重生共 2 次生成');
+  assert.equal(counters.image, 2, '用户发话后才重生，共 2 次生成');
   assert.equal(counters.qa, 2, '验收+复验共 2 次');
   const node = S.loadCanvasOf(store).nodes.find((n) => n.nodeType === 'image');
   assert.equal(node.prompt, '橘猫坐在窗台上看雨，画面干净无任何文字');

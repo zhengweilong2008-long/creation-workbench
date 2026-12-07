@@ -5748,6 +5748,42 @@ async function executeWish(store, wishId, opts) {
   const finish = (status, error) => updateWish(store, wishId, { status, error: error || null, question: null });
   const askUser = (question) => updateWish(store, wishId, { status: 'needsUser', question, error: null });
 
+  // 回答恢复：有待裁决的验收重生时，先按用户回复处理（保留/按建议重生/用用户给的提示词重生），重生是用户发话的真实使用
+  if (o.resume && wish.pendingQaRetry) {
+    const pending = wish.pendingQaRetry;
+    const answer = (wish.userAnswers || [])[(wish.userAnswers || []).length - 1] || '';
+    updateWish(store, wishId, { pendingQaRetry: null });
+    if (/就这样|保留|不用改|算了/.test(answer)) {
+      appendWishResults(store, wishId, [{ actionType: 'qa-keep', targetNodeId: pending.nodeId, outcome: 'success', reason: '用户决定保留验收不过的产物', description: '按用户回复保留' }]);
+    } else {
+      const pid = resolveProjectId(store, wish.projectId);
+      const custom = answer.match(/(?:改成|提示词|用这个)[:：]?\s*([\s\S]+)/);
+      const newPrompt = (custom && custom[1].trim()) || pending.fixPrompt || '';
+      const c = loadCanvasOf(store, pid);
+      const n = findNode(c, pending.nodeId);
+      if (!n) return askUser('要重生的节点已经不在画布上了。你看下一步怎么弄？');
+      if (newPrompt) n.prompt = newPrompt;
+      n.status = 'idle'; n.error = null;
+      saveCanvasOf(store, pid, c);
+      const job = createJob(store, pending.nodeId, null, pid);
+      generations++;
+      const done = await executeJob(store, job.id, o);
+      appendWishResults(store, wishId, [{ actionType: 'qa-retry', targetNodeId: pending.nodeId, outcome: done && done.status === 'success' ? 'success' : 'failed', reason: done && done.status === 'success' ? '按用户回复改提示词重生完成' : ((done && done.error) || '重生失败'), description: '用户发话后只重做该节点' }]);
+      if (!done || done.status !== 'success') {
+        return askUser('节点「' + n.title + '」重生失败：' + ((done && done.error) || '未知原因') + '。你看是再试一次、换提示词，还是先跳过？');
+      }
+      if (settings.qaEnabled) {
+        const verdict = await qaNodeMedia(store, findNode(loadCanvasOf(store, pid), pending.nodeId), o);
+        appendWishResults(store, wishId, [{ actionType: 'qa', targetNodeId: pending.nodeId, outcome: verdict.skipped ? 'skipped' : (verdict.pass ? 'success' : 'failed'), reason: verdict.skipped ? verdict.reason : (verdict.pass ? '重生后验收通过' : '重生后仍不过：' + (verdict.issues || []).join('；')), description: '看图复验' }]);
+        lastQa = [verdict];
+        if (!verdict.skipped && !verdict.pass) {
+          updateWish(store, wishId, { pendingQaRetry: { nodeId: pending.nodeId, fixPrompt: verdict.fixPrompt || '', issues: verdict.issues || [] } });
+          return askUser('节点「' + n.title + '」重生后验收仍不过：' + (verdict.issues || []).join('；') + '。回复「重生」再改一版，或把你的提示词发我，或回复「就这样」保留。');
+        }
+      }
+    }
+  }
+
   while (true) {
     wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
     if (wish.stopRequested) return finish('stopped', null);
@@ -5769,28 +5805,20 @@ async function executeWish(store, wishId, opts) {
         return askUser('节点「' + (n ? n.title : stuck) + '」连续生成失败 2 次' + (n && n.error ? '（' + n.error + '）' : '') + '。你看是换个提示词、换账号，还是先跳过它？回复我再继续。');
       }
 
-      // 看图验收：本轮新生成的图片/视频逐个验收，不过只重做该节点（改提示词后重生，计入生成上限）
+      // 看图验收：本轮新生成的图片/视频逐个验收。额度纪律（用户定）：验收不过不自动重生烧额度，
+      // 只在对话里报告不合格原因与建议提示词，等用户发话才重生（pendingQaRetry 在回答恢复时执行）
       lastQa = [];
       if (settings.qaEnabled) {
         for (const nodeId of r.generatedNodeIds) {
-          let verdict = await qaNodeMedia(store, findNode(loadCanvasOf(store, resolveProjectId(store, wish.projectId)), nodeId), o);
+          const verdict = await qaNodeMedia(store, findNode(loadCanvasOf(store, resolveProjectId(store, wish.projectId)), nodeId), o);
           appendWishResults(store, wishId, [{ actionType: 'qa', targetNodeId: nodeId, outcome: verdict.skipped ? 'skipped' : (verdict.pass ? 'success' : 'failed'), reason: verdict.skipped ? verdict.reason : (verdict.pass ? '验收通过' : '验收不过：' + (verdict.issues || []).join('；')), description: '看图验收' + (verdict.modelUsed ? '（' + verdict.modelUsed + '）' : '') }]);
-          if (!verdict.skipped && !verdict.pass && verdict.fixPrompt && (qaRetries[nodeId] || 0) < 2 && generations < maxGenerations) {
-            qaRetries[nodeId] = (qaRetries[nodeId] || 0) + 1;
-            const pid = resolveProjectId(store, wish.projectId);
-            const c = loadCanvasOf(store, pid);
-            const n = findNode(c, nodeId);
-            if (n) { n.prompt = verdict.fixPrompt; n.status = 'idle'; n.error = null; saveCanvasOf(store, pid, c); }
-            const job = createJob(store, nodeId, null, pid);
-            generations++;
-            const done = await executeJob(store, job.id, o);
-            appendWishResults(store, wishId, [{ actionType: 'qa-retry', targetNodeId: nodeId, outcome: done && done.status === 'success' ? 'success' : 'failed', reason: done && done.status === 'success' ? '按验收意见改提示词重生完成' : ((done && done.error) || '重生失败'), description: '验收不过，只重做该节点' }]);
-            if (done && done.status === 'success') {
-              verdict = await qaNodeMedia(store, findNode(loadCanvasOf(store, pid), nodeId), o);
-              appendWishResults(store, wishId, [{ actionType: 'qa', targetNodeId: nodeId, outcome: verdict.skipped ? 'skipped' : (verdict.pass ? 'success' : 'failed'), reason: verdict.skipped ? verdict.reason : (verdict.pass ? '重生后验收通过' : '重生后仍不过：' + (verdict.issues || []).join('；')), description: '看图复验' }]);
-            }
-          }
           lastQa.push(verdict);
+          if (!verdict.skipped && !verdict.pass) {
+            const c = loadCanvasOf(store, resolveProjectId(store, wish.projectId));
+            const n = findNode(c, nodeId);
+            updateWish(store, wishId, { pendingQaRetry: { nodeId, fixPrompt: verdict.fixPrompt || '', issues: verdict.issues || [] } });
+            return askUser('节点「' + (n ? n.title : nodeId) + '」看图验收不过：' + (verdict.issues || []).join('；') + '。我不会自动重生烧额度。' + (verdict.fixPrompt ? '建议把提示词改成：' + verdict.fixPrompt + '。' : '') + '回复「重生」我就改了重生这个节点；想自己改就把新提示词发我；回复「就这样」则保留这张继续。');
+          }
         }
       }
       actions = null;
