@@ -530,8 +530,11 @@ function upstreamStoryboardDuration(canvas, nodeId) {
   return null;
 }
 
-// 直连上游账号节点 -> 固定账号 id（只认直连，不穿透）
+// 直连上游账号节点 -> 固定账号 id（只认直连，不穿透）；节点自身 pinnedAccountId（许愿大脑指定）优先
 function findPinnedAccountId(canvas, nodeId) {
+  const self = (canvas.nodes || []).find((n) => n.id === nodeId);
+  const selfPinned = self ? parseContent(self).pinnedAccountId : null;
+  if (selfPinned) return selfPinned;
   for (const n of upstreamNodes(canvas, nodeId)) {
     if (n.nodeType === 'account') {
       const accountId = parseContent(n).accountId;
@@ -954,6 +957,7 @@ function presetPlanners(env) {
   const e = env || process.env;
   return [
     { id: 'muse-bridge', kind: 'bridge', label: 'Muse 直连', baseUrl: '', model: '', credentialRef: '', enabled: true },
+    { id: 'workbuddy', kind: 'api', label: 'WorkBuddy DeepSeek（免费）', baseUrl: e.WORKBUDDY_GATEWAY_URL || '', model: 'deepseek-v4.1-flash', credentialRef: 'WORKBUDDY_API_KEY', enabled: true },
     { id: 'muse-api', kind: 'api', label: 'Muse 账号 API', baseUrl: e.MUSE_API_BASE || '', model: 'muse-spark', credentialRef: 'MUSE_API_KEY', enabled: true },
     { id: 'zhipu-glm', kind: 'api', label: '智谱 GLM（免费）', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', credentialRef: 'ZHIPU_API_KEY', enabled: true },
     { id: 'deepseek', kind: 'api', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', credentialRef: 'DEEPSEEK_API_KEY', enabled: true },
@@ -1069,7 +1073,15 @@ function sanitizeAgentSettings(raw, existing) {
   const out = Object.assign({ modelId: null, defaultMode: 'confirm', defaultFrameCount: 6, systemPrompt: '', bridgeTimeoutSec: 120 }, ex);
   delete out.plannerPriority;
   // planners 基线：已有 planners 用之（用户删空也尊重）；只有旧 plannerPriority 则迁移；都没有用默认种子
-  if (Array.isArray(ex.planners)) out.planners = sanitizePlanners(ex.planners, null);
+  if (Array.isArray(ex.planners)) {
+    out.planners = sanitizePlanners(ex.planners, null);
+    // 新预置大脑（WorkBuddy）补进存量列表：桥之后、其余之前；用户删过则尊重（删空基线时不补）
+    if (out.planners.length && !out.planners.some((p) => p.id === 'workbuddy')) {
+      const wb = presetPlanners().find((p) => p.id === 'workbuddy');
+      const bridgeIdx = out.planners.findIndex((p) => p.kind === 'bridge');
+      out.planners.splice(bridgeIdx >= 0 ? bridgeIdx + 1 : 0, 0, wb);
+    }
+  }
   else if (ex.plannerPriority !== undefined) out.planners = plannersFromPriority(ex.plannerPriority);
   else out.planners = defaultPlanners();
   out.bridgeTimeoutSec = Math.floor(clampNum(out.bridgeTimeoutSec, 5, 3600, 120));
@@ -4023,10 +4035,13 @@ function handleSchedulerStatus(req, res) {
 // ---------------------------------------------------------------------------
 // 许愿代理：规划（严格 JSON）-> 服务端校验 -> 结构动作 -> 拓扑序生成 -> 快照撤销
 // ---------------------------------------------------------------------------
-const ACTION_TYPES = ['createNode', 'setNodeTitle', 'setNodePrompt', 'connectNodes', 'setNodePositions', 'triggerGeneration', 'deleteNode', 'deleteEdge', 'autoLayout'];
+const ACTION_TYPES = ['createProject', 'switchProject', 'createNode', 'setNodeTitle', 'setNodePrompt', 'connectNodes', 'setNodePositions', 'triggerGeneration', 'deleteNode', 'deleteEdge', 'autoLayout'];
 
 // 动作词表说明（规划提示词与直连桥 pending 上下文共用同一份，避免两边漂移）
-const ACTION_VOCABULARY = '每个动作的 type 只能是：createNode、setNodeTitle、setNodePrompt、connectNodes、setNodePositions、triggerGeneration、deleteNode、deleteEdge、autoLayout。\n'
+const ACTION_VOCABULARY = '每个动作的 type 只能是：createProject、createNode、setNodeTitle、setNodePrompt、connectNodes、setNodePositions、triggerGeneration、deleteNode、deleteEdge、autoLayout。\n'
+  + 'createProject 字段：name（新项目名）。用户要新建项目/新建画布/另开一个项目时用它；它之后的动作都落到新项目里。不要用分镜节点代替新建项目。\n'
+  + 'switchProject 字段：projectId（从项目列表选）。你要自己判断许愿该落到哪个项目：许愿主题和某个已有项目对得上就 switchProject 切过去；对不上、是新主题就 createProject 新建；用户明说项目名时按用户说的。切换之后的动作都落到目标项目。\n'
+  + 'createNode 可带 accountId：把这个节点固定给指定账号生成（账号 id 从可用账号列表选）。用户点名某账号、或要多账号并行分工时，给不同链的节点分别带不同 accountId；没带则由调度器自动挑账号。\n'
   + 'createNode 字段：nodeType（text/image/video/model/compress/storyboard/account/audio/compose/upload）、title、prompt、可选 position{x,y}、可选 ref（字符串别名，供后续动作引用新节点）、storyboard 节点需带 storyboard{shotNumber,description,dialogue,durationSeconds,referenceImage,groupId}、account 节点可带 accountId、model 节点可带 modelId、video 节点固定走 Dola Seedance（platform 填 dola 或不填）、compose 节点可带 segmentOrder（上游视频 ref/id 有序表）、audio 节点可带 voice。image/video 节点可带 ratio（16:9/9:16/1:1/4:3/3:4）和 durationSeconds（video）。\n'
   + '生图/生视频 prompt 只写画面内容本身：不要加 "Generate image:" 之类元前缀，不要在 prompt 末尾拼比例数字（如 ", 4:3"）；比例只通过 ratio 字段给。用户说竖屏/竖版就 ratio=9:16，横屏 16:9。prompt 里写了比例词与 ratio 字段必须一致，不许一个写 9:16 一个给 4:3。\n'
   + '连线必须符合上下游分支矩阵：文本->图片/视频/音频/分镜/文本/模型/压缩；分镜->图片/视频/文本；图片->视频/图片/合成/文本/模型；视频->视频/文本/音频/合成；音频->视频/合成；合成无下游；账号->图片/视频/音频/文本；模型/压缩->文本；上传图片->视频/图片/文本/合成/模型；上传视频->合成/视频/文本；上传音频->合成/视频。做成片时搭 分镜->逐镜图片->逐镜视频->合成 链，并对合成节点 triggerGeneration。\n'
@@ -4039,19 +4054,22 @@ const ACTION_VOCABULARY = '每个动作的 type 只能是：createNode、setNode
   + 'autoLayout 无字段：按连线依赖分层自动排布全部节点位置（整理画布时用它，不要逐个 setNodePositions 猜坐标）。\n'
   + '只能引用画布中已存在的节点 id 或本方案中 createNode 的 ref，不要虚构节点；已删除的节点不要再引用。';
 
-function buildPlanningPrompt(canvas, text, settings, accounts, models) {
+function buildPlanningPrompt(canvas, text, settings, accounts, models, projects, currentProjectId) {
   const nodeLines = (canvas.nodes || []).map((n) => 'id=' + n.id + ' 类型=' + n.nodeType + ' 标题=' + n.title + ' 提示词=' + (n.prompt || ''));
+  const projectLines = (projects || []).map((p) => 'id=' + p.id + ' 名称=' + p.name + (p.id === currentProjectId ? '（许愿当前项目）' : ''));
   const edgeLines = (canvas.edges || []).map((e) => e.source + ' -> ' + e.target);
   const accountLines = (accounts || []).map((a) => 'id=' + a.id + ' 平台=' + a.platform + ' 名称=' + a.name + (a.enabled ? '' : '（已停用）'));
   const modelLines = (models || []).filter((m) => m.enabled).map((m) => 'id=' + m.id + ' 供应商=' + m.provider + ' 名称=' + m.displayName);
   const extra = settings && settings.systemPrompt ? '\n额外指令：' + settings.systemPrompt : '';
   return '你是一个画布创作代理。根据用户的一句中文许愿，规划一组画布动作，并只输出严格 JSON，不要任何解释或代码块标记。\n'
     + '输出格式：{"actions":[ ... ]}。' + ACTION_VOCABULARY + '\n'
-    + '默认分镜帧数：' + (settings ? settings.defaultFrameCount : 6) + '（需要分镜时默认生成这么多帧，用户另有要求时按用户要求）。\n'
+    + '默认分镜帧数：' + (settings ? settings.defaultFrameCount : 6) + '（仅当用户明确要分镜/拆镜/剧本成片流水线时才用这个数；普通许愿不要拆分镜）。\n'
+    + '按许愿的规模选最简结构：要一张图就只建一个 image 节点并 triggerGeneration；要一段视频就只建一个 video 节点；改标题/改提示词就只发对应动作。不要什么都套"分镜->图片->视频->合成"流水线，只有用户要成片/剧本拆镜时才搭那条链。\n'
     + '现有画布节点：\n' + (nodeLines.length ? nodeLines.join('\n') : '（空）') + '\n'
     + '现有连线：\n' + (edgeLines.length ? edgeLines.join('\n') : '（空）') + '\n'
     + '可用账号：\n' + (accountLines.length ? accountLines.join('\n') : '（空）') + '\n'
     + '可用模型：\n' + (modelLines.length ? modelLines.join('\n') : '（空）') + '\n'
+    + '项目列表（你自己判断许愿该落到哪个项目：对得上就 switchProject 切过去，新主题或用户要新建就 createProject）：\n' + (projectLines.length ? projectLines.join('\n') : '（空）') + '\n'
     + '用户许愿：' + text + extra;
 }
 
@@ -4110,6 +4128,17 @@ function validatePlan(rawActions, canvas) {
     const type = raw && raw.type;
     const drop = (reason) => dropped.push({ index, type: type || 'unknown', reason });
     if (!ACTION_TYPES.includes(type)) { drop('未知动作类型：' + String(type)); return; }
+
+    if (type === 'createProject') {
+      actions.push({ type, name: asStr(raw.name, 100).trim() || '未命名项目', description: '新建项目「' + (asStr(raw.name, 100).trim() || '未命名项目') + '」' });
+      return;
+    }
+    if (type === 'switchProject') {
+      const pid = asStr(raw.projectId, 100);
+      if (!pid) { drop('switchProject 缺 projectId'); return; }
+      actions.push({ type, projectId: pid, description: '切换到项目 ' + pid });
+      return;
+    }
 
     if (type === 'createNode') {
       if (!NODE_TYPES.includes(raw.nodeType)) { drop('未知节点类型：' + String(raw.nodeType)); return; }
@@ -5098,7 +5127,7 @@ function wishPlanningPrompt(store, wish) {
   const settings = store.load('models', seedModels()).agentSettings;
   const accounts = store.load('accounts', seedAccounts()).accounts;
   const models = store.load('models', seedModels()).models;
-  return buildPlanningPrompt(canvas, wish.text, settings, accounts, models);
+  return buildPlanningPrompt(canvas, wish.text, settings, accounts, models, loadProjects(store).projects, wish.projectId);
 }
 
 // 接受一份规划（所有大脑共用）：校验 -> 记 plannerUsed（大脑 label）-> confirm 等确认 / auto 待执行
@@ -5270,19 +5299,39 @@ function buildPendingContext(store, wish) {
     models: models.filter((m) => m.enabled).map((m) => ({ id: m.id, provider: m.provider, displayName: m.displayName, modelName: m.modelName })),
     settings: { defaultMode: settings.defaultMode, defaultFrameCount: settings.defaultFrameCount, systemPrompt: settings.systemPrompt, planners: enabledPlanners(sanitizeAgentSettings(null, settings)).map((p) => ({ id: p.id, kind: p.kind, label: p.label })) },
     actionVocabulary: ACTION_VOCABULARY,
-    planningPrompt: buildPlanningPrompt(canvas, wish.text, settings, accounts, models),
+    planningPrompt: buildPlanningPrompt(canvas, wish.text, settings, accounts, models, loadProjects(store).projects, wish.projectId),
   };
 }
 
 async function executeWish(store, wishId, opts) {
   const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
   if (!wish) return null;
-  const pid = resolveProjectId(store, wish.projectId);
+  let pid = resolveProjectId(store, wish.projectId);
+  // 大脑自主选项目：计划里的 createProject/switchProject 先行，后续动作落到目标项目
+  const projectResults = [];
+  for (const action of wish.plan || []) {
+    if (action.type === 'createProject') {
+      const data = loadProjects(store);
+      const now = nowIso();
+      const project = { id: nextId(data, 'p'), name: asStr(action.name, 100).trim() || ('未命名项目 ' + (data.projects.length + 1)), createdAt: now, updatedAt: now, cover: null };
+      data.projects.push(project);
+      store.save('projects', data);
+      store.save('canvas:' + project.id, emptyCanvas());
+      pid = project.id;
+      projectResults.push({ actionType: 'createProject', targetNodeId: null, outcome: 'success', reason: '', description: '新建项目「' + project.name + '」' });
+    } else if (action.type === 'switchProject') {
+      const data = loadProjects(store);
+      const target = data.projects.find((p) => p.id === action.projectId);
+      if (target) { pid = target.id; projectResults.push({ actionType: 'switchProject', targetNodeId: null, outcome: 'success', reason: '', description: '切换到项目「' + target.name + '」' }); }
+      else projectResults.push({ actionType: 'switchProject', targetNodeId: null, outcome: 'skipped', reason: '目标项目不存在', description: '' });
+    }
+  }
+  if (pid !== wish.projectId) updateWish(store, wishId, { projectId: pid });
   const canvasBefore = loadCanvasOf(store, pid);
   updateWish(store, wishId, { status: 'executing', snapshot: JSON.parse(JSON.stringify(canvasBefore)), error: null });
 
   const canvas = loadCanvasOf(store, pid);
-  const results = (store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId).results || []).slice();
+  const results = (store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId).results || []).slice().concat(projectResults);
   const refMap = {};
   let autoIndex = 0;
   const baseX = canvas.nodes.reduce((mx, n) => Math.max(mx, n.position.x + n.size.width), 0) + 80;
@@ -5311,6 +5360,7 @@ async function executeWish(store, wishId, opts) {
         if (action.nodeType === 'audio') { content.platform = action.platform || 'zhipu'; if (action.voice) content.voice = action.voice; }
         if (action.nodeType === 'compose') content.segmentOrder = (action.segmentOrder || []).map((x) => refMap[x] || x);
         if (action.nodeType === 'compress') content.compressionLevel = 'standard';
+        if (action.accountId && action.nodeType !== 'account') content.pinnedAccountId = action.accountId;
         // 许愿大脑的 prompt 清洗：去掉元前缀与末尾拼的比例数字，比例改走 ratio 字段（大脑常写 9:16 又拼 , 4:3 打架）
         let wishPrompt = String(action.prompt || '');
         let wishRatio = NODE_RATIOS.includes(action.ratio) ? action.ratio : null;

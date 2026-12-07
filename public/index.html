@@ -6504,15 +6504,33 @@ function runGeneration(nodeId) {
 }
 /* ---------- chat / wish ---------- */
 var wishPoll = null;
+var wishPid = null; /* 许愿目标项目：独立选择，不绑死画布当前打开的项目，更不默认第一个 */
+function currentWishPid() {
+  if (wishPid) return wishPid;
+  if (S && S.pid) return S.pid;
+  var ps = DS.loadProjects(LS) || [];
+  return ps.length ? ps[0].id : '';
+}
 function renderChatHead() {
   var cb = DS.currentBrain(settings);
   $('brainPillText').textContent = cb.brain ? cb.brain.label : '无可用大脑';
   document.querySelectorAll('[data-chat-mode]').forEach(function (b) {
     b.classList.toggle('on', b.dataset.chatMode === chatMode);
   });
-  var p = (DS.loadProjects(LS) || []).find(function (x) { return S && x.id === S.pid; });
-  $('chatProjName').textContent = p ? '当前项目：' + p.name : '先在画布里打开一个项目';
+  var pid = currentWishPid();
+  var p = (DS.loadProjects(LS) || []).find(function (x) { return x.id === pid; });
+  $('chatProjName').textContent = p ? '许愿到：' + p.name + '（点此切换）' : '先建一个项目';
 }
+$('chatProjName').addEventListener('click', function () {
+  var ps = DS.loadProjects(LS) || [];
+  if (!ps.length) { toast('还没有项目，先在首页建一个'); return; }
+  var cur = currentWishPid();
+  openSheet('<h3>许愿到哪个项目</h3><div class="note">选好后，许愿只落到这个项目。</div>' +
+    ps.map(function (p) { return '<button class="menu-item" data-wish-pid="' + esc(p.id) + '">' + ic('grid') + esc(p.name) + (p.id === cur ? '<span class="tail">当前</span>' : '') + '</button>'; }).join(''));
+  document.querySelectorAll('[data-wish-pid]').forEach(function (b) {
+    b.onclick = function () { wishPid = b.dataset.wishPid; closeSheet(); renderChatHead(); pollWishes(true); toast('许愿项目已切换'); };
+  });
+});
 document.querySelectorAll('[data-chat-mode]').forEach(function (b) {
   b.addEventListener('click', function () {
     chatMode = b.dataset.chatMode;
@@ -6579,9 +6597,10 @@ function renderWishes(wishes) {
   list.scrollTop = list.scrollHeight;
 }
 function pollWishes(force) {
-  if (!S) return;
-  S.api.getWishes().then(function (r) {
-    var wishes = (r.wishes || []).filter(function (w) { return w.projectId === S.pid; });
+  var pid = currentWishPid();
+  if (!pid) return;
+  makeApi(LS, pid).getWishes().then(function (r) {
+    var wishes = (r.wishes || []).filter(function (w) { return w.projectId === pid; });
     renderWishes(wishes);
     var active = wishes.some(function (w) { return ['thinking', 'awaitingPlan', 'executing'].indexOf(w.status) >= 0; });
     if (active) { clearTimeout(wishPoll); wishPoll = setTimeout(function () { pollWishes(); }, 900); }
@@ -6595,9 +6614,10 @@ function pollWishes(force) {
 $('chatSend').addEventListener('click', function () {
   var text = $('chatText').value.trim();
   if (!text) return;
-  if (!S) { toast('先在画布里打开一个项目'); return; }
+  var pid = currentWishPid();
+  if (!pid) { toast('先建一个项目'); return; }
   $('chatText').value = '';
-  S.api.submitWish(text, chatMode).then(function () { pollWishes(true); }).catch(function (e) { toast(e.message); });
+  makeApi(LS, pid).submitWish(text, chatMode).then(function () { pollWishes(true); }).catch(function (e) { toast(e.message); });
 });
 $('chatText').addEventListener('keydown', function (e) {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('chatSend').click(); }
