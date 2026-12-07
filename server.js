@@ -2286,6 +2286,55 @@ function buildAnchorPack(store, canvas, pid) {
   };
 }
 
+// 项目接力包（层层压）：换账号接力时，把整个画布项目前面全部素材与状态压成一包给新账号——
+// 定妆锚点（图+角色文字）→已生成的关键帧/图片→已完成段落（剧情推进+拆解结束状态）→风格与设定。
+// 新账号在该项目第一次生成时先吃全包，之后靠自己的单一会话延续；包与平台无关，豆包通道接通后同一包可用。
+function buildRelayPackage(store, canvas, pid, currentNode) {
+  const nodes = canvas.nodes || [];
+  const pack = buildAnchorPack(store, canvas, pid);
+  const doneImages = nodes.filter((n) => n.nodeType === 'image' && n.status === 'success' && n.result && (!currentNode || n.id !== currentNode.id));
+  const doneVideos = nodes.filter((n) => n.nodeType === 'video' && n.status === 'success' && n.result && (!currentNode || n.id !== currentNode.id));
+  const parts = [];
+  if (pack.characters) parts.push('角色锁定：' + pack.characters);
+  if (pack.style) parts.push('风格锁定：' + pack.style);
+  if (pack.summary) parts.push('项目设定：' + pack.summary);
+  if (doneImages.length) {
+    parts.push('已定关键帧：' + doneImages.slice(-6).map((n) => (n.title || '图片') + '（' + String(n.prompt || '').slice(0, 60) + '）').join('；'));
+  }
+  if (doneVideos.length) {
+    const segs = doneVideos.slice(-4).map((n) => {
+      const c = parseContent(n);
+      const end = c.prevBreakdown && c.prevBreakdown.endState ? '，结束状态：' + c.prevBreakdown.endState : '';
+      return (n.title || '段落') + '：' + String(n.prompt || '').slice(0, 80) + end;
+    });
+    parts.push('剧情已推进：' + segs.join('；'));
+  }
+  const text = parts.length
+    ? '【项目接力包】本项目前面全部素材与状态如下，生成必须与之保持全部一致（人物、服装、场景、画风、剧情）：' + parts.join('。') + '。'
+    : '';
+  // 接力附件候选：最近完成的关键帧图（定妆锚点图已单独成层，这里只补普通关键帧层）
+  const keyframeUrls = doneImages
+    .filter((n) => parseContent(n).role !== 'anchor' && !/角色|锚点|定妆|场景/.test(n.title || ''))
+    .slice(-3).map((n) => n.result).filter(Boolean);
+  return { text, keyframeUrls, imageCount: doneImages.length, videoCount: doneVideos.length };
+}
+
+function relayPrimedKey(pid, accountId, chainKey) { return pid + '|' + accountId + '|' + chainKey; }
+function isRelayPrimed(store, pid, accountId, chainKey) {
+  try {
+    const d = store.load('relay', { primed: {} });
+    return !!(d.primed && d.primed[relayPrimedKey(pid, accountId, chainKey)]);
+  } catch (e) { return false; }
+}
+function markRelayPrimed(store, pid, accountId, chainKey) {
+  try {
+    const d = store.load('relay', { primed: {} });
+    d.primed = d.primed || {};
+    d.primed[relayPrimedKey(pid, accountId, chainKey)] = Date.now();
+    store.save('relay', d);
+  } catch (e) { /* 标记失败不阻断生成，下次会再带接力包 */ }
+}
+
 function anchorPrefixOf(pack) {
   if (!pack || !pack.hasAnchor) return '';
   const parts = ['【锚点包·一致性锁定】'];
@@ -3619,7 +3668,7 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
   if (plan.kind === 'image') {
     if (plan.platform === 'dola') {
       const refined = await refineDolaPrompt('image', plan, opts);
-      const prompt = [plan.refNote, plan.restriction, plan.anchorPrefix, refined].filter(Boolean).join('\n');
+      const prompt = [plan.refNote, plan.restriction, plan.relayPackage, plan.anchorPrefix, refined].filter(Boolean).join('\n');
       plan.sentPrompt = prompt;
       return dolaImage({
         fetchImpl, gatewayUrl: apiKey, prompt, ratio: plan.ratio, sessionKey: plan.sessionKey, accountId: plan.accountId, modelName: model.modelName,
@@ -3634,7 +3683,7 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
   if (plan.kind === 'video') {
     if (plan.platform === 'dola') {
       const refined = await refineDolaPrompt('video', plan, opts);
-      const prompt = [plan.refNote, plan.restriction, plan.prevBreakdown, plan.anchorPrefix, refined].filter(Boolean).join('\n');
+      const prompt = [plan.refNote, plan.restriction, plan.relayPackage, plan.prevBreakdown, plan.anchorPrefix, refined].filter(Boolean).join('\n');
       plan.sentPrompt = prompt;
       const result = await dolaVideo({
         fetchImpl, gatewayUrl: apiKey, prompt, sessionKey: plan.sessionKey, accountId: plan.accountId, modelName: model.modelName,
@@ -3895,11 +3944,24 @@ async function attemptSequence(store, job, plan, pinnedId, opts, isDegrade) {
     store.save('jobs', data);
     try {
       plan.accountId = account.id; // 会话按账号隔离：每个账号各自的单一视频/图片会话，互不串话
+      // 项目接力：该账号第一次接这个项目（或换号接力）时，把整个项目前面全部素材压成接力包带上
+      if (plan.platform === 'dola' && (plan.kind === 'image' || plan.kind === 'video') && !isRelayPrimed(store, plan.projectId, account.id, plan.chainKey)) {
+        const relay = buildRelayPackage(store, loadCanvasOf(store, plan.projectId), plan.projectId, findNode(loadCanvasOf(store, plan.projectId), plan.nodeId));
+        plan.relayPackage = relay.text;
+        plan.relayPending = true;
+        const dlog = store.load('jobs', seedJobs());
+        const jl = dlog.jobs.find((x) => x.id === job.id);
+        if (jl) {
+          jl.attemptLog.push({ accountId: account.id, accountName: account.name, outcome: 'skipped', reason: '项目接力：该账号首次接本项目，已带全项目接力包（关键帧 ' + relay.imageCount + ' 张、已完成段落 ' + relay.videoCount + ' 段、角色/风格/剧情状态）' });
+          store.save('jobs', dlog);
+        }
+      }
       // 统一调度：同一账号串行 + 任务间隔，账号之间并行
       const result = await withAccountLock(account.id, opts, () => runAdapter(plan, keyInfo.key, opts, (p) => {
         updateJob(store, job.id, { progress: Math.max(10, p) });
       }));
       recordAttempt(store, account.id, true, opts.nowMs === undefined ? Date.now() : opts.nowMs, null);
+      if (plan.relayPending) { markRelayPrimed(store, plan.projectId, account.id, plan.chainKey); plan.relayPending = false; }
       const d2 = store.load('jobs', seedJobs());
       const j2 = d2.jobs.find((x) => x.id === job.id);
       if (j2) j2.attemptLog.push({ accountId: account.id, accountName: account.name, outcome: 'success', reason: '' });
@@ -4123,6 +4185,9 @@ async function executeJobInner(store, jobId, opts) {
     // 节点上直接挂的参考图（上传/拖拽挂载，不走连线）：按挂载顺序带上
     const ownRefs = (Array.isArray(parseContent(node).referenceImages) ? parseContent(node).referenceImages : [])
       .map((u) => resolveProviderImageUrl(u, o)).filter(Boolean);
+    // 接力关键帧层：项目已完成的关键帧图（换号接力时新账号靠这层对齐画面；同号时与上游去重）
+    plan.relayKeyframes = buildRelayPackage(store, canvas, pid, node).keyframeUrls
+      .map((u) => resolveProviderImageUrl(u, o)).filter(Boolean);
     const attachments = []; // {role, image?}，顺序即参考说明编号
     const droppedAtts = []; // 超 Dola 附件上限按优先序截断时丢弃的角色（日志注明丢了哪张）
     const pushAtt = (role, image) => {
@@ -4136,18 +4201,21 @@ async function executeJobInner(store, jobId, opts) {
       // 节点自己的关键帧图也带上（与尾帧并存，不再二选一）：本镜画面与构图以它为准
       pushAtt(plan.upstreamRole || 'keyframe', upstream);
       for (const r of ownRefs) pushAtt('userRef', r);
+      for (const r of (plan.relayKeyframes || [])) pushAtt('keyframe', r);
       for (const a of anchorPairs) pushAtt(a.role, a.image);
       plan.restriction = CONTINUATION_RESTRICTION;
     } else if (plan.kind === 'video') {
       if (anchorPairs.length) pushAtt(anchorPairs[0].role, anchorPairs[0].image);
       pushAtt(plan.upstreamRole || 'keyframe', upstream);
       for (const r of ownRefs) pushAtt('userRef', r);
+      for (const r of (plan.relayKeyframes || [])) pushAtt('keyframe', r);
       for (const a of anchorPairs.slice(1)) pushAtt(a.role, a.image);
       if (anchorPairs.length) plan.restriction = ANCHOR_RESTRICTION;
     } else {
       for (const a of anchorPairs) pushAtt(a.role, a.image);
       pushAtt(plan.upstreamRole || 'refImage', upstream);
       for (const r of ownRefs) pushAtt('userRef', r);
+      for (const r of (plan.relayKeyframes || [])) pushAtt('keyframe', r);
       if (anchorPairs.length) plan.restriction = ANCHOR_RESTRICTION;
     }
     if (droppedAtts.length) {
@@ -6830,7 +6898,7 @@ module.exports = {
   ProviderError, classifyError, cooldownUntilFor, regionOk, accountUsable,
   withAccountLock, accountGapMs, ROUTES, routeChainFor, planForPlatform, downstreamNodes, upstreamReady, chainDownstream, accountLocks, dispatchProject,
   quotaExhausted, quotaResetPassed, dolaLimits, dolaLedgerOf, dolaQuotaExhausted, recordDolaQuota, markDolaQuotaExhausted, dolaQuotaSummary,
-  STYLE_LOCK, buildReferenceNote, referenceVideoDataUrl, buildPrevBreakdownText, analyzePrevSegment, CONTINUATION_RESTRICTION, ANCHOR_RESTRICTION, dolaDisabled, dolaPrecheck, chainKeyForNode, getChainPin, setChainPin, getChainModel, setChainModel, buildAnchorPack, anchorPrefixOf,
+  STYLE_LOCK, buildReferenceNote, referenceVideoDataUrl, buildPrevBreakdownText, analyzePrevSegment, buildRelayPackage, isRelayPrimed, markRelayPrimed, CONTINUATION_RESTRICTION, ANCHOR_RESTRICTION, dolaDisabled, dolaPrecheck, chainKeyForNode, getChainPin, setChainPin, getChainModel, setChainModel, buildAnchorPack, anchorPrefixOf,
   jobIdempotencyKey, MAX_MANUAL_RETRIES, recoverInterruptedJobs, waitForJobTerminal, executingJobs,
   selectCandidates, pinnedCheck, recordAttempt, resolveKey,
   chatCompletion, zhipuImage, zhipuVideo, dolaImage, dolaVideo, dolaGenerate, refineDolaPrompt, ensureDolaSeeds, planGeneration, jobKindForNode,

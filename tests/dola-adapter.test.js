@@ -217,3 +217,26 @@ test('prev breakdown text: structured fields + inferred labeled separately', () 
   assert.ok(t.includes('推测，未确认：可能有雷声'));
   assert.equal(S.buildPrevBreakdownText(null), '');
 });
+
+test('relay package: whole project state pressed into one package', () => {
+  const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-test-'));
+  const store = S.createStore ? S.createStore(dir) : null;
+  if (!store) return;
+  const canvas = { nodes: [
+    { id: 'a1', nodeType: 'image', title: '蓝衣少女定妆', prompt: '黑长直发蓝衣金纹', status: 'success', result: 'data:image/png;base64,AA==', content: '{"role":"anchor"}', position: { x: 0, y: 0 } },
+    { id: 'i1', nodeType: 'image', title: '关键帧1', prompt: '屋顶对峙', status: 'success', result: 'data:image/png;base64,BB==', content: '{}', position: { x: 0, y: 0 } },
+    { id: 'v1', nodeType: 'video', title: '第1段', prompt: '拔剑回身', status: 'success', result: '/api/outputs/v1.mp4', content: '{"prevBreakdown":{"endState":"剑尖指向右侧"}}', position: { x: 0, y: 0 } },
+  ], edges: [] };
+  const r = S.buildRelayPackage(store, canvas, 'p1', { id: 'v2' });
+  assert.ok(r.text.includes('【项目接力包】'));
+  assert.ok(r.text.includes('角色锁定'));
+  assert.ok(r.text.includes('已定关键帧'));
+  assert.ok(r.text.includes('剧情已推进'));
+  assert.ok(r.text.includes('剑尖指向右侧'));
+  assert.equal(r.keyframeUrls.length, 1);
+  assert.equal(S.isRelayPrimed(store, 'p1', 'acc1', 'vid'), false);
+  S.markRelayPrimed(store, 'p1', 'acc1', 'vid');
+  assert.equal(S.isRelayPrimed(store, 'p1', 'acc1', 'vid'), true);
+  assert.equal(S.isRelayPrimed(store, 'p1', 'acc2', 'vid'), false);
+});
