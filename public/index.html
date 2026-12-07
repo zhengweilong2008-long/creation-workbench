@@ -291,6 +291,9 @@ html[data-theme="paper"] .sheet-mask{background:rgba(43,38,32,.35)}
 .wish-log svg.ic{width:15px;height:15px;margin-top:2px;flex:none}
 .wish-log .ok-ic{color:var(--ok)}.wish-log .bad-ic{color:var(--danger)}.wish-log .skip-ic{color:var(--warn)}
 .wish-actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+.wish-question{margin-top:12px;padding:10px 12px;border:1px solid var(--line,#ddd);border-radius:10px;font-size:14px;line-height:1.5}
+.wish-answer{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+.wish-answer-input{flex:1;min-width:180px;padding:9px 12px;border:1px solid var(--line,#ddd);border-radius:10px;font-size:14px;background:transparent;color:inherit}
 .wish-status{font-size:12px;color:var(--faint);margin-top:10px;font-family:var(--mono)}
 .chat-inputbar{padding:10px 12px calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--bg)}
 .chat-row{display:flex;gap:8px;align-items:flex-end}
@@ -1909,7 +1912,7 @@ function makeApi(ls, pid) {
     getJobs: function () { return apiFetch(ls, '/api/jobs'); },
     submitWish: function (text, mode) { return apiFetch(ls, '/api/wish', { method: 'POST', body: { text: text, mode: mode || 'confirm', projectId: pid } }); },
     getWishes: function () { return apiFetch(ls, '/api/wish'); },
-    wishAction: function (wishId, action) { return apiFetch(ls, '/api/wish/' + encodeURIComponent(wishId) + '/' + action, { method: 'POST', body: {} }); },
+    wishAction: function (wishId, action, body) { return apiFetch(ls, '/api/wish/' + encodeURIComponent(wishId) + '/' + action, { method: 'POST', body: body || {} }); },
     optimizePrompt: function (text, nodeType) { return apiFetch(ls, '/api/prompt/optimize', { method: 'POST', body: { text: text, nodeType: nodeType || 'text' } }); },
     upload: function (filename, dataUrl) { return apiFetch(ls, '/api/upload', { method: 'POST', body: { filename: filename, dataUrl: dataUrl } }); },
     uploadAsset: function (payload) { return apiFetch(ls, '/api/assets/upload', { method: 'POST', body: payload }); },
@@ -6559,7 +6562,7 @@ $('brainPill').addEventListener('click', function () {
   });
 });
 function wishStatusText(w) {
-  return { thinking: '思考中', awaitingPlan: '等待大脑接单', awaitingConfirm: '待你确认', executing: '执行中', completed: '已完成', failed: '失败', stopped: '已停止' }[w.status] || w.status;
+  return { thinking: '思考中', awaitingPlan: '等待大脑接单', awaitingConfirm: '待你确认', executing: '执行中', needsUser: '等你裁决', completed: '已完成', failed: '失败', stopped: '已停止' }[w.status] || w.status;
 }
 function renderWishes(wishes) {
   var list = $('chatList');
@@ -6582,6 +6585,7 @@ function renderWishes(wishes) {
     if (w.status === 'awaitingConfirm') actions = '<div class="wish-actions"><button class="btn primary" data-wish-confirm="' + w.id + '">执行</button><button class="btn" data-wish-stop="' + w.id + '">取消</button></div>';
     if (w.status === 'completed' && w.hasSnapshot) actions = '<div class="wish-actions"><button class="btn" data-wish-undo="' + w.id + '">' + ic('undo') + '撤销本次</button></div>';
     if (w.status === 'thinking' || w.status === 'executing') actions = '<div class="wish-actions"><button class="btn" data-wish-stop="' + w.id + '">停止</button></div>';
+    if (w.status === 'needsUser') actions = '<div class="wish-question">' + esc(w.question || '大脑卡住了，需要你裁决') + '</div><div class="wish-answer"><input class="wish-answer-input" data-wish-answer-input="' + w.id + '" placeholder="回复大脑，回复后它接着做"><button class="btn primary" data-wish-answer="' + w.id + '">回复并继续</button><button class="btn" data-wish-stop="' + w.id + '">停止</button></div>';
     var proj = (DS.loadProjects(LS) || []).find(function (x) { return x.id === w.projectId; });
     return '<div class="msg-user">' + esc(w.text) + '</div><div class="msg-ai"><div class="wish-card">' +
       '<div class="brain-line">' + ic('brain') + '<span>' + esc(w.plannerUsed ? '由 ' + w.plannerUsed + ' 规划' : '等待大脑接单') + ' · ' + esc(w.mode === 'auto' ? '自动执行' : '先确认') + (proj ? ' · 项目「' + esc(proj.name) + '」' : '') + '</span></div>' +
@@ -6593,6 +6597,14 @@ function renderWishes(wishes) {
   });
   list.querySelectorAll('[data-wish-stop]').forEach(function (b) {
     b.onclick = function () { S.api.wishAction(b.dataset.wishStop, 'stop').then(function () { pollWishes(true); }).catch(errToast); };
+  });
+  list.querySelectorAll('[data-wish-answer]').forEach(function (b) {
+    b.onclick = function () {
+      var input = list.querySelector('[data-wish-answer-input="' + b.dataset.wishAnswer + '"]');
+      var text = input ? input.value.trim() : '';
+      if (!text) { toast('先写一句回复'); return; }
+      S.api.wishAction(b.dataset.wishAnswer, 'answer', { text: text }).then(function () { pollWishes(true); }).catch(errToast);
+    };
   });
   list.querySelectorAll('[data-wish-undo]').forEach(function (b) {
     b.onclick = function () {

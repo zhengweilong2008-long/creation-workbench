@@ -46,6 +46,7 @@ function fakeFetch(handlers) {
     if (url.includes('/chat/completions')) {
       const prompt = body.messages && body.messages[0] && body.messages[0].content || '';
       if (prompt.includes('画布创作代理')) {
+        if (prompt.includes('循环决策')) return jsonResponse(200, { choices: [{ message: { content: '{"done":true,"summary":"旧用例：单轮完成"}' } }] });
         if (h.planner) return h.planner(prompt);
         return jsonResponse(200, { choices: [{ message: { content: '{"actions":[]}' } }] });
       }

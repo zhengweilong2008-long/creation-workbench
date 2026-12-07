@@ -1,0 +1,124 @@
+// 许愿循环自主：多轮快照决策 / 看图验收不过只重做该节点 / 上限停下问用户 / 回答后恢复
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const S = require('../server.js');
+
+const ENV = { WORKBUDDY_GATEWAY_URL: 'http://wb.test', WORKBUDDY_API_KEY: 'wbk', ZHIPU_API_KEY: 'zk', ANT_LING_API_KEY: 'ak' };
+const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'wish-loop-out-'));
+
+function makeStore(settingsOver) {
+  const models = S.seedModels();
+  models.agentSettings.planners = [{ id: 'workbuddy', kind: 'api', label: 'WorkBuddy DeepSeek（免费）', baseUrl: 'http://wb.test', model: 'deepseek-v4.1-flash', credentialRef: 'WORKBUDDY_API_KEY', enabled: true }];
+  if (settingsOver) models.agentSettings = Object.assign({}, models.agentSettings, settingsOver);
+  return S.createMemoryStore({
+    canvas: { nodes: [], edges: [], groups: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {} },
+    accounts: S.seedAccounts(), models, jobs: S.seedJobs(), assets: S.seedAssets(),
+  });
+}
+
+function jsonResponse(status, obj) {
+  return { ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(obj), headers: { get: () => 'application/json' } };
+}
+function chatReply(content) {
+  return jsonResponse(200, { choices: [{ message: { content } }] });
+}
+
+// scenario: { qa: [verdict...], decisions: [decision...] }
+function mockFetch(scenario, counters) {
+  return async (url, init) => {
+    const u = String(url);
+    if (u.includes('wb.test/chat/completions')) {
+      const body = JSON.parse(init.body);
+      const content = body.messages[0].content;
+      if (Array.isArray(content)) { // 看图验收
+        counters.qa++;
+        const v = scenario.qa[Math.min(counters.qa - 1, scenario.qa.length - 1)];
+        return chatReply(JSON.stringify(v));
+      }
+      if (String(content).includes('循环决策')) {
+        counters.decision++;
+        const d = scenario.decisions[Math.min(counters.decision - 1, scenario.decisions.length - 1)];
+        return chatReply(JSON.stringify(d));
+      }
+      // 初始规划
+      return chatReply(JSON.stringify({ actions: [
+        { type: 'createNode', nodeType: 'image', ref: 'img1', title: '橘猫图', prompt: '橘猫坐在窗台上，无文字', platform: 'zhipu' },
+        { type: 'triggerGeneration', nodeRef: 'img1' },
+      ] }));
+    }
+    if (u.includes('/images/generations')) {
+      counters.image++;
+      return jsonResponse(200, { data: [{ url: 'http://img.test/a.png' }] });
+    }
+    if (u === 'http://img.test/a.png') {
+      const buf = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+      return { ok: true, status: 200, headers: { get: () => 'image/png' }, arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+    }
+    return jsonResponse(404, { error: { message: 'unknown url ' + u } });
+  };
+}
+
+function opts(fetchImpl) {
+  return { fetchImpl, env: ENV, sleep: async () => {}, pollMs: 1, deadlineMs: 60000, accountGapMs: 0, outputsDir: OUT };
+}
+
+test('wish loop: QA fail regenerates only that node with fixPrompt, then done', async () => {
+  const store = makeStore();
+  const counters = { qa: 0, decision: 0, image: 0 };
+  const fetchImpl = mockFetch({
+    qa: [
+      { pass: false, issues: ['画面出现了文字'], fixPrompt: '橘猫坐在窗台上看雨，画面干净无任何文字' },
+      { pass: true, issues: [], fixPrompt: '' },
+    ],
+    decisions: [{ done: true, summary: '图已验收通过' }],
+  }, counters);
+  const wish = S.createWish(store, '做一张橘猫图', 'auto', null);
+  const done = await S.planWish(store, wish.id, opts(fetchImpl));
+  assert.equal(done.status, 'completed');
+  assert.equal(counters.image, 2, '原图+验收重生共 2 次生成');
+  assert.equal(counters.qa, 2, '验收+复验共 2 次');
+  const node = S.loadCanvasOf(store).nodes.find((n) => n.nodeType === 'image');
+  assert.equal(node.prompt, '橘猫坐在窗台上看雨，画面干净无任何文字');
+  assert.equal(node.status, 'success');
+  assert.ok(String(node.result).startsWith('/api/outputs/'), '智谱产物落盘 outputs');
+  const results = done.results;
+  assert.ok(results.some((r) => r.actionType === 'qa' && r.outcome === 'failed'));
+  assert.ok(results.some((r) => r.actionType === 'qa-retry' && r.outcome === 'success'));
+  assert.ok(results.some((r) => r.actionType === 'loop-done'));
+});
+
+test('wish loop: askUser pauses, answer resumes to done', async () => {
+  const store = makeStore();
+  const counters = { qa: 0, decision: 0, image: 0 };
+  const fetchImpl = mockFetch({
+    qa: [{ pass: true, issues: [], fixPrompt: '' }],
+    decisions: [{ askUser: '要横屏还是竖屏？' }, { done: true, summary: '按用户回复完成' }],
+  }, counters);
+  const wish = S.createWish(store, '做一张橘猫图', 'auto', null);
+  const paused = await S.planWish(store, wish.id, opts(fetchImpl));
+  assert.equal(paused.status, 'needsUser');
+  assert.equal(paused.question, '要横屏还是竖屏？');
+  const data = store.load('jobs', S.seedJobs());
+  const w = data.wishes.find((x) => x.id === wish.id);
+  w.userAnswers = (w.userAnswers || []).concat(['横屏']);
+  w.question = null; w.status = 'executing';
+  store.save('jobs', data);
+  const done = await S.executeWish(store, wish.id, Object.assign(opts(fetchImpl), { resume: true }));
+  assert.equal(done.status, 'completed');
+});
+
+test('wish loop: round cap stops and asks user', async () => {
+  const store = makeStore({ maxWishRounds: 1, maxWishGenerations: 8 });
+  const counters = { qa: 0, decision: 0, image: 0 };
+  const fetchImpl = mockFetch({
+    qa: [{ pass: true, issues: [], fixPrompt: '' }],
+    decisions: [{ actions: [{ type: 'createNode', nodeType: 'text', ref: 't1', title: '补充文本', prompt: '再补一段' }] }],
+  }, counters);
+  const wish = S.createWish(store, '做一张橘猫图并配文', 'auto', null);
+  const done = await S.planWish(store, wish.id, opts(fetchImpl));
+  assert.equal(done.status, 'needsUser');
+  assert.ok(String(done.question).includes('上限'));
+});
