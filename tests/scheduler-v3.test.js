@@ -297,3 +297,45 @@ test('reference roles by source: scene anchor, user upload, composition ref numb
   assert.ok(sentBody.prompt.includes('附件2：用户上传参考图'));
   assert.ok(done.sentPrompt.includes('【参考说明】附件1：场景参考图'), 'sentPrompt 可查参考说明原文');
 });
+
+test('continuation with node keyframe: video, tail, keyframe, anchor all attached; overflow truncated with log', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { execFileSync } = require('node:child_process');
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cont-kf-'));
+  execFileSync('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'color=c=red:s=64x64:d=1:r=5', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', path.join(outDir, 'prev2.mp4')], { stdio: 'ignore' });
+  const canvas = { nodes: [
+    node('a1', 'image', { title: '蓝衣少女定妆', prompt: '黑长直发，蓝衣金纹', content: JSON.stringify({ role: 'anchor' }), status: 'success', result: 'data:image/png;base64,ANCHOR1' }),
+    node('a2', 'image', { title: '狐女定妆', prompt: '红衣白发狐耳', content: JSON.stringify({ role: 'anchor' }), status: 'success', result: 'data:image/png;base64,ANCHOR2' }),
+    node('kf1', 'image', { title: '本镜关键帧', prompt: '屋顶对峙构图', status: 'success', result: 'data:image/png;base64,KEYFRAME' }),
+    node('v1', 'video', { prompt: '第一段', status: 'success', result: '/api/outputs/prev2.mp4', content: JSON.stringify({ platform: 'dola' }) }),
+    node('v2', 'video', { prompt: '用户原话：两人屋顶对峙，蓝衣在左', content: JSON.stringify({ platform: 'dola' }) }),
+  ], edges: [{ id: 'e1', source: 'v1', target: 'v2' }, { id: 'e2', source: 'kf1', target: 'v2' }], groups: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {} };
+  const store = makeStore(canvas);
+  let sentBody = null;
+  const fetchImpl = async (url, options) => {
+    const body = options && options.body ? JSON.parse(options.body) : {};
+    if (url.includes('/v1/videos/generations')) { sentBody = body; return { ok: true, status: 202, text: async () => JSON.stringify({ id: 'task8', status: 'running' }) }; }
+    if (url.includes('/v1/tasks/')) return { ok: true, status: 200, text: async () => JSON.stringify({ id: 'task8', status: 'success', file: 'x.bin', model: 'Seedance 2.0 Fast', media_count: 1 }) };
+    if (url.includes('/files/')) { const buf = Buffer.from('FAKE-VIDEO'); return { ok: true, status: 200, text: async () => '', arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) }; }
+    return { ok: false, status: 404, text: async () => JSON.stringify({ error: { message: 'unknown ' + url } }) };
+  };
+  const job = S.createJob(store, 'v2', null, null);
+  const done = await S.executeJob(store, job.id, {
+    fetchImpl, env: { DOLA_GATEWAY_URL: 'http://127.0.0.1:18080' }, accountGapMs: 0, sleep: async () => {}, outputsDir: outDir, pollMs: 1,
+  });
+  assert.equal(done.status, 'success', JSON.stringify(done));
+  assert.ok(String(sentBody.ref_video_data_url || '').startsWith('data:video/mp4'), '附件1 上一段视频');
+  assert.equal(sentBody.ref_image_data_urls.length, 3, '尾帧+关键帧+定妆共 3 张图（第二张定妆被上限截断）');
+  assert.ok(sentBody.ref_image_data_urls[0].startsWith('data:image/jpeg'), '附件2 尾帧（节点有关键帧也不跳过尾帧抽取）');
+  assert.equal(sentBody.ref_image_data_urls[1], 'data:image/png;base64,KEYFRAME', '附件3 本节点关键帧图');
+  assert.equal(sentBody.ref_image_data_urls[2], 'data:image/png;base64,ANCHOR1', '附件4 角色定妆图');
+  assert.ok(sentBody.prompt.includes('附件1：上一段视频'));
+  assert.ok(sentBody.prompt.includes('附件2：上一段尾帧'));
+  assert.ok(sentBody.prompt.includes('附件3：本镜关键帧'));
+  assert.ok(sentBody.prompt.includes('附件4：角色定妆图'));
+  assert.ok(sentBody.prompt.endsWith('用户原话：两人屋顶对峙，蓝衣在左'));
+  const log = (done.attemptLog || []).find((l) => l.accountName === '附件截断');
+  assert.ok(log && log.reason.includes('anchor'), '超上限截断在日志注明丢了哪张');
+});

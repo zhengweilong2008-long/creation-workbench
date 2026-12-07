@@ -4051,7 +4051,12 @@ async function executeJobInner(store, jobId, opts) {
     }))).filter((p) => p.image);
     const upstream = plan.upstreamImage ? resolveProviderImageUrl(plan.upstreamImage, o) : null;
     const attachments = []; // {role, image?}，顺序即参考说明编号
-    const pushAtt = (role, image) => { if (image && !attachments.some((a) => a.image === image) && attachments.length < 4) attachments.push({ role, image }); };
+    const droppedAtts = []; // 超 Dola 附件上限按优先序截断时丢弃的角色（日志注明丢了哪张）
+    const pushAtt = (role, image) => {
+      if (!image || attachments.some((a) => a.image === image)) return;
+      if (attachments.length >= 4) { droppedAtts.push(role); return; }
+      attachments.push({ role, image });
+    };
     if (plan.kind === 'video' && plan.continuationFrom) {
       if (plan.referenceVideo) attachments.push({ role: 'prevVideo', video: true });
       pushAtt('tail', plan.tailFrame ? resolveProviderImageUrl(plan.tailFrame, o) : null);
@@ -4068,6 +4073,15 @@ async function executeJobInner(store, jobId, opts) {
       for (const a of anchorPairs) pushAtt(a.role, a.image);
       pushAtt(plan.upstreamRole || 'refImage', upstream);
       if (anchorPairs.length) plan.restriction = ANCHOR_RESTRICTION;
+    }
+    if (droppedAtts.length) {
+      const d = store.load('jobs', seedJobs());
+      const j = d.jobs.find((x) => x.id === job.id);
+      if (j) {
+        j.attemptLog.push({ accountId: null, accountName: '附件截断', outcome: 'skipped', reason: '附件超过上限 4 个，已按优先序（上一段视频>尾帧>本节点关键帧>定妆图）截断，丢弃：' + droppedAtts.map((r) => REF_ROLE_TEXT[r] ? r : r).join('、') });
+        d.jobs[d.jobs.findIndex((x) => x.id === job.id)] = j;
+        store.save('jobs', d);
+      }
     }
     plan.referenceRoles = attachments.map((a) => a.role);
     plan.referenceImages = attachments.filter((a) => a.image).map((a) => a.image);
