@@ -226,7 +226,7 @@ test('多账号并行：两条链并行派发、会话键按链区分、链钉�
   assert.notEqual(keys[0], keys[1], '不同链不同 Dola 会话');
   assert.ok(keys[0].includes('sb:sceneA') || keys[1].includes('sb:sceneA'));
   assert.ok(gw.state.submits.every((b) => b.idempotency_key), '提交带幂等键');
-  assert.ok(gw.state.submits.every((b) => b.model === 'seedream-5.0-pro'), '默认 5.0 Pro');
+  assert.ok(gw.state.submits.every((b) => b.model === 'seedream-auto'), '未明确选模型时提交 auto，跟随 Dola 当前选择');
   const pid = done1.projectId;
   assert.ok(S.getChainPin(store, pid, j1.chainKey), '链 A 已钉账号');
   assert.ok(S.getChainPin(store, pid, j2.chainKey), '链 B 已钉账号');

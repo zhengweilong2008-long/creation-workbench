@@ -217,3 +217,31 @@ test('storyboard-only wish end-to-end: downstream image stays ungenerated until 
   assert.equal(S.loadCanvasOf(store).nodes.find((x) => x.id === img.id).status, 'success');
   assert.equal(counters.image, 1);
 });
+
+test('qa compares against anchor reference images for consistency drift', async () => {
+  const store = makeStore();
+  const png = 'data:image/png;base64,iVBORw0KGgo=';
+  const refPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==';
+  const canvas = {
+    nodes: [
+      { id: 'a1', nodeType: 'image', title: '角色锚点', prompt: '', content: JSON.stringify({ role: 'anchor' }), position: { x: 0, y: 0 }, size: { width: 264, height: 148 }, status: 'success', result: refPng, error: null },
+      { id: 'img1', nodeType: 'image', title: '镜头图', prompt: '蓝衣少女站在屋顶', content: '{}', position: { x: 300, y: 0 }, size: { width: 264, height: 148 }, status: 'success', result: png, error: null },
+    ],
+    edges: [], groups: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {},
+  };
+  S.saveCanvasOf(store, null, canvas);
+  const jobs = S.seedJobs();
+  jobs.jobs.push({ id: 'j_qa1', nodeId: 'img1', projectId: null, kind: 'image', status: 'success', anchorPack: { refNodeIds: ['a1'], style: false, summaryChars: 0 } });
+  store.save('jobs', jobs);
+  let seen = null;
+  const fetchImpl = async (url, init) => {
+    seen = JSON.parse(init.body);
+    return chatReply(JSON.stringify({ pass: false, issues: ['发型与参考图不一致'], fixPrompt: '蓝衣少女站在屋顶，黑长直发，与参考图同一人' }));
+  };
+  const node = S.loadCanvasOf(store).nodes.find((n) => n.id === 'img1');
+  const verdict = await S.qaNodeMedia(store, node, opts(fetchImpl));
+  assert.equal(verdict.pass, false);
+  const parts = seen.messages[0].content;
+  assert.equal(parts.filter((p) => p.type === 'image_url').length, 2, '生成图+锚点参考图一起发给看图模型');
+  assert.ok(parts.some((p) => p.type === 'text' && p.text.includes('与参考图对比一致性')));
+});

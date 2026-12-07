@@ -52,11 +52,11 @@ test('routeChainFor: text/vision/image/video chains', () => {
   assert.deepEqual(S.routeChainFor({ kind: 'video' }), ['dola'], '视频只走 Dola 不降级');
 });
 
-test('planForPlatform: image dola defaults Seedream 5.0 Pro, zhipu cogview', () => {
+test('planForPlatform: image dola defaults to follow Dola current selection (auto), zhipu cogview', () => {
   const store = makeStore();
   const base = { kind: 'image', platform: 'dola', provider: 'dola', prompt: 'p', referenceImage: null };
   const dola = S.planForPlatform(store, base, 'dola');
-  assert.equal(dola.model.modelName, 'seedream-5.0-pro');
+  assert.equal(dola.model.modelName, 'seedream-auto', '未明确选模型时不擅自钉 5.0 Pro，跟随 Dola 当前选择');
   const zhipu = S.planForPlatform(store, base, 'zhipu');
   assert.equal(zhipu.provider, 'zhipu');
   assert.match(zhipu.model.modelName, /cogview/i);
@@ -118,7 +118,7 @@ test('prompt ratio wins over node default; image prompt carries single-image ins
   const store = makeStore(canvas);
   const plan = S.planGeneration(store, canvas.nodes[0], 'image', null);
   assert.equal(plan.ratio, '9:16');
-  assert.equal(plan.model && plan.model.modelName, 'seedream-5.0-pro');
+  assert.equal(plan.model && plan.model.modelName, 'seedream-auto', '节点未明确选模型时跟随 Dola 当前选择，不默认钉 5.0 Pro');
   let sent = null;
   const fetchImpl = async (url, init) => {
     if (String(url).includes('/v1/images/generations')) { sent = JSON.parse(init.body); return { ok: true, status: 202, text: async () => JSON.stringify({ id: 't1', status: 'running' }) }; }
@@ -181,4 +181,16 @@ test('dola session_key: dolaGenerate sends session_key and model to gateway', as
   assert.ok(out.includes('/api/outputs/'));
   assert.equal(sentBody.session_key, 'proj-1');
   assert.equal(sentBody.model, 'seedream-5.0-pro');
+});
+
+test('dola image model: explicit node selection wins, unset follows Dola current (auto)', () => {
+  const canvas = { nodes: [
+    node('auto1', 'image', { prompt: 'p' }),
+    node('pro1', 'image', { prompt: 'p', content: JSON.stringify({ modelId: 'm_seed_dola_image' }) }),
+    node('m451', 'image', { prompt: 'p', content: JSON.stringify({ modelId: 'm_seed_dola_image_45' }) }),
+  ], edges: [], groups: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {} };
+  const store = makeStore(canvas);
+  assert.equal(S.planGeneration(store, canvas.nodes[0], 'image', null).model.modelName, 'seedream-auto');
+  assert.equal(S.planGeneration(store, canvas.nodes[1], 'image', null).model.modelName, 'seedream-5.0-pro', '用户明确选 5.0 Pro 才用 5.0 Pro');
+  assert.equal(S.planGeneration(store, canvas.nodes[2], 'image', null).model.modelName, 'seedream-4.5', '用户明确选 4.5 才用 4.5');
 });

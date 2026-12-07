@@ -269,6 +269,7 @@ function seedAccounts() {
 function seedModels() {
   return {
     models: [
+      { id: 'm_seed_dola_image_auto', provider: 'dola', displayName: 'Dola Seedream（跟随 Dola 当前选择，生图）', modelName: 'seedream-auto', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true },
       { id: 'm_seed_dola_image', provider: 'dola', displayName: 'Dola Seedream 5.0 Pro（生图）', modelName: 'seedream-5.0-pro', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true },
       { id: 'm_seed_dola_image_45', provider: 'dola', displayName: 'Dola Seedream 4.5（生图）', modelName: 'seedream-4.5', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true },
       { id: 'm_seed_dola_video', provider: 'dola', displayName: 'Dola Seedance 2.0（生视频）', modelName: 'seedance-2.0-fast', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true },
@@ -2303,8 +2304,9 @@ function planForPlatform(store, plan, platform) {
   const next = Object.assign({}, plan, { platform, provider: platform === 'other' ? plan.provider : platform });
   if (plan.kind === 'image') {
     if (platform === 'dola') {
-      next.model = pickModel(models, (m) => m.provider === 'dola' && /seedream/i.test(m.modelName || ''))
-        || { id: 'adhoc_dola_image', provider: 'dola', displayName: 'Dola Seedream（生图）', modelName: 'seedream-5.0-pro', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true };
+      next.model = pickModel(models, (m) => m.provider === 'dola' && /seedream-auto/i.test(m.modelName || ''))
+        || pickModel(models, (m) => m.provider === 'dola' && /seedream/i.test(m.modelName || ''))
+        || { id: 'adhoc_dola_image', provider: 'dola', displayName: 'Dola Seedream（跟随 Dola 当前选择，生图）', modelName: 'seedream-auto', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true };
     } else if (platform === 'zhipu') {
       next.model = pickModel(models, (m) => m.provider === 'zhipu' && /cogview/i.test(m.modelName || ''))
         || { id: 'adhoc_cogview', provider: 'zhipu', displayName: '智谱 CogView-3-Flash（生图）', modelName: 'cogview-3-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true };
@@ -2691,6 +2693,7 @@ async function zhipuVisionChat(opts) {
         role: 'user',
         content: [
           { type: 'image_url', image_url: { url: opts.imageUrl } },
+          ...((opts.extraImages || []).filter(Boolean).map((u) => ({ type: 'image_url', image_url: { url: u } }))),
           { type: 'text', text: opts.prompt || '描述这张图片的内容' },
         ],
       }],
@@ -3002,9 +3005,9 @@ function planGeneration(store, node, kind, projectId) {
     } else {
       plan.platform = 'dola';
       plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId && m.provider === 'dola'))
-        || pickModel(models, (m) => m.provider === 'dola' && /5\.0.*pro/i.test(m.modelName || ''))
+        || pickModel(models, (m) => m.provider === 'dola' && /seedream-auto/i.test(m.modelName || ''))
         || pickModel(models, (m) => m.provider === 'dola' && /seedream/i.test(m.modelName || ''))
-        || { id: 'adhoc_dola_image', provider: 'dola', displayName: 'Dola Seedream（生图）', modelName: 'seedream-5.0-pro', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true };
+        || { id: 'adhoc_dola_image', provider: 'dola', displayName: 'Dola Seedream（跟随 Dola 当前选择，生图）', modelName: 'seedream-auto', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true };
       plan.provider = 'dola';
     }
     plan.prompt = node.prompt || upstreamText(canvas, node.id);
@@ -5672,15 +5675,32 @@ async function qaNodeMedia(store, node, opts) {
   const apiKey = resolveKey(account, model, model.provider, model.provider, o.env || process.env);
   if (!apiKey) return { nodeId: node.id, skipped: true, reason: '看图模型未配置密钥' };
   const baseUrl = model.baseUrl || (model.provider === 'workbuddy' ? (((o.env || process.env).WORKBUDDY_GATEWAY_URL) || '') : '');
+  // 一致性对比参考：锚点角色图 + 上游参考图/续接尾帧。看图只能粗判明显漂移，不能保证一致性
+  const refImages = [];
+  try {
+    const jobsData = store.load('jobs', seedJobs());
+    const job = (jobsData.jobs || []).filter((j) => j.nodeId === node.id).pop();
+    const canvas = loadCanvasOf(store, resolveProjectId(store, job ? job.projectId : null));
+    const pushRef = (url) => { if (url && url !== imageUrl && !refImages.includes(url) && refImages.length < 3) refImages.push(url); };
+    const anchorIds = (job && job.anchorPack && job.anchorPack.refNodeIds) || [];
+    for (const rid of anchorIds) {
+      const rn = findNode(canvas, rid);
+      if (rn) pushRef(nodeMediaDataUrl(rn, o));
+    }
+    const up = upstreamImage(canvas, node.id);
+    if (up) pushRef(/^https?:\/\//.test(up) || up.startsWith('data:') ? up : nodeMediaDataUrl({ result: up }, o));
+  } catch (e) { /* 参考图收集失败不阻断验收 */ }
   const criteria = '验收标准（逐项核对，任一明显不符判不过）：\n'
+    + (refImages.length ? '图片顺序：第一张是生成结果，后面是角色参考图/上一段尾帧，请逐张对比。\n' : '')
     + '1. 画面内容与提示词一致：' + (node.prompt || '') + '\n'
     + '2. 比例：' + (node.ratio || '提示词要求') + '\n'
     + '3. 提示词写了无文字/不要文字时，画面不得出现可读文字、水印、logo\n'
     + '4. 人物/主体完整，无明显畸形、穿模、多余肢体\n'
     + '5. 画面完整可用，不是空白、纯色或严重模糊\n'
+    + (refImages.length ? '6. 与参考图对比一致性：人物是否同一人（脸型、发型、服装、标志物）、场景是否延续；明显漂移判不过并写明漂移点。注意：你只能粗判明显漂移，细微差异可能漏检，不要声称保证一致。\n' : '')
     + '只输出严格 JSON：{"pass":true或false,"issues":["问题1"],"fixPrompt":"不过时给出改好的完整提示词（只改有问题处），过时为空"}';
   try {
-    const text = await zhipuVisionChat({ fetchImpl: o.fetchImpl || fetch, baseUrl, modelName: model.modelName, apiKey, imageUrl, prompt: criteria });
+    const text = await zhipuVisionChat({ fetchImpl: o.fetchImpl || fetch, baseUrl, modelName: model.modelName, apiKey, imageUrl, extraImages: refImages, prompt: criteria });
     const m = String(text).match(/\{[\s\S]*\}/);
     const v = m ? JSON.parse(m[0]) : null;
     if (!v || typeof v.pass !== 'boolean') return { nodeId: node.id, skipped: true, reason: '看图模型未返回可解析结论' };
@@ -5731,7 +5751,7 @@ async function loopDecide(store, wish, contextText, opts) {
   const settings = wishSettings(store);
   const planners = enabledPlanners(settings).filter((p) => p.kind !== 'bridge');
   const prompt = '你是画布创作代理的循环决策大脑。用户许愿：' + wish.text + '\n'
-    + '下面是当前画布快照与本轮执行/验收结果。判断许愿是否已经真正完成（节点生成成功且验收通过才算完成）。\n'
+    + '下面是当前画布快照与本轮执行/验收结果。判断许愿是否已经真正完成（节点生成成功且粗检未发现明显问题才算完成；看图粗检不能保证人物一致性，不要把粗检通过当成一致性保证）。\n'
     + contextText + '\n'
     + '只输出严格 JSON，三选一：\n'
     + '{"done":true,"summary":"完成说明"} —— 已完成\n'
@@ -5803,7 +5823,7 @@ async function executeWish(store, wishId, opts) {
       }
       if (settings.qaEnabled) {
         const verdict = await qaNodeMedia(store, findNode(loadCanvasOf(store, pid), pending.nodeId), o);
-        appendWishResults(store, wishId, [{ actionType: 'qa', targetNodeId: pending.nodeId, outcome: verdict.skipped ? 'skipped' : (verdict.pass ? 'success' : 'failed'), reason: verdict.skipped ? verdict.reason : (verdict.pass ? '重生后验收通过' : '重生后仍不过：' + (verdict.issues || []).join('；')), description: '看图复验' }]);
+        appendWishResults(store, wishId, [{ actionType: 'qa', targetNodeId: pending.nodeId, outcome: verdict.skipped ? 'skipped' : (verdict.pass ? 'success' : 'failed'), reason: verdict.skipped ? verdict.reason : (verdict.pass ? '重生后粗检未发现明显问题（看图只能粗判，不能保证一致性）' : '重生后仍不过：' + (verdict.issues || []).join('；')), description: '看图复验' }]);
         lastQa = [verdict];
         if (!verdict.skipped && !verdict.pass) {
           updateWish(store, wishId, { pendingQaRetry: { nodeId: pending.nodeId, fixPrompt: verdict.fixPrompt || '', issues: verdict.issues || [] } });
@@ -5840,7 +5860,7 @@ async function executeWish(store, wishId, opts) {
       if (settings.qaEnabled) {
         for (const nodeId of r.generatedNodeIds) {
           const verdict = await qaNodeMedia(store, findNode(loadCanvasOf(store, resolveProjectId(store, wish.projectId)), nodeId), o);
-          appendWishResults(store, wishId, [{ actionType: 'qa', targetNodeId: nodeId, outcome: verdict.skipped ? 'skipped' : (verdict.pass ? 'success' : 'failed'), reason: verdict.skipped ? verdict.reason : (verdict.pass ? '验收通过' : '验收不过：' + (verdict.issues || []).join('；')), description: '看图验收' + (verdict.modelUsed ? '（' + verdict.modelUsed + '）' : '') }]);
+          appendWishResults(store, wishId, [{ actionType: 'qa', targetNodeId: nodeId, outcome: verdict.skipped ? 'skipped' : (verdict.pass ? 'success' : 'failed'), reason: verdict.skipped ? verdict.reason : (verdict.pass ? '粗检未发现明显问题（看图只能粗判，不能保证一致性）' : '验收不过：' + (verdict.issues || []).join('；')), description: '看图验收' + (verdict.modelUsed ? '（' + verdict.modelUsed + '）' : '') }]);
           lastQa.push(verdict);
           if (!verdict.skipped && !verdict.pass) {
             const c = loadCanvasOf(store, resolveProjectId(store, wish.projectId));
