@@ -118,6 +118,7 @@ test('prompt ratio wins over node default; image prompt carries single-image ins
   const store = makeStore(canvas);
   const plan = S.planGeneration(store, canvas.nodes[0], 'image', null);
   assert.equal(plan.ratio, '9:16');
+  assert.equal(plan.model && plan.model.modelName, 'seedream-5.0-pro');
   let sent = null;
   const fetchImpl = async (url, init) => {
     if (String(url).includes('/v1/images/generations')) { sent = JSON.parse(init.body); return { ok: true, status: 202, text: async () => JSON.stringify({ id: 't1', status: 'running' }) }; }

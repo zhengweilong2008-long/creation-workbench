@@ -2976,6 +2976,7 @@ function planGeneration(store, node, kind, projectId) {
     } else {
       plan.platform = 'dola';
       plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId && m.provider === 'dola'))
+        || pickModel(models, (m) => m.provider === 'dola' && /5\.0.*pro/i.test(m.modelName || ''))
         || pickModel(models, (m) => m.provider === 'dola' && /seedream/i.test(m.modelName || ''))
         || { id: 'adhoc_dola_image', provider: 'dola', displayName: 'Dola Seedream（生图）', modelName: 'seedream-5.0-pro', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true };
       plan.provider = 'dola';
@@ -3406,6 +3407,7 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
     if (plan.platform === 'dola') {
       const refined = await refineDolaPrompt('image', plan, opts);
       const prompt = (plan.anchorPrefix ? plan.anchorPrefix + '\n' : '') + refined;
+      plan.sentPrompt = prompt;
       return dolaImage({
         fetchImpl, gatewayUrl: apiKey, prompt, ratio: plan.ratio, sessionKey: plan.sessionKey, modelName: model.modelName,
         idempotencyKey: plan.idempotencyKey, onMeta: (m) => { plan.gatewayMeta = m; },
@@ -3420,6 +3422,7 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
     if (plan.platform === 'dola') {
       const refined = await refineDolaPrompt('video', plan, opts);
       const prompt = (plan.anchorPrefix ? plan.anchorPrefix + '\n' : '') + refined;
+      plan.sentPrompt = prompt;
       const result = await dolaVideo({
         fetchImpl, gatewayUrl: apiKey, prompt, sessionKey: plan.sessionKey, modelName: model.modelName,
         idempotencyKey: plan.idempotencyKey, onMeta: (m) => { plan.gatewayMeta = m; },
@@ -3554,6 +3557,8 @@ function succeedJob(store, job, plan, result, accountId, opts) {
     if (plan.kind === 'image') {
       const c = parseContent(n);
       c.modelUsed = modelLabel;
+      c.modelRequested = plan.model ? (plan.model.modelName || '') : '';
+      c.sentPrompt = String(plan.sentPrompt || plan.prompt || '').slice(0, 2000);
       const freshJob = store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
       if (freshJob && freshJob.degradedFrom === 'dola') c.accountNotice = 'Dola 不可用，已降级到智谱免费生图';
       else delete c.accountNotice;
@@ -3562,6 +3567,8 @@ function succeedJob(store, job, plan, result, accountId, opts) {
     if (plan.kind === 'video') {
       const c = parseContent(n);
       c.modelUsed = modelLabel;
+      c.modelRequested = plan.model ? (plan.model.modelName || '') : '';
+      c.sentPrompt = String(plan.sentPrompt || plan.prompt || '').slice(0, 2000);
       const freshJob = store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
       if (freshJob && freshJob.attempts > 1) c.accountNotice = '已自动切换账号重试成功';
       else delete c.accountNotice;
