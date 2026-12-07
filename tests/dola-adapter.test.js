@@ -235,6 +235,7 @@ test('relay package: whole project state pressed into one package', () => {
   assert.ok(r.text.includes('剧情已推进'));
   assert.ok(r.text.includes('剑尖指向右侧'));
   assert.equal(r.keyframeUrls.length, 1);
+  assert.equal(r.latestVideo, '/api/outputs/v1.mp4', '接力包带最近一段视频文件');
   assert.equal(S.isRelayPrimed(store, 'p1', 'acc1', 'vid'), false);
   S.markRelayPrimed(store, 'p1', 'acc1', 'vid');
   assert.equal(S.isRelayPrimed(store, 'p1', 'acc1', 'vid'), true);

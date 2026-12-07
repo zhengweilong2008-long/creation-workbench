@@ -2316,7 +2316,9 @@ function buildRelayPackage(store, canvas, pid, currentNode) {
   const keyframeUrls = doneImages
     .filter((n) => parseContent(n).role !== 'anchor' && !/角色|锚点|定妆|场景/.test(n.title || ''))
     .slice(-3).map((n) => n.result).filter(Boolean);
-  return { text, keyframeUrls, imageCount: doneImages.length, videoCount: doneVideos.length };
+  // 视频层：最近一段已完成视频文件本身也要接过去（动作/运镜/画面质感靠它对齐，文字替代不了）
+  const latestVideo = doneVideos.length ? doneVideos[doneVideos.length - 1].result : null;
+  return { text, keyframeUrls, latestVideo, imageCount: doneImages.length, videoCount: doneVideos.length };
 }
 
 function relayPrimedKey(pid, accountId, chainKey) { return pid + '|' + accountId + '|' + chainKey; }
@@ -4186,8 +4188,17 @@ async function executeJobInner(store, jobId, opts) {
     const ownRefs = (Array.isArray(parseContent(node).referenceImages) ? parseContent(node).referenceImages : [])
       .map((u) => resolveProviderImageUrl(u, o)).filter(Boolean);
     // 接力关键帧层：项目已完成的关键帧图（换号接力时新账号靠这层对齐画面；同号时与上游去重）
-    plan.relayKeyframes = buildRelayPackage(store, canvas, pid, node).keyframeUrls
+    const relayPkg = buildRelayPackage(store, canvas, pid, node);
+    plan.relayKeyframes = relayPkg.keyframeUrls
       .map((u) => resolveProviderImageUrl(u, o)).filter(Boolean);
+    // 接力视频层：非直接续接时也把最近一段已完成视频接过去（附件1），尾帧随之
+    if (plan.kind === 'video' && !plan.continuationFrom && relayPkg.latestVideo && !plan.referenceVideo) {
+      plan.referenceVideo = await referenceVideoDataUrl(relayPkg.latestVideo, o);
+      if (plan.referenceVideo) {
+        plan.relayVideoAttached = true;
+        if (!plan.tailFrame) plan.tailFrame = await extractTailFrame(relayPkg.latestVideo, o).catch(() => null);
+      }
+    }
     const attachments = []; // {role, image?}，顺序即参考说明编号
     const droppedAtts = []; // 超 Dola 附件上限按优先序截断时丢弃的角色（日志注明丢了哪张）
     const pushAtt = (role, image) => {
@@ -4205,6 +4216,11 @@ async function executeJobInner(store, jobId, opts) {
       for (const a of anchorPairs) pushAtt(a.role, a.image);
       plan.restriction = CONTINUATION_RESTRICTION;
     } else if (plan.kind === 'video') {
+      if (plan.relayVideoAttached) {
+        attachments.push({ role: 'prevVideo', video: true });
+        pushAtt('tail', plan.tailFrame ? resolveProviderImageUrl(plan.tailFrame, o) : null);
+        if (!plan.restriction) plan.restriction = CONTINUATION_RESTRICTION;
+      }
       if (anchorPairs.length) pushAtt(anchorPairs[0].role, anchorPairs[0].image);
       pushAtt(plan.upstreamRole || 'keyframe', upstream);
       for (const r of ownRefs) pushAtt('userRef', r);
