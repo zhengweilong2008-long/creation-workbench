@@ -166,3 +166,54 @@ test('chainDownstream: storyboard completion does not auto-generate downstream i
   const chained2 = S.chainDownstream(store, { id: 'j_sb2', nodeId: 'sb1', projectId: null, chainId: 'root:sb1' }, null, opts(fetchImpl));
   assert.equal(chained2.length, 1, '显式流水线（运行全部）才接力生成');
 });
+
+test('storyboard-only wish end-to-end: downstream image stays ungenerated until explicit run', async () => {
+  const store = makeStore();
+  const counters = { qa: 0, decision: 0, image: 0 };
+  const fetchImpl = async (url, init) => {
+    const u = String(url);
+    if (u.includes('wb.test/chat/completions')) {
+      const body = JSON.parse(init.body);
+      const content = body.messages[0].content;
+      if (Array.isArray(content)) return chatReply(JSON.stringify({ pass: true, issues: [], fixPrompt: '' }));
+      if (String(content).includes('循环决策')) return chatReply(JSON.stringify({ done: true, summary: '分镜已分好' }));
+      if (String(content).includes('画布创作代理')) {
+        return chatReply(JSON.stringify({ actions: [
+          { type: 'createNode', nodeType: 'storyboard', ref: 'sb1', title: '分镜1', storyboard: { shotNumber: 1, description: '雨夜街道', durationSeconds: 5 } },
+          { type: 'createNode', nodeType: 'image', ref: 'img1', title: '镜头图1', prompt: '雨夜街道', platform: 'zhipu' },
+          { type: 'connectNodes', sourceRef: 'sb1', targetRef: 'img1' },
+          { type: 'triggerGeneration', nodeRef: 'sb1' },
+          { type: 'triggerGeneration', nodeRef: 'img1' },
+        ] }));
+      }
+      return chatReply('分镜文本已生成');
+    }
+    if (u.includes('/images/generations')) { counters.image++; return jsonResponse(200, { data: [{ url: 'http://img.test/a.png' }] }); }
+    if (u === 'http://img.test/a.png') {
+      const buf = Buffer.from([137, 80, 78, 71]);
+      return { ok: true, status: 200, headers: { get: () => 'image/png' }, arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+    }
+    return jsonResponse(404, { error: { message: 'unknown url ' + u } });
+  };
+  const wish = S.createWish(store, '帮我把这个剧本拆成分镜', 'auto', null);
+  const done = await S.planWish(store, wish.id, opts(fetchImpl));
+  assert.equal(done.status, 'completed');
+  const canvas = S.loadCanvasOf(store);
+  const img = canvas.nodes.find((n) => n.nodeType === 'image');
+  assert.ok(img, '图片节点已排好');
+  assert.equal(img.status, 'idle', '分镜建好后下游图片保持未生成');
+  assert.equal(img.result, null);
+  assert.equal(counters.image, 0, '没有花任何生图调用');
+  const jobs = store.load('jobs', S.seedJobs()).jobs;
+  assert.equal(jobs.filter((j) => j.nodeId === img.id).length, 0, '下游没有生成任务');
+  // 用户明确运行全部后才生成
+  const started = S.dispatchProject(store, null, opts(fetchImpl));
+  assert.ok(started.length >= 1, '运行全部显式触发后才派发');
+  for (let i = 0; i < 50; i++) {
+    const n = S.loadCanvasOf(store).nodes.find((x) => x.id === img.id);
+    if (n.status === 'success') break;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(S.loadCanvasOf(store).nodes.find((x) => x.id === img.id).status, 'success');
+  assert.equal(counters.image, 1);
+});
