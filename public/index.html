@@ -2474,6 +2474,13 @@ function setSegmentOrder(state, nodeId, ids) {
 }
 function generateNode(state, nodeId, onTick) {
   snapshot(state);
+  // 结果回传：任务终态后重拉画布，失败重试 3 次（链路抖动时不让节点停留在旧状态假装没生成）
+  function reloadWithRetry(tries) {
+    return reloadCanvas(state).catch(function () {
+      if (tries > 1) return new Promise(function (r) { setTimeout(r, 600); }).then(function () { return reloadWithRetry(tries - 1); });
+      return null;
+    });
+  }
   return state.api.generate(nodeId).then(function (res) {
     var jobId = res.jobId;
     var startedAt = Date.now();
@@ -2487,7 +2494,7 @@ function generateNode(state, nodeId, onTick) {
           lastJob = job;
           if (onTick) onTick(job);
           if (job.status === 'success' || job.status === 'failed' || (job.status === 'queued' && job.reason)) {
-            reloadCanvas(state).then(function () {
+            reloadWithRetry(3).then(function () {
               if (job.status === 'success') {
                 var node = findNode(state, nodeId);
                 if (node && isMerge(node)) {
@@ -2500,7 +2507,7 @@ function generateNode(state, nodeId, onTick) {
             return;
           }
           if (Date.now() - startedAt > 10 * 60 * 1000) {
-            reloadCanvas(state).then(function () {
+            reloadWithRetry(3).then(function () {
               if (lastJob) lastJob.timedOut = true;
               resolve(lastJob);
             });
@@ -2510,7 +2517,7 @@ function generateNode(state, nodeId, onTick) {
         }).catch(function () {
           failures += 1;
           if (failures > 8 || Date.now() - startedAt > 10 * 60 * 1000) {
-            reloadCanvas(state).then(function () {
+            reloadWithRetry(3).then(function () {
               if (lastJob) lastJob.timedOut = true;
               resolve(lastJob);
             });
@@ -4507,14 +4514,16 @@ function nodeBodyHTML(n) {
     statusHTML = '<div class="node-status">' + esc(n.error || '生成失败，点开节点重试') + '</div>';
   }
   var src = n.result ? DS.mediaUrl(n.result) : '';
+  var modelMeta = (n.status === 'success' && c.modelUsed && (kind === 'image' || kind === 'video'))
+    ? '<div class="node-status">模型：' + esc(c.modelUsed) + '</div>' : '';
   if (kind === 'video' || kind === 'merge' || kind === 'upload-video') {
     var inner = n.result ? '<video muted playsinline preload="metadata" src="' + src + '"></video>' : ic('play');
     var mergeMeta = kind === 'merge' ? '<div class="node-status">' + (c.totalDuration ? '共 ' + esc(c.segmentCount || '') + ' 段 · 总时长 ' + esc(c.totalDuration) + ' 秒' : '连上游视频后点开合成') + '</div>' : '';
-    return '<div class="node-media">' + inner + '</div>' + (statusHTML || mergeMeta);
+    return '<div class="node-media">' + inner + '</div>' + (statusHTML || mergeMeta || modelMeta);
   }
   if (kind === 'image' || kind === 'upload-image') {
     var inner2 = n.result ? '<img draggable="false" src="' + src + '" alt="">' : ic('image');
-    return '<div class="node-media">' + inner2 + '</div>' + statusHTML;
+    return '<div class="node-media">' + inner2 + '</div>' + (statusHTML || modelMeta);
   }
   if (kind === 'audio' || kind === 'upload-audio') {
     var durTxt = n.durationSec || c.durationSec || c.durationSeconds;
@@ -5573,20 +5582,54 @@ function probeVideoDuration(dataUrl) {
     v.src = dataUrl;
   });
 }
+// 图片上传前压缩：手机原图 3-12MB 直接 base64 会撞服务端上限。最长边 2048、JPEG 0.85 转码；
+// HEIC/HEIF 或解码失败给明确提示（服务端另有同名拦截做兜底）。
+function compressImageFile(file) {
+  return new Promise(function (resolve, reject) {
+    var url = URL.createObjectURL(file);
+    var img = new Image();
+    img.onload = function () {
+      URL.revokeObjectURL(url);
+      try {
+        var scale = Math.min(1, 2048 / Math.max(img.naturalWidth, img.naturalHeight));
+        var w = Math.max(1, Math.round(img.naturalWidth * scale));
+        var h = Math.max(1, Math.round(img.naturalHeight * scale));
+        var cv = document.createElement('canvas');
+        cv.width = w; cv.height = h;
+        cv.getContext('2d').drawImage(img, 0, 0, w, h);
+        resolve(cv.toDataURL('image/jpeg', 0.85));
+      } catch (e) { reject(e); }
+    };
+    img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('decode-failed')); };
+    img.src = url;
+  });
+}
 function readPickedFile(file, done) {
   if (!file) return;
-  if (file.size > DS.LIB_MAX_BYTES) { toast('文件太大了，上限 8MB'); return; }
-  var kind = file.type.indexOf('video') === 0 ? 'video' : file.type.indexOf('audio') === 0 ? 'audio' : 'image';
-  var reader = new FileReader();
-  reader.onload = function () {
-    var name = file.name.replace(/\.[^.]+$/, '').slice(0, 24) || '上传素材';
-    var durPromise = kind === 'video' ? probeVideoDuration(reader.result) : Promise.resolve(null);
+  var isHeic = /heic|heif/i.test(file.type || '') || /\.(heic|heif)$/i.test(file.name || '');
+  var kind = (file.type || '').indexOf('video') === 0 ? 'video' : (file.type || '').indexOf('audio') === 0 ? 'audio' : 'image';
+  if (kind !== 'image' && file.size > DS.LIB_MAX_BYTES) { toast('文件太大了，上限 8MB'); return; }
+  var name = file.name.replace(/\.[^.]+$/, '').slice(0, 24) || '上传素材';
+  var upload = function (dataUrl, filename) {
+    if (dataUrl.length > 12 * 1024 * 1024) { toast('压缩后仍过大（上限约 8MB），请换一张小图'); return; }
+    var durPromise = kind === 'video' ? probeVideoDuration(dataUrl) : Promise.resolve(null);
     durPromise.then(function (dur) {
-      return DS.uploadMedia(LS, file.name, reader.result).then(function (res) {
-        done(kind, res.url, name, { filename: res.filename || file.name, size: res.size || file.size, durationSeconds: dur });
+      return DS.uploadMedia(LS, filename, dataUrl).then(function (res) {
+        done(kind, res.url, name, { filename: res.filename || filename, size: res.size || file.size, durationSeconds: dur });
       });
     }).catch(errToast);
   };
+  if (kind === 'image' && (file.size > 1.5 * 1024 * 1024 || isHeic || !file.type)) {
+    compressImageFile(file).then(function (dataUrl) {
+      upload(dataUrl, file.name.replace(/\.[^.]+$/, '') + '.jpg');
+    }).catch(function () {
+      toast(isHeic ? 'HEIC 照片浏览器打不开：请在相册转成 JPG（或截图）后再上传' : '这张图片读不出来，请换一张 JPG/PNG 再试');
+    });
+    return;
+  }
+  var reader = new FileReader();
+  reader.onload = function () { upload(reader.result, file.name); };
+  reader.onerror = function () { toast('文件读取失败，请重试'); };
   reader.readAsDataURL(file);
 }
 $('uploadInput').addEventListener('change', function (e) {
@@ -5879,12 +5922,36 @@ function pinnedAccountOf(nodeId) {
   }
   return null;
 }
-function modelPillLabel(n) {
-  var pin = pinnedAccountOf(n.id);
-  if (pin) return '固定 · ' + pin.name;
+function prettyModelName(modelName) {
+  var s = String(modelName || '');
+  if (/seedream-5\.0-pro/i.test(s)) return 'Seedream 5.0 Pro';
+  if (/seedream-4\.5/i.test(s)) return 'Seedream 4.5';
+  if (/seedance/i.test(s)) return 'Seedance ' + s.replace(/^seedance-/i, '').replace(/-/g, ' ');
+  return s;
+}
+function effectiveModelOf(n) {
   var c = MC.parseContent(n);
   var m = models.find(function (x) { return x.id === c.modelId; });
-  if (m) return m.displayName;
+  if (m) return { model: m, isDefault: false };
+  var kind = DS.kindOfNode(n);
+  var plat = c.platform || '';
+  var pick = null;
+  if (kind === 'image') {
+    pick = models.find(function (x) { return x.enabled !== false && x.provider === 'dola' && /seedream/i.test(x.modelName || ''); })
+      || models.find(function (x) { return x.enabled !== false && x.provider === plat; });
+  } else if (kind === 'video') {
+    pick = models.find(function (x) { return x.enabled !== false && x.provider === 'dola' && /seedance/i.test(x.modelName || ''); });
+  }
+  return pick ? { model: pick, isDefault: true } : null;
+}
+function modelPillLabel(n) {
+  var pin = pinnedAccountOf(n.id);
+  var c = MC.parseContent(n);
+  var eff = effectiveModelOf(n);
+  var modelPart = eff ? prettyModelName(eff.model.modelName) + (eff.isDefault ? '（默认）' : '') : null;
+  if (c.modelUsed) modelPart = '实际 ' + c.modelUsed;
+  if (pin) return '固定 · ' + pin.name + (modelPart ? ' · ' + modelPart : '');
+  if (eff) return eff.model.displayName.replace(/（生图）|（生视频）/g, '') + (eff.isDefault ? '（默认）' : '') + (c.modelUsed ? ' · 实际 ' + c.modelUsed : '');
   var plat = { zhipu: '智谱', deepseek: 'DeepSeek', doubao: '豆包', dola: 'Dola', muse: 'Muse', dreamina: '即梦' }[c.platform] || c.platform || '自动调度';
   return plat + ' · 自动调度';
 }
@@ -6409,6 +6476,8 @@ function submitPromptCard(nodeId) {
   }).catch(errToast);
 }
 function runGeneration(nodeId) {
+  // 防重复提交：该节点已在生成中时直接提示，不再发第二次请求（服务端幂等键做第二道闸）
+  if (jobProgress[nodeId]) { toast('正在生成中，请等这一条完成（重复点击不会重复生成）'); return; }
   jobProgress[nodeId] = { pct: 6, label: '生成中' };
   renderCanvas();
   DS.generateNode(S, nodeId, function (job) {
@@ -7394,7 +7463,7 @@ function renderMine() {
       '<div class="mine-sec"><h3>账号池</h3><div class="sec-note">点一行看详情和编辑，开关控制调度是否派它。</div><div class="list-card" id="accList">' +
       accounts.map(function (a) {
         var cool = a.cooldownUntil && new Date(a.cooldownUntil).getTime() > Date.now();
-        return '<div class="list-row tap" data-acc-open="' + a.id + '"><div class="grow"><div class="t1">' + esc(a.name) + '</div><div class="t2">' + esc(a.platform) + (a.region ? ' · ' + esc(a.region) : '') + ' · 额度 ' + (a.quotaRemaining == null ? '不限' : a.quotaRemaining) + (cool ? ' · 冷却中' : '') + (a.hasCredential ? '' : ' · 未配凭据') + '</div></div>' + switchHTML(a.enabled !== false, 'data-acc-toggle="' + a.id + '"') + '</div>';
+        return '<div class="list-row tap" data-acc-open="' + a.id + '"><div class="grow"><div class="t1">' + esc(a.name) + '</div><div class="t2">' + esc(a.platform) + (a.region ? ' · ' + esc(a.region) : '') + ' · 额度 ' + (a.quotaRemaining == null ? '不限' : a.quotaRemaining) + (a.dolaQuota ? ' · 今日图 ' + a.dolaQuota.imageUsed + '/' + a.dolaQuota.imageLimit + ' 视频 ' + a.dolaQuota.videoUsed + '/' + a.dolaQuota.videoLimit : '') + (cool ? ' · 冷却中' : '') + (a.hasCredential ? '' : ' · 未配凭据') + '</div></div>' + switchHTML(a.enabled !== false, 'data-acc-toggle="' + a.id + '"') + '</div>';
       }).join('') + '</div><div style="height:10px"></div><button class="btn block" id="addAccBtn">添加账号</button></div>' +
       '<div class="mine-sec"><h3>模型</h3><div class="sec-note">按文本 / 图片 / 视频 / 音频在节点里选，开关控制是否可选。</div><div class="list-card">' +
       models.map(function (m) {

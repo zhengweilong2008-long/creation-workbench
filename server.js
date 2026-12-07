@@ -870,6 +870,7 @@ function maskAccount(account, env) {
     out[k] = account[k];
   }
   out.hasCredential = !!(account.credentialRef && e[account.credentialRef]);
+  if (account.platform === 'dola') out.dolaQuota = dolaQuotaSummary(account, Date.now(), e);
   return out;
 }
 
@@ -1984,7 +1985,7 @@ function pinnedCheck(account, platform, taskRegion, nowMs) {
   return { ok: true };
 }
 
-function recordAttempt(store, accountId, success, nowMs, errKind) {
+function recordAttempt(store, accountId, success, nowMs, errKind, noCooldown) {
   const data = store.load('accounts', seedAccounts());
   const account = data.accounts.find((a) => a.id === accountId);
   if (!account) return;
@@ -2003,7 +2004,8 @@ function recordAttempt(store, accountId, success, nowMs, errKind) {
     }
   } else {
     account.failureCount += 1;
-    if (errKind) account.cooldownUntil = cooldownUntilFor(errKind, account, nowMs);
+    // 内容审核/版权类失败是提示词问题不是账号问题，不冷却账号（否则手动重试被冷却挡住）
+    if (errKind && !noCooldown) account.cooldownUntil = cooldownUntilFor(errKind, account, nowMs);
     if (errKind === 'quota') {
       account.quotaRemaining = 0;
       // 写明恢复时间：冷却到期后额度自动恢复，不再永久卡 0（2026-12-07 guava 实证：智谱账号被一次 TTS 429 永久杀死）
@@ -2114,7 +2116,7 @@ function dolaDisabled(env) {
 // 无分镜关联的视频续接链按续接根视频归链；其余独立节点自成一条链。
 function chainKeyForNode(canvas, node) {
   if (!node) return 'node:unknown';
-  const sbKey = (sb) => 'sb:' + ((sb.content && (sb.content.shotGroupId || sb.content.groupId)) || sb.id);
+  const sbKey = (sb) => { const c = parseContent(sb); return 'sb:' + ((c && (c.shotGroupId || c.groupId)) || sb.id); };
   if (node.nodeType === 'storyboard') return sbKey(node);
   const nodes = canvas.nodes || [];
   const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -2125,7 +2127,7 @@ function chainKeyForNode(canvas, node) {
     adj.get(e.source).push(e.target);
     adj.get(e.target).push(e.source);
   }
-  const walkTypes = new Set(['storyboard', 'video', 'image', 'upload-image', 'compose']);
+  const walkTypes = new Set(['storyboard', 'video', 'image', 'upload', 'compose']);
   const seen = new Set([node.id]);
   const queue = [node.id];
   while (queue.length) {
@@ -2183,19 +2185,19 @@ function setChainPin(store, pid, chainKey, accountId) {
 // 风格锁定提示词（content.role='style' 或标题含 风格 的文本节点）、剧本设定摘要（项目名+分镜描述拼接）。
 function buildAnchorPack(store, canvas, pid) {
   const nodes = canvas.nodes || [];
-  const refs = nodes.filter((n) => (n.nodeType === 'image' || n.nodeType === 'upload-image')
-    && ((n.content && n.content.role === 'anchor') || /角色|锚点|定妆/.test(n.title || '')));
+  const refs = nodes.filter((n) => nodeMediaType(n) === 'image'
+    && ((parseContent(n).role === 'anchor') || /角色|锚点|定妆/.test(n.title || '')));
   const styleNodes = nodes.filter((n) => n.nodeType === 'text'
-    && ((n.content && n.content.role === 'style') || /风格/.test(n.title || '')));
+    && ((parseContent(n).role === 'style') || /风格/.test(n.title || '')));
   const style = styleNodes.map((n) => (n.result || n.prompt || '').trim()).filter(Boolean).join('；').slice(0, 600);
   const pdata = store.load('projects', seedProjects());
   const project = (pdata.projects || []).find((x) => x.id === pid);
   const shots = nodes.filter((n) => n.nodeType === 'storyboard')
-    .map((n) => ((n.content && (n.content.description || n.content.shotDescription)) || n.prompt || '').trim())
+    .map((n) => { const c = parseContent(n); return ((c && (c.description || c.shotDescription)) || n.prompt || '').trim(); })
     .filter(Boolean);
   const summary = ((project ? project.name : '') + ' ' + shots.join('；')).trim().slice(0, 800);
-  const refUrls = refs.map((n) => (n.nodeType === 'upload-image'
-    ? (n.content && n.content.dataUrl) || n.result
+  const refUrls = refs.map((n) => (n.nodeType === 'upload'
+    ? (parseContent(n).dataUrl) || n.result
     : n.result)).filter(Boolean);
   return {
     refNodeIds: refs.map((n) => n.id),
@@ -2468,7 +2470,8 @@ async function refineDolaPrompt(kind, plan, opts) {
 async function dolaGenerate(kind, opts) {
   const fetchImpl = opts.fetchImpl || fetch;
   const gateway = String(opts.gatewayUrl || DOLA_GATEWAY_DEFAULT).replace(/\/$/, '');
-  const body = { prompt: opts.prompt };
+  // 生图回传时多加一句"只生成一张"：Dola 默认批量出 4 张变体，指令压住张数；用户提示词原文不动，指令另起一句
+  const body = { prompt: kind === 'image' ? String(opts.prompt || '') + '\n只生成一张图片，不要生成多张变体。' : opts.prompt };
   if (opts.sessionKey) body.session_key = String(opts.sessionKey);
   if (opts.modelName) body.model = String(opts.modelName);
   if (opts.idempotencyKey) body.idempotency_key = String(opts.idempotencyKey);
@@ -2544,8 +2547,8 @@ async function dolaGenerate(kind, opts) {
     if (task && task.status === 'fail') {
       const code = String(task.error || '未知错误');
       if (/daily-limit|usage limit/i.test(code)) throw new ProviderError('Dola 今日免费生成额度已用完（池账号每日免费额度，明日重置或换账号）', 429, 'quota');
-      if (/copyright/i.test(code)) throw new ProviderError('Dola 生成被版权拦截（生成音频触发）：提示词加无音乐无配音或换参考图重试', 200, 'provider');
-      if (/content-refused/i.test(code)) throw new ProviderError('Dola 内容审核拒绝该提示词/参考图：换提示词或参考图重试', 400, 'provider');
+      if (/copyright/i.test(code)) { const e = new ProviderError('Dola 生成被版权拦截（生成音频触发）：提示词加无音乐无配音或换参考图重试', 200, 'provider'); e.noCooldown = true; throw e; }
+      if (/content-refused/i.test(code)) { const e = new ProviderError('Dola 内容审核拒绝该提示词/参考图：换提示词或参考图重试', 400, 'provider'); e.noCooldown = true; throw e; }
       if (/no-ack/i.test(code)) {
         const err = new ProviderError('Dola 提交未确认（Dola 可能已开始生成），已停止自动重试防重复烧额度：稍后看 Dola 会话，确认没生成再手动重试', 0, 'transient');
         err.ambiguousSubmit = true;
@@ -2879,6 +2882,9 @@ function planGeneration(store, node, kind, projectId) {
     visionImage: null, continuationFrom: null, compose: null,
     voice: content.voice || 'tongtong',
   };
+  // 提示词里明说比例（如 9:16）时以提示词为准，盖掉节点默认比例，避免 9:16 词+4:3 设置打架
+  const promptRatio = String(node.prompt || '').match(/\b(16:9|9:16|1:1|4:3|3:4|21:9)\b/);
+  if (promptRatio) plan.ratio = promptRatio[1];
   if (kind === 'text' || kind === 'model') {
     // 看图分支：上游有图片时走视觉模型。2026-12-05 实测排序：WorkBuddy GLM-5.3-Flash（质量最好、0.01分/次）
     // → 百灵 Ling-3.2-Flash → 智谱 GLM-4V 兜底；无视觉模型可用时 executeJob 兜底纯文本
@@ -3626,7 +3632,7 @@ async function attemptSequence(store, job, plan, pinnedId, opts, isDegrade) {
       return { ok: true, result, accountId: account.id };
     } catch (err) {
       const kind = classifyError(err);
-      recordAttempt(store, account.id, false, opts.nowMs === undefined ? Date.now() : opts.nowMs, kind);
+      recordAttempt(store, account.id, false, opts.nowMs === undefined ? Date.now() : opts.nowMs, kind, !!err.noCooldown);
       if (plan.platform === 'dola' && kind === 'quota') {
         markDolaQuotaExhausted(store, account.id, plan.kind, opts.nowMs === undefined ? Date.now() : opts.nowMs, opts.env);
       }
@@ -3873,6 +3879,8 @@ function dispatchProject(store, projectId, opts) {
   for (const n of canvas.nodes || []) {
     if (!GENERATABLE.includes(n.nodeType)) continue;
     if (n.status === 'running' || busy.has(n.id)) continue;
+    // 已有成功结果的段不重跑（运行全部只补未完成/失败段，防整本重生烧额度）；上游重生后下游由 chainDownstream 接力
+    if (n.status === 'success' && n.result) continue;
     const ups = upstreamNodes(canvas, n.id);
     const rootsReady = ups.every((u) => u.status === 'success' || (u.nodeType === 'upload' && !!u.result) || u.nodeType === 'account' || u.nodeType === 'storyboard');
     if (!rootsReady) continue;
@@ -3882,6 +3890,7 @@ function dispatchProject(store, projectId, opts) {
     }
     try {
       const job = createJob(store, n.id, null, pid, { chainId: 'root:' + n.id, chainAccountId: null, autoChainedFrom: null });
+      if (job._deduped) continue; // 同键任务已在跑，不重复派发
       started.push(job.id);
       setImmediate(() => {
         executeJob(store, job.id, opts || {}).catch((e) => {

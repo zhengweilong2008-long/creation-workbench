@@ -99,6 +99,21 @@ test('chain affinity: selectCandidates prefers chain account via rules override'
   assert.equal(picked[0].id, 'a2', '亲和账号排第一（即使调用次数更多）');
 });
 
+test('prompt ratio wins over node default; image prompt carries single-image instruction', async () => {
+  const canvas = { nodes: [node('i1', 'image', { prompt: '9:16竖屏参考图，蓝衣少女', ratio: '4:3' })], edges: [], groups: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {} };
+  const store = makeStore(canvas);
+  const plan = S.planGeneration(store, canvas.nodes[0], 'image', null);
+  assert.equal(plan.ratio, '9:16');
+  let sent = null;
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes('/v1/images/generations')) { sent = JSON.parse(init.body); return { ok: true, status: 202, text: async () => JSON.stringify({ id: 't1', status: 'running' }) }; }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ id: 't1', status: 'fail', error: 'mock' }) };
+  };
+  await S.dolaGenerate('image', { prompt: '蓝衣少女', ratio: '9:16', fetchImpl }).catch(() => {});
+  assert.ok(sent && sent.prompt.includes('只生成一张图片'));
+  assert.equal(sent.ratio, '9:16');
+});
+
 test('dispatchProject: independent roots start in parallel, downstream waits', async () => {
   const canvas = {
     nodes: [
