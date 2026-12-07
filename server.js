@@ -2433,6 +2433,19 @@ async function zhipuImage(opts) {
   });
   const url = json && json.data && json.data[0] && json.data[0].url;
   if (!url) throw new ProviderError('智谱生图未返回图片链接', 200, 'provider');
+  // 远程图落盘到 outputs（远程链接会过期且带水印域名，节点结果不能只存外链）；下载失败才退回外链
+  try {
+    const f = opts.fetchImpl || fetch;
+    const r = await f(url);
+    if (r && r.ok) {
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (buf.length) {
+        const ct = (r.headers && r.headers.get && r.headers.get('content-type')) || '';
+        const ext = ct.includes('jpeg') || /\.jpe?g(\?|$)/i.test(url) ? 'jpg' : ct.includes('webp') ? 'webp' : 'png';
+        return outputUrl(saveOutputBuffer(opts, 'zhipu-image', ext, buf));
+      }
+    }
+  } catch (e) { /* 下载失败退回外链，节点仍可用 */ }
   return url;
 }
 
@@ -3416,7 +3429,7 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
       });
     }
     if (plan.platform !== 'zhipu') throw new ProviderError('该平台生图暂未接入真实生成', 0, 'provider');
-    return zhipuImage({ fetchImpl, baseUrl: model.baseUrl, modelName: model.modelName, apiKey, prompt: plan.prompt });
+    return zhipuImage({ fetchImpl, baseUrl: model.baseUrl, modelName: model.modelName, apiKey, prompt: plan.prompt, outputsDir: opts.outputsDir });
   }
   if (plan.kind === 'video') {
     if (plan.platform === 'dola') {
