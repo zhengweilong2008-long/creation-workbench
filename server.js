@@ -258,7 +258,7 @@ function seedAccounts() {
 function seedModels() {
   return {
     models: [
-      { id: 'm_seed_dola_image', provider: 'dola', displayName: 'Dola Seedream（生图）', modelName: 'seedream-4.5', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true },
+      { id: 'm_seed_dola_image', provider: 'dola', displayName: 'Dola Seedream（生图）', modelName: 'seedream-5.0-pro', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true },
       { id: 'm_seed_dola_video', provider: 'dola', displayName: 'Dola Seedance 2.0（生视频）', modelName: 'seedance-2.0-fast', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true },
       { id: 'm_seed_deepseek', provider: 'deepseek', displayName: 'DeepSeek Flash', modelName: 'deepseek-flash', baseUrl: 'https://api.deepseek.com', credentialRef: 'DEEPSEEK_API_KEY', enabled: true },
       { id: 'm_seed_zhipu_image', provider: 'zhipu', displayName: '智谱 CogView-3-Flash（生图）', modelName: 'cogview-3-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
@@ -1960,6 +1960,127 @@ function recordAttempt(store, accountId, success, nowMs, errKind) {
 }
 
 // ---------------------------------------------------------------------------
+// 统一调度器 v3：账号串行锁+间隔、跨平台路由链、链式账号亲和、下游自动接力
+// 规则（用户定）：一个账号一次只跑一个任务、任务间隔 10 秒；失败换号整任务重跑；
+// 同一条生成链（一个剧本）优先固定同一账号保一致性，额度/健康不允许才换号；
+// 上游成功后下游自动排队接力，不再靠人逐个点。
+// ---------------------------------------------------------------------------
+const accountLocks = new Map(); // accountId -> { tail: Promise, lastEndAt: number, running: boolean }
+
+function accountGapMs(opts) {
+  if (opts && opts.accountGapMs !== undefined) return opts.accountGapMs;
+  const env = (opts && opts.env) || process.env;
+  const v = Number(env.SCHEDULER_ACCOUNT_GAP_MS);
+  return Number.isFinite(v) && v >= 0 ? v : 10000;
+}
+
+async function withAccountLock(accountId, opts, fn) {
+  const gap = accountGapMs(opts);
+  const sleep = (opts && opts.sleep) || defaultSleep;
+  let entry = accountLocks.get(accountId);
+  if (!entry) { entry = { tail: Promise.resolve(), lastEndAt: 0, running: false }; accountLocks.set(accountId, entry); }
+  const run = entry.tail.then(async () => {
+    const wait = entry.lastEndAt ? entry.lastEndAt + gap - Date.now() : 0;
+    if (wait > 0) await sleep(wait);
+    entry.running = true;
+    try { return await fn(); } finally { entry.running = false; entry.lastEndAt = Date.now(); }
+  });
+  entry.tail = run.catch(() => {});
+  return run;
+}
+
+// 跨平台路由链：主平台全灭（无可用账号/无密钥/调用失败）时按链降级；视频只走 Dola（用户定，不降级）
+const ROUTES = {
+  text: ['workbuddy', 'deepseek', 'zhipu'],
+  vision: ['workbuddy', 'antling', 'zhipu'],
+  image: ['dola', 'zhipu'],
+  video: ['dola'],
+  audio: ['zhipu'],
+  compress: ['workbuddy', 'deepseek', 'zhipu'],
+  model: ['workbuddy', 'deepseek', 'zhipu'],
+};
+
+function routeChainFor(plan) {
+  if ((plan.kind === 'text' || plan.kind === 'model') && plan.visionImage) return ROUTES.vision.slice();
+  return (ROUTES[plan.kind] || [plan.platform]).slice();
+}
+
+// 为路由链上的某个平台重建计划（换平台+换模型，提示词/参考图/时长不变）
+function planForPlatform(store, plan, platform) {
+  const modelsData = store.load('models', seedModels());
+  const models = modelsData.models;
+  const next = Object.assign({}, plan, { platform, provider: platform === 'other' ? plan.provider : platform });
+  if (plan.kind === 'image') {
+    if (platform === 'dola') {
+      next.model = pickModel(models, (m) => m.provider === 'dola' && /seedream/i.test(m.modelName || ''))
+        || { id: 'adhoc_dola_image', provider: 'dola', displayName: 'Dola Seedream（生图）', modelName: 'seedream-5.0-pro', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true };
+    } else if (platform === 'zhipu') {
+      next.model = pickModel(models, (m) => m.provider === 'zhipu' && /cogview/i.test(m.modelName || ''))
+        || { id: 'adhoc_cogview', provider: 'zhipu', displayName: '智谱 CogView-3-Flash（生图）', modelName: 'cogview-3-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true };
+    }
+    return next;
+  }
+  if (plan.visionImage) {
+    if (platform === 'workbuddy') next.model = pickModel(models, (m) => m.provider === 'workbuddy' && /glm-5\.3-flash/i.test(m.modelName || ''));
+    else if (platform === 'antling') next.model = pickModel(models, (m) => m.provider === 'antling' && /ling-3\.2/i.test(m.modelName || ''));
+    else if (platform === 'zhipu') next.model = pickModel(models, (m) => m.provider === 'zhipu' && /glm-4v/i.test(m.modelName || ''))
+      || { id: 'adhoc_glm4v', provider: 'zhipu', displayName: '智谱 GLM-4V-Flash（看图）', modelName: 'glm-4v-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true };
+    next.provider = next.model ? next.model.provider : platform;
+    return next;
+  }
+  // 纯文本类
+  if (platform === 'workbuddy') next.model = pickModel(models, (m) => m.provider === 'workbuddy' && /deepseek/i.test(m.modelName || ''));
+  else if (platform === 'deepseek') next.model = pickModel(models, (m) => m.provider === 'deepseek');
+  else if (platform === 'zhipu') next.model = pickModel(models, (m) => m.provider === 'zhipu' && /glm-4-flash/i.test(m.modelName || '') && !/glm-4v/i.test(m.modelName || ''))
+    || { id: 'adhoc_glm4flash', provider: 'zhipu', displayName: '智谱 GLM-4-Flash（文本）', modelName: 'glm-4-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true };
+  next.provider = next.model ? next.model.provider : platform;
+  return next;
+}
+
+// 下游自动接力：上游成功后，下游节点全部上游就绪则自动建任务排队（同一条链、同一账号亲和）
+function downstreamNodes(canvas, nodeId) {
+  const ids = (canvas.edges || []).filter((e) => e.source === nodeId).map((e) => e.target);
+  return (canvas.nodes || []).filter((n) => ids.includes(n.id));
+}
+
+function upstreamReady(canvas, node) {
+  const ups = upstreamNodes(canvas, node.id);
+  if (!ups.length) return false;
+  return ups.every((n) => n.status === 'success' || (n.nodeType === 'upload' && !!n.result) || n.nodeType === 'account' || n.nodeType === 'storyboard');
+}
+
+function chainDownstream(store, job, accountId, opts) {
+  const pid = resolveProjectId(store, job.projectId);
+  const canvas = loadCanvasOf(store, pid);
+  const chained = [];
+  for (const down of downstreamNodes(canvas, job.nodeId)) {
+    if (!GENERATABLE.includes(down.nodeType)) continue;
+    if (down.status === 'running') continue;
+    if (!upstreamReady(canvas, down)) continue;
+    const jobsData = store.load('jobs', seedJobs());
+    if (jobsData.jobs.some((j) => j.nodeId === down.id && j.projectId === pid && ['queued', 'running'].includes(j.status))) continue;
+    if (down.nodeType === 'compose') {
+      const seg = collectComposeSegments(canvas, down);
+      if (!seg.segments.length || seg.missing.length) continue;
+    }
+    try {
+      const next = createJob(store, down.id, null, pid, {
+        chainId: job.chainId || job.id,
+        chainAccountId: accountId || job.chainAccountId || null,
+        autoChainedFrom: job.nodeId,
+      });
+      chained.push(next.id);
+      setImmediate(() => {
+        executeJob(store, next.id, opts).catch((e) => {
+          try { failJob(store, next, '生成执行异常：' + e.message); } catch (e2) { /* 忽略 */ }
+        });
+      });
+    } catch (e) { /* 下游连线不合法等：跳过，不阻断上游成功 */ }
+  }
+  return chained;
+}
+
+// ---------------------------------------------------------------------------
 // 供应商适配器（服务端调用；密钥只从环境变量读）
 // ---------------------------------------------------------------------------
 function defaultSleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
@@ -2090,6 +2211,8 @@ async function dolaGenerate(kind, opts) {
   const fetchImpl = opts.fetchImpl || fetch;
   const gateway = String(opts.gatewayUrl || DOLA_GATEWAY_DEFAULT).replace(/\/$/, '');
   const body = { prompt: opts.prompt };
+  if (opts.sessionKey) body.session_key = String(opts.sessionKey);
+  if (opts.modelName) body.model = String(opts.modelName);
   if (kind === 'image' && opts.ratio) body.ratio = opts.ratio;
   if (opts.referenceImage) {
     if (String(opts.referenceImage).startsWith('data:image')) body.ref_image_data_url = opts.referenceImage;
@@ -2507,7 +2630,7 @@ function planGeneration(store, node, kind, projectId) {
       plan.platform = 'dola';
       plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId && m.provider === 'dola'))
         || pickModel(models, (m) => m.provider === 'dola' && /seedream/i.test(m.modelName || ''))
-        || { id: 'adhoc_dola_image', provider: 'dola', displayName: 'Dola Seedream（生图）', modelName: 'seedream-4.5', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true };
+        || { id: 'adhoc_dola_image', provider: 'dola', displayName: 'Dola Seedream（生图）', modelName: 'seedream-5.0-pro', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true };
       plan.provider = 'dola';
     }
     plan.prompt = node.prompt || upstreamText(canvas, node.id);
@@ -2830,7 +2953,7 @@ async function extractTailFrame(source, opts) {
   }
 }
 
-function createJob(store, nodeId, kindOverride, projectId) {
+function createJob(store, nodeId, kindOverride, projectId, chainOpts) {
   const pid = resolveProjectId(store, projectId);
   const canvas = loadCanvasOf(store, pid);
   const node = findNode(canvas, nodeId);
@@ -2848,6 +2971,9 @@ function createJob(store, nodeId, kindOverride, projectId) {
     status: 'queued', progress: 0, attempts: 0, accountIdsTried: [],
     accountId: null, attemptLog: [], result: null, error: null,
     reason: null, degradedFrom: null, createdAt: nowIso(), updatedAt: nowIso(),
+    chainId: (chainOpts && chainOpts.chainId) || null,
+    chainAccountId: (chainOpts && chainOpts.chainAccountId) || null,
+    autoChainedFrom: (chainOpts && chainOpts.autoChainedFrom) || null,
   };
   data.jobs.push(job);
   store.save('jobs', data);
@@ -2878,7 +3004,7 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
     if (plan.platform === 'dola') {
       const prompt = await refineDolaPrompt('image', plan, opts);
       return dolaImage({
-        fetchImpl, gatewayUrl: apiKey, prompt, ratio: plan.ratio,
+        fetchImpl, gatewayUrl: apiKey, prompt, ratio: plan.ratio, sessionKey: plan.sessionKey, modelName: model.modelName,
         referenceImage: plan.referenceImage, outputsDir: opts.outputsDir,
         pollMs: opts.pollMs, deadlineMs: opts.deadlineMs, sleep: opts.sleep, onProgress,
       });
@@ -2890,7 +3016,7 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
     if (plan.platform === 'dola') {
       const prompt = await refineDolaPrompt('video', plan, opts);
       return dolaVideo({
-        fetchImpl, gatewayUrl: apiKey, prompt,
+        fetchImpl, gatewayUrl: apiKey, prompt, sessionKey: plan.sessionKey, modelName: model.modelName,
         referenceImage: plan.referenceImage, durationSeconds: plan.durationSeconds,
         outputsDir: opts.outputsDir,
         pollMs: opts.pollMs, deadlineMs: opts.deadlineMs, sleep: opts.sleep, onProgress,
@@ -2950,7 +3076,7 @@ function failJob(store, job, reason) {
   return store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
 }
 
-function succeedJob(store, job, plan, result, accountId) {
+function succeedJob(store, job, plan, result, accountId, opts) {
   updateJob(store, job.id, { status: 'success', progress: 100, result, accountId, error: null });
   clearHistoryDeleted(store, job.projectId, job.nodeId);
   updateNode(store, job.nodeId, (n) => {
@@ -2970,6 +3096,7 @@ function succeedJob(store, job, plan, result, accountId) {
     }
     if (plan.kind === 'image') {
       const c = parseContent(n);
+      c.modelUsed = plan.model ? (plan.model.displayName || plan.model.modelName || plan.provider) : plan.provider;
       const freshJob = store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
       if (freshJob && freshJob.degradedFrom === 'dola') c.accountNotice = 'Dola 不可用，已降级到智谱免费生图';
       else delete c.accountNotice;
@@ -2977,6 +3104,7 @@ function succeedJob(store, job, plan, result, accountId) {
     }
     if (plan.kind === 'video') {
       const c = parseContent(n);
+      c.modelUsed = plan.model ? (plan.model.displayName || plan.model.modelName || plan.provider) : plan.provider;
       const freshJob = store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
       if (freshJob && freshJob.attempts > 1) c.accountNotice = '已自动切换账号重试成功';
       else delete c.accountNotice;
@@ -3002,6 +3130,8 @@ function succeedJob(store, job, plan, result, accountId) {
       n.durationSec = plan.composeResult.totalDuration;
     }
   }, job.projectId);
+  // 统一调度：成功后下游自动接力（同一条链、账号亲和延续）
+  try { chainDownstream(store, job, accountId, opts || {}); } catch (e) { /* 接力失败不影响本任务成功 */ }
   return store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
 }
 
@@ -3019,8 +3149,12 @@ async function attemptSequence(store, job, plan, pinnedId, opts, isDegrade) {
     candidates = [account];
   } else {
     const freshJob = store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
+    // 链式账号亲和：同一条生成链优先沿用链上已成功的账号（保一致性），不可用才按规则换号
+    const effRules = (freshJob && freshJob.chainAccountId)
+      ? Object.assign({}, rules, { preferredAccountId: freshJob.chainAccountId })
+      : rules;
     candidates = selectCandidates(accounts, {
-      platform: plan.platform, region: plan.region, rules,
+      platform: plan.platform, region: plan.region, rules: effRules,
       tried: freshJob ? freshJob.accountIdsTried : [], nowMs, rrCursor: accountsData.rrCursor,
     });
     if (rules.rotation === 'roundRobin' && candidates.length > 0) {
@@ -3061,9 +3195,10 @@ async function attemptSequence(store, job, plan, pinnedId, opts, isDegrade) {
     j.updatedAt = nowIso();
     store.save('jobs', data);
     try {
-      const result = await runAdapter(plan, keyInfo.key, opts, (p) => {
+      // 统一调度：同一账号串行 + 任务间隔，账号之间并行
+      const result = await withAccountLock(account.id, opts, () => runAdapter(plan, keyInfo.key, opts, (p) => {
         updateJob(store, job.id, { progress: Math.max(10, p) });
-      });
+      }));
       recordAttempt(store, account.id, true, opts.nowMs === undefined ? Date.now() : opts.nowMs, null);
       const d2 = store.load('jobs', seedJobs());
       const j2 = d2.jobs.find((x) => x.id === job.id);
@@ -3107,6 +3242,8 @@ async function executeJob(store, jobId, opts) {
   const problems = validateNodeConnections(canvas, node);
   if (problems.length) return failJob(store, job, '连线不合法，无法生成：' + problems.join('；'));
   const plan = planGeneration(store, node, job.kind, pid);
+  // 会话连续性：一个项目（剧本）一个 Dola 对话，段与段在同一对话续聊
+  plan.sessionKey = pid;
 
   // 合成：本地 ffmpeg 拼接，不走账号调度
   if (plan.kind === 'compose') {
@@ -3158,6 +3295,7 @@ async function executeJob(store, jobId, opts) {
     const tail = await extractTailFrame(plan.continuationFrom.source, o);
     if (tail) {
       plan.referenceImage = tail;
+      plan.prompt = '（同一对话续接上一段视频：人物长相、服装、场景与上一段保持一致，参考图为上一段尾帧，从这一帧的姿态继续）\n' + plan.prompt;
     } else {
       const d = store.load('jobs', seedJobs());
       const j = d.jobs.find((x) => x.id === job.id);
@@ -3185,7 +3323,7 @@ async function executeJob(store, jobId, opts) {
       updateJob(store, job.id, { status: 'running', progress: 20, platform: 'edge' });
       try {
         const result = await runAdapter(plan, '', o, null);
-        return succeedJob(store, job, plan, result, null);
+        return succeedJob(store, job, plan, result, null, o);
       } catch (e) {
         return failJob(store, job, '音频生成失败（智谱未配置密钥，已尝试 Edge TTS 兜底）：' + e.message);
       }
@@ -3195,25 +3333,38 @@ async function executeJob(store, jobId, opts) {
   updateJob(store, job.id, { status: 'running', progress: 5, platform: plan.platform });
   const pinnedId = findPinnedAccountId(canvas, job.nodeId);
   let res = await attemptSequence(store, job, plan, pinnedId, o, false);
-  if (res.ok) return succeedJob(store, job, plan, res.result, res.accountId);
+  if (res.ok) return succeedJob(store, job, plan, res.result, res.accountId, o);
 
-  // 降级：文本类主供应商全灭（无钥匙/余额不足/故障）-> 智谱 glm-4-flash 免费兜底（固定账号不降级，fail-closed）；
-  // 看图分支智谱视觉调用失败时同样降级为智谱纯文本（提示词注明图片引用）
-  if (!res.pinned && ['text', 'model', 'compress'].includes(plan.kind) && (plan.provider !== 'zhipu' || plan.visionImage)) {
-    const modelsData = store.load('models', seedModels());
-    const fallbackPlan = Object.assign({}, plan, {
-      platform: 'zhipu', provider: 'zhipu', visionImage: null,
-      prompt: plan.visionImage ? '（上游有参考图片，视觉模型调用失败，以下按文本理解）\n' + plan.prompt : plan.prompt,
-      model: pickModel(modelsData.models, (m) => m.provider === 'zhipu' && /glm-4-flash/i.test(m.modelName || '') && !/glm-4v/i.test(m.modelName || ''))
-        || { id: 'adhoc_glm4flash', provider: 'zhipu', displayName: '智谱 GLM-4-Flash（文本）', modelName: 'glm-4-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
-    });
-    updateJob(store, job.id, { degradedFrom: plan.platform });
-    const res2 = await attemptSequence(store, job, fallbackPlan, null, o, true);
-    if (res2.ok) return succeedJob(store, job, fallbackPlan, res2.result, res2.accountId);
-    const noKeys = /未配置密钥/.test(res.reason) && /未配置密钥/.test(res2.reason);
-    return failJob(store, job, noKeys
-      ? '未配置密钥：文本生成需要 DEEPSEEK_API_KEY 或 ZHIPU_API_KEY（智谱 glm-4-flash 免费），请在服务端环境变量设置后重试'
-      : res.reason + '；降级到智谱免费文本也失败：' + res2.reason);
+  // 统一调度路由链：主平台全灭后按链逐平台降级（固定账号不降级，fail-closed）；
+  // 视频链只有 Dola（用户定，不降级智谱）；音频智谱全灭后 Edge TTS 兜底（链外兜底，保持原行为）
+  if (!res.pinned) {
+    const chain = routeChainFor(plan);
+    const startIdx = chain.indexOf(plan.platform);
+    const rest = startIdx >= 0 ? chain.slice(startIdx + 1) : chain.filter((p) => p !== plan.platform);
+    const reasons = [plan.platform + '：' + res.reason];
+    for (const platform of rest) {
+      const fallbackPlan = planForPlatform(store, plan, platform);
+      if (!fallbackPlan.model && ['text', 'model', 'compress'].includes(plan.kind)) continue;
+      updateJob(store, job.id, { degradedFrom: plan.platform, platform });
+      const res2 = await attemptSequence(store, job, fallbackPlan, null, o, true);
+      if (res2.ok) return succeedJob(store, job, fallbackPlan, res2.result, res2.accountId, o);
+      reasons.push(platform + '：' + res2.reason);
+    }
+    // 看图链全灭：最后降级纯文本（提示词注明图片引用），与原行为一致
+    if (plan.visionImage && ['text', 'model'].includes(plan.kind)) {
+      const textPlan = planForPlatform(store, Object.assign({}, plan, { visionImage: null, prompt: '（上游有参考图片，视觉模型调用失败，以下按文本理解）\n' + plan.prompt }), 'zhipu');
+      const res3 = await attemptSequence(store, job, textPlan, null, o, true);
+      if (res3.ok) return succeedJob(store, job, textPlan, res3.result, res3.accountId, o);
+      reasons.push('zhipu-text：' + res3.reason);
+    }
+    if (rest.length || plan.visionImage) {
+      const noKeys = reasons.every((r) => /未配置密钥|没有可用的|账号池里没有/.test(r));
+      if (['text', 'model', 'compress'].includes(plan.kind) && noKeys) {
+        return failJob(store, job, '未配置密钥：文本生成需要 DEEPSEEK_API_KEY 或 ZHIPU_API_KEY（智谱 glm-4-flash 免费），请在服务端环境变量设置后重试');
+      }
+      if (plan.kind === 'image') return failJob(store, job, '生图路由链全部失败：' + reasons.join('；'));
+      if (['text', 'model', 'compress'].includes(plan.kind)) return failJob(store, job, '文本路由链全部失败：' + reasons.join('；'));
+    }
   }
 
   // 降级：音频智谱全灭（额度/故障）-> Edge TTS 兜底（固定账号不降级，fail-closed）
@@ -3222,24 +3373,10 @@ async function executeJob(store, jobId, opts) {
     updateJob(store, job.id, { degradedFrom: 'zhipu', platform: 'edge', progress: 60 });
     try {
       const result = await runAdapter(edgePlan, '', o, null);
-      return succeedJob(store, job, edgePlan, result, null);
+      return succeedJob(store, job, edgePlan, result, null, o);
     } catch (e) {
       return failJob(store, job, res.reason + '；Edge TTS 兜底也失败：' + e.message);
     }
-  }
-
-  // 降级：生图 Dola 全灭 -> 智谱 CogView 免费兜底（固定账号不降级，fail-closed）
-  if (!res.pinned && plan.kind === 'image' && plan.platform === 'dola') {
-    const modelsData = store.load('models', seedModels());
-    const fallbackPlan = Object.assign({}, plan, {
-      platform: 'zhipu', provider: 'zhipu',
-      model: pickModel(modelsData.models, (m) => m.provider === 'zhipu' && /cogview/i.test(m.modelName || ''))
-        || { id: 'adhoc_cogview', provider: 'zhipu', displayName: '智谱 CogView-3-Flash（生图）', modelName: 'cogview-3-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
-    });
-    updateJob(store, job.id, { degradedFrom: 'dola' });
-    const res2 = await attemptSequence(store, job, fallbackPlan, null, o, true);
-    if (res2.ok) return succeedJob(store, job, fallbackPlan, res2.result, res2.accountId);
-    return failJob(store, job, 'Dola 生图不可用：' + res.reason + '；降级智谱免费生图也失败：' + res2.reason);
   }
 
   // 视频只走 Dola Seedance（用户定）：Dola 不可用明确报错，不降级智谱
@@ -3275,6 +3412,40 @@ function handleJobs(req, res, id) {
     return sendJson(res, 200, { ok: true, job });
   }
   return sendJson(res, 200, { ok: true, jobs: data.jobs.slice(-50).reverse() });
+}
+
+// 统一调度状态：队列、账号健康/额度/冷却/锁、路由链（给前端与监控看）
+function handleSchedulerStatus(req, res) {
+  if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: '方法不支持' });
+  const jobsData = loadJobs();
+  const accountsData = store.load('accounts', seedAccounts());
+  const nowMs = Date.now();
+  const accounts = (accountsData.accounts || []).map((a) => {
+    const lock = accountLocks.get(a.id);
+    return {
+      id: a.id, name: a.name, platform: a.platform, region: a.region || null, enabled: !!a.enabled,
+      quotaRemaining: a.quotaRemaining === undefined ? null : a.quotaRemaining,
+      quotaResetAt: a.quotaResetAt || null,
+      cooldownUntil: a.cooldownUntil || null,
+      cooling: !!(a.cooldownUntil && Date.parse(a.cooldownUntil) > nowMs),
+      running: !!(lock && lock.running),
+      callCount: a.callCount || 0, successCount: a.successCount || 0, failureCount: a.failureCount || 0,
+      lastUsedAt: a.lastUsedAt || null,
+    };
+  });
+  const active = jobsData.jobs.filter((j) => ['queued', 'running'].includes(j.status));
+  return sendJson(res, 200, {
+    ok: true,
+    queue: {
+      queued: jobsData.jobs.filter((j) => j.status === 'queued').length,
+      running: jobsData.jobs.filter((j) => j.status === 'running').length,
+      active: active.slice(-20).map((j) => ({ id: j.id, nodeId: j.nodeId, projectId: j.projectId, kind: j.kind, platform: j.platform, status: j.status, progress: j.progress, accountId: j.accountId, chainId: j.chainId || null, autoChainedFrom: j.autoChainedFrom || null })),
+    },
+    accounts,
+    routes: ROUTES,
+    accountGapMs: accountGapMs({}),
+    rules: accountsData.schedulerRules || null,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -5051,6 +5222,7 @@ const server = http.createServer((req, res) => {
   m = pathname.match(/^\/api\/models\/([^/]+)$/);
   if (m) return handleModels(req, res, decodeURIComponent(m[1]));
   if (pathname === '/api/scheduler/rules') return handleSchedulerRules(req, res);
+  if (pathname === '/api/scheduler/status') return handleSchedulerStatus(req, res);
   if (pathname === '/api/agent/settings') return handleAgentSettings(req, res);
   m = pathname.match(/^\/api\/agent\/planners\/([^/]+)\/test$/);
   if (m) return handlePlannerTest(req, res, decodeURIComponent(m[1]));
@@ -5104,6 +5276,7 @@ module.exports = {
   sanitizeAgentSettings, sanitizeSchedulerRules, isAuthorized,
   NODE_TYPES, PLATFORMS, PROVIDERS, PLATFORM_ALLOWED_REGIONS, GENERATABLE,
   ProviderError, classifyError, cooldownUntilFor, regionOk, accountUsable,
+  withAccountLock, accountGapMs, ROUTES, routeChainFor, planForPlatform, downstreamNodes, upstreamReady, chainDownstream, accountLocks,
   selectCandidates, pinnedCheck, recordAttempt, resolveKey,
   chatCompletion, zhipuImage, zhipuVideo, dolaImage, dolaVideo, dolaGenerate, refineDolaPrompt, ensureDolaSeeds, planGeneration, jobKindForNode,
   createJob, executeJob, attemptSequence, updateNode, updateJob,

@@ -287,7 +287,8 @@ test('executeJob: text fails honestly when deepseek and zhipu both fail', async 
   const job = S.createJob(store, 'n_seed_1');
   const done = await S.executeJob(store, job.id, fastOpts(fetchImpl));
   assert.equal(done.status, 'failed');
-  assert.match(done.error, /降级到智谱免费文本也失败/);
+  assert.match(done.error, /文本路由链全部失败/);
+  assert.match(done.error, /zhipu：/);
   const node = S.loadCanvasOf(store).nodes.find((n) => n.id === 'n_seed_1');
   assert.equal(node.status, 'failed');
   assert.equal(node.result, null);

@@ -1,0 +1,123 @@
+// 统一调度器 v3：账号串行锁+间隔 / 路由链 / 链式账号亲和 / 下游自动接力 / Dola 会话键
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const S = require('../server.js');
+
+function node(id, nodeType, over) {
+  return Object.assign({
+    id, nodeType, title: id, position: { x: 0, y: 0 },
+    size: { width: 264, height: 148 }, prompt: '', content: '{}',
+    status: 'idle', result: null, error: null,
+  }, over || {});
+}
+
+function makeStore(canvasOver, accountsOver) {
+  const canvas = Object.assign({
+    nodes: [], edges: [], groups: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {},
+  }, canvasOver || {});
+  return S.createMemoryStore({
+    canvas, accounts: accountsOver || S.seedAccounts(), models: S.seedModels(),
+    jobs: S.seedJobs(), assets: S.seedAssets(),
+  });
+}
+
+test('withAccountLock: same account serializes, different accounts parallel', async () => {
+  const order = [];
+  const job = (tag, ms) => async () => {
+    order.push(tag + ':start');
+    await new Promise((r) => setTimeout(r, ms));
+    order.push(tag + ':end');
+    return tag;
+  };
+  const p1 = S.withAccountLock('accA', { accountGapMs: 0 }, job('a1', 40));
+  const p2 = S.withAccountLock('accA', { accountGapMs: 0 }, job('a2', 5));
+  const p3 = S.withAccountLock('accB', { accountGapMs: 0 }, job('b1', 5));
+  await Promise.all([p1, p2, p3]);
+  assert.ok(order.indexOf('a1:end') < order.indexOf('a2:start'), '同账号串行：a2 等 a1 结束');
+  assert.ok(order.indexOf('b1:end') < order.indexOf('a1:end'), '不同账号并行：b1 不等 a1');
+});
+
+test('withAccountLock: gap enforced between tasks on same account', async () => {
+  const times = [];
+  const run = () => S.withAccountLock('accGap', { accountGapMs: 60 }, async () => { times.push(Date.now()); });
+  await run();
+  await run();
+  assert.ok(times[1] - times[0] >= 55, '间隔约 60ms，实际 ' + (times[1] - times[0]));
+});
+
+test('routeChainFor: text/vision/image/video chains', () => {
+  assert.deepEqual(S.routeChainFor({ kind: 'text', visionImage: null }), ['workbuddy', 'deepseek', 'zhipu']);
+  assert.deepEqual(S.routeChainFor({ kind: 'text', visionImage: 'x.png' }), ['workbuddy', 'antling', 'zhipu']);
+  assert.deepEqual(S.routeChainFor({ kind: 'image' }), ['dola', 'zhipu']);
+  assert.deepEqual(S.routeChainFor({ kind: 'video' }), ['dola'], '视频只走 Dola 不降级');
+});
+
+test('planForPlatform: image dola defaults Seedream 5.0 Pro, zhipu cogview', () => {
+  const store = makeStore();
+  const base = { kind: 'image', platform: 'dola', provider: 'dola', prompt: 'p', referenceImage: null };
+  const dola = S.planForPlatform(store, base, 'dola');
+  assert.equal(dola.model.modelName, 'seedream-5.0-pro');
+  const zhipu = S.planForPlatform(store, base, 'zhipu');
+  assert.equal(zhipu.provider, 'zhipu');
+  assert.match(zhipu.model.modelName, /cogview/i);
+});
+
+test('auto-chain: downstream text job auto-created and succeeds after upstream', async () => {
+  const canvas = {
+    nodes: [
+      node('t1', 'text', { prompt: '写一句开场' }),
+      node('t2', 'text', { prompt: '续写' }),
+    ],
+    edges: [{ id: 'e1', source: 't1', target: 't2' }],
+    groups: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {},
+  };
+  const store = makeStore(canvas);
+  const fetchImpl = async (url, options) => ({
+    ok: true, status: 200,
+    text: async () => JSON.stringify({ choices: [{ message: { content: '生成结果' } }] }),
+    json: async () => ({ choices: [{ message: { content: '生成结果' } }] }),
+  });
+  const job = S.createJob(store, 't1', null, null);
+  const done = await S.executeJob(store, job.id, { fetchImpl, env: { WORKBUDDY_GATEWAY_URL: 'https://wb.example', WORKBUDDY_API_KEY: 'k', DEEPSEEK_API_KEY: 'k', ZHIPU_API_KEY: 'k' }, accountGapMs: 0, sleep: async () => {} });
+  assert.equal(done.status, 'success');
+  // 下游接力是 setImmediate 异步的，等一拍再查
+  await new Promise((r) => setTimeout(r, 300));
+  const jobs = store.load('jobs', S.seedJobs()).jobs;
+  const chained = jobs.find((j) => j.nodeId === 't2');
+  assert.ok(chained, '下游 t2 应被自动建任务');
+  assert.equal(chained.autoChainedFrom, 't1');
+  assert.equal(chained.status, 'success', '下游任务应自动跑完');
+  assert.equal(chained.chainAccountId, done.accountId, '链式账号亲和：沿用上游成功账号');
+});
+
+test('chain affinity: selectCandidates prefers chain account via rules override', () => {
+  const accounts = [
+    { id: 'a1', name: 'A1', platform: 'zhipu', enabled: true, callCount: 0, quotaRemaining: null, cooldownUntil: null, region: null },
+    { id: 'a2', name: 'A2', platform: 'zhipu', enabled: true, callCount: 5, quotaRemaining: null, cooldownUntil: null, region: null },
+  ];
+  const picked = S.selectCandidates(accounts, { platform: 'zhipu', rules: { rotation: 'leastUsed', preferredAccountId: 'a2' } });
+  assert.equal(picked[0].id, 'a2', '亲和账号排第一（即使调用次数更多）');
+});
+
+test('dola session_key: dolaGenerate sends session_key and model to gateway', async () => {
+  let sentBody = null;
+  const fetchImpl = async (url, options) => {
+    if (String(url).includes('/v1/images/generations')) {
+      sentBody = JSON.parse(options.body);
+      return { ok: true, status: 202, text: async () => JSON.stringify({ id: 'task1' }) };
+    }
+    if (String(url).includes('/v1/tasks/')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ status: 'success', file: 'img.png' }) };
+    }
+    if (String(url).includes('/files/')) {
+      return { ok: true, status: 200, arrayBuffer: async () => Buffer.from('89504e470d0a1a0a', 'hex') };
+    }
+    throw new Error('unexpected url ' + url);
+  };
+  const os = require('os'); const fs = require('fs'); const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-dola-'));
+  const out = await S.dolaImage({ fetchImpl, gatewayUrl: 'https://gw.example', prompt: 'p', sessionKey: 'proj-1', modelName: 'seedream-5.0-pro', pollMs: 1, sleep: async () => {}, outputsDir: dir });
+  assert.ok(out.includes('/api/outputs/'));
+  assert.equal(sentBody.session_key, 'proj-1');
+  assert.equal(sentBody.model, 'seedream-5.0-pro');
+});
