@@ -2644,7 +2644,7 @@ async function dolaGenerate(kind, opts) {
       const filename = saveOutputBuffer(opts, kind === 'image' ? 'dola-image' : 'dola-video', ext, buf);
       if (opts.onMeta) opts.onMeta({
         gatewayTaskId: taskId, dedup: !!(submit && submit.dedup),
-        modelLabel: task.model || null, session: task.session || null,
+        modelLabel: task.model || null, session: task.session || null, modelSwitchMs: task.model_switch_ms ?? null,
         mediaCount: task.media_count || (Array.isArray(task.media) ? task.media.length : 1),
       });
       return outputUrl(filename);
@@ -3598,7 +3598,7 @@ function succeedJob(store, job, plan, result, accountId, opts) {
   updateJob(store, job.id, {
     status: 'success', progress: 100, result, accountId, error: null,
     modelUsed: plan.model ? (plan.model.modelName || null) : null,
-    modelLabel, gatewayTaskId: meta.gatewayTaskId || null, quotaUnits,
+    modelLabel, gatewayTaskId: meta.gatewayTaskId || null, quotaUnits, modelSwitchMs: meta.modelSwitchMs ?? null,
     sessionKey: plan.sessionKey || null,
     refinedPrompt: plan.refinedPrompt || null,
     sentPrompt: plan.platform === 'dola' ? ((plan.anchorPrefix ? plan.anchorPrefix + '\n' : '') + (plan.refinedPrompt || plan.prompt || '')).slice(0, 4000) : null,
