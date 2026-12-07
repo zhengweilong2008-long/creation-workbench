@@ -951,14 +951,19 @@ function sanitizeModelInput(raw, existing) {
 // kind=bridge：Muse 本人直连接单；kind=api：任意 OpenAI 兼容 API（只出文本规划，不走生成）
 const PLANNER_KINDS = ['bridge', 'api'];
 const PLANNERS = ['muse-bridge', 'muse-api', 'zhipu-glm', 'deepseek']; // 旧链 id（迁移用）；智谱免费排 DeepSeek 前（用户 DeepSeek 余额见底，文本走免费路）
-const PLANNER_LABELS = { 'muse-bridge': 'Muse 直连', 'muse-api': 'Muse 账号 API', deepseek: 'DeepSeek', openai: 'OpenAI', claude: 'Claude', gemini: 'Gemini', 'zhipu-glm': '智谱 GLM（免费）', 'muse-chat': 'Muse（聊天直达）' };
+const PLANNER_LABELS = { 'muse-bridge': 'Muse 直连', 'muse-api': 'Muse 账号 API', deepseek: 'DeepSeek', openai: 'OpenAI', claude: 'Claude', gemini: 'Gemini', 'zhipu-glm': '智谱 GLM（免费）', 'muse-chat': 'Muse（聊天直达）', surething: 'SureThing Sonnet 5.5', subq: 'SubQ Savant 1.4', kado: 'Kado DeepSeek' };
 const DEFAULT_PLANNER_PRIORITY = ['muse-bridge', 'muse-api', 'zhipu-glm', 'deepseek'];
 
 function presetPlanners(env) {
   const e = env || process.env;
+  // 强脑力模型经本机代理（Funnel 8443）接入，与画布文本模型同一接法：baseUrl 走代理路由，密钥只引用 env 名
+  const proxyBase = String(e.CANVAS_PROXY_BASE || 'https://wb-gateway.tail344818.ts.net:8443').replace(/\/$/, '');
   return [
     { id: 'muse-bridge', kind: 'bridge', label: 'Muse 直连', baseUrl: '', model: '', credentialRef: '', enabled: true },
+    { id: 'surething', kind: 'api', label: 'SureThing Sonnet 5.5', baseUrl: proxyBase + '/surething/v1', model: 'claude-sonnet-5-5', credentialRef: 'SURETHING_API_KEY', enabled: true },
     { id: 'workbuddy', kind: 'api', label: 'WorkBuddy DeepSeek（免费）', baseUrl: e.WORKBUDDY_GATEWAY_URL || '', model: 'deepseek-v4.1-flash', credentialRef: 'WORKBUDDY_API_KEY', enabled: true },
+    { id: 'subq', kind: 'api', label: 'SubQ Savant 1.4', baseUrl: proxyBase + '/v1', model: 'subq-savant-1.4', credentialRef: 'SUBQ_API_KEY', enabled: true },
+    { id: 'kado', kind: 'api', label: 'Kado DeepSeek', baseUrl: proxyBase + '/kado/v1', model: 'deepseek-v4-flash', credentialRef: 'KADO_API_KEY', enabled: true },
     { id: 'muse-api', kind: 'api', label: 'Muse 账号 API', baseUrl: e.MUSE_API_BASE || '', model: 'muse-spark', credentialRef: 'MUSE_API_KEY', enabled: true },
     { id: 'zhipu-glm', kind: 'api', label: '智谱 GLM（免费）', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', credentialRef: 'ZHIPU_API_KEY', enabled: true },
     { id: 'deepseek', kind: 'api', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', credentialRef: 'DEEPSEEK_API_KEY', enabled: true },
@@ -1076,12 +1081,18 @@ function sanitizeAgentSettings(raw, existing) {
   // planners 基线：已有 planners 用之（用户删空也尊重）；只有旧 plannerPriority 则迁移；都没有用默认种子
   if (Array.isArray(ex.planners)) {
     out.planners = sanitizePlanners(ex.planners, null);
-    // 新预置大脑（WorkBuddy）补进存量列表：桥之后、其余之前；仅当网关已配置时补（未配置不污染链）；用户删空基线时不补
-    if (out.planners.length && !out.planners.some((p) => p.id === 'workbuddy')) {
-      const wb = presetPlanners().find((p) => p.id === 'workbuddy');
-      if (wb && wb.baseUrl) {
-        const bridgeIdx = out.planners.findIndex((p) => p.kind === 'bridge');
-        out.planners.splice(bridgeIdx >= 0 ? bridgeIdx + 1 : 0, 0, wb);
+    // 新预置大脑补进存量列表：按预置顺序插入；仅当已配置时补（WorkBuddy 看网关地址，代理大脑看对应 env 密钥，未配置不污染链）；用户删空基线时不补
+    if (out.planners.length) {
+      const presets = presetPlanners();
+      const presetIdx = (id) => presets.findIndex((p) => p.id === id);
+      for (const bid of ['surething', 'workbuddy', 'subq', 'kado']) {
+        if (out.planners.some((p) => p.id === bid)) continue;
+        const preset = presets.find((p) => p.id === bid);
+        if (!preset || !preset.baseUrl) continue;
+        if (bid !== 'workbuddy' && !process.env[preset.credentialRef]) continue;
+        let insertAt = 0;
+        out.planners.forEach((p, i) => { if (presetIdx(p.id) >= 0 && presetIdx(p.id) < presetIdx(bid)) insertAt = i + 1; });
+        out.planners.splice(insertAt, 0, preset);
       }
     }
   }

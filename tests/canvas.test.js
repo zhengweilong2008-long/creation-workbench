@@ -679,21 +679,26 @@ test('autoLayout: layered positions with zero overlap, undo restores', async () 
 
 test('settings sanitize: legacy plannerPriority migrates to planners; bridgeTimeoutSec clamped', () => {
   const s = S.sanitizeAgentSettings({ plannerPriority: ['deepseek', 'bogus', 'deepseek', 'muse-bridge'], bridgeTimeoutSec: 99999 }, null);
-  assert.deepEqual(s.planners.map((p) => p.id), ['deepseek', 'muse-bridge', 'workbuddy', 'muse-api', 'zhipu-glm', 'openai', 'claude', 'gemini']);
+  assert.deepEqual(s.planners.map((p) => p.id), ['deepseek', 'muse-bridge', 'surething', 'workbuddy', 'subq', 'kado', 'muse-api', 'zhipu-glm', 'openai', 'claude', 'gemini']);
   assert.deepEqual(s.planners.filter((p) => p.enabled).map((p) => p.id), ['deepseek', 'muse-bridge']);
   assert.equal(s.plannerPriority, undefined);
   assert.equal(s.bridgeTimeoutSec, 3600);
   const s2 = S.sanitizeAgentSettings({ plannerPriority: [] }, null);
-  assert.deepEqual(s2.planners.map((p) => p.id), ['muse-bridge', 'muse-api', 'zhipu-glm', 'deepseek', 'workbuddy', 'openai', 'claude', 'gemini']);
+  assert.deepEqual(s2.planners.map((p) => p.id), ['muse-bridge', 'muse-api', 'zhipu-glm', 'deepseek', 'surething', 'workbuddy', 'subq', 'kado', 'openai', 'claude', 'gemini']);
   assert.deepEqual(s2.planners.filter((p) => p.enabled).map((p) => p.id), ['muse-bridge', 'muse-api', 'zhipu-glm', 'deepseek']);
   assert.equal(s2.bridgeTimeoutSec, 120);
   // 已存旧设置（只有 plannerPriority）读时迁移
   const s3 = S.sanitizeAgentSettings(null, { plannerPriority: ['deepseek'] });
   assert.deepEqual(s3.planners.filter((p) => p.enabled).map((p) => p.id), ['deepseek']);
-  // 种子：八项预置，WorkBuddy 免费大脑在桥后、智谱免费排 DeepSeek 前且启用（文本走免费路）
+  // 种子：十一项预置，强脑力链 Muse 直连→SureThing→WorkBuddy→SubQ→Kado→Muse 账号→智谱→DeepSeek 官方，均启用
   const seed = S.seedModels().agentSettings.planners;
-  assert.equal(seed.length, 8);
-  assert.deepEqual(seed.filter((p) => p.enabled).map((p) => p.id), ['muse-bridge', 'workbuddy', 'muse-api', 'zhipu-glm', 'deepseek']);
+  assert.equal(seed.length, 11);
+  assert.deepEqual(seed.filter((p) => p.enabled).map((p) => p.id), ['muse-bridge', 'surething', 'workbuddy', 'subq', 'kado', 'muse-api', 'zhipu-glm', 'deepseek']);
+  const st = seed.find((p) => p.id === 'surething');
+  assert.equal(st.model, 'claude-sonnet-5-5');
+  assert.ok(st.baseUrl.endsWith('/surething/v1'));
+  assert.equal(seed.find((p) => p.id === 'subq').model, 'subq-savant-1.4');
+  assert.ok(seed.find((p) => p.id === 'kado').baseUrl.endsWith('/kado/v1'));
   assert.ok(seed.findIndex((p) => p.id === 'zhipu-glm') < seed.findIndex((p) => p.id === 'deepseek'));
 });
 
@@ -852,4 +857,25 @@ test('refineDolaPrompt: 无密钥时原样返回；带参考图不优化；有�
   const failFetch = async () => { throw new Error('net down'); };
   const fallback = await S.refineDolaPrompt('image', { prompt: '原提示词保留' }, { env: { ZHIPU_API_KEY: 'k' }, fetchImpl: failFetch });
   assert.equal(fallback, '原提示词保留');
+});
+
+test('settings backfill: strong-brain planners inserted in preset order only when configured', () => {
+  const existing = { planners: [
+    { id: 'muse-bridge', kind: 'bridge', label: 'Muse 直连', baseUrl: '', model: '', credentialRef: '', enabled: true },
+    { id: 'workbuddy', kind: 'api', label: 'WorkBuddy DeepSeek（免费）', baseUrl: 'http://wb.test', model: 'deepseek-v4.1-flash', credentialRef: 'WORKBUDDY_API_KEY', enabled: true },
+    { id: 'zhipu-glm', kind: 'api', label: '智谱 GLM（免费）', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', credentialRef: 'ZHIPU_API_KEY', enabled: true },
+  ] };
+  // 未配置密钥：不补
+  delete process.env.SURETHING_API_KEY; delete process.env.SUBQ_API_KEY; delete process.env.KADO_API_KEY;
+  const s1 = S.sanitizeAgentSettings(null, JSON.parse(JSON.stringify(existing)));
+  assert.deepEqual(s1.planners.map((p) => p.id), ['muse-bridge', 'workbuddy', 'zhipu-glm']);
+  // 已配置：按预置顺序补入且启用
+  process.env.SURETHING_API_KEY = 'test-key'; process.env.SUBQ_API_KEY = 'test-key'; process.env.KADO_API_KEY = 'test-key';
+  try {
+    const s2 = S.sanitizeAgentSettings(null, JSON.parse(JSON.stringify(existing)));
+    assert.deepEqual(s2.planners.map((p) => p.id), ['muse-bridge', 'surething', 'workbuddy', 'subq', 'kado', 'zhipu-glm']);
+    assert.ok(s2.planners.find((p) => p.id === 'surething').enabled);
+  } finally {
+    delete process.env.SURETHING_API_KEY; delete process.env.SUBQ_API_KEY; delete process.env.KADO_API_KEY;
+  }
 });
