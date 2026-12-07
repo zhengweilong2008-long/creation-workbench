@@ -507,6 +507,12 @@ function upstreamText(canvas, nodeId) {
 }
 
 function upstreamImage(canvas, nodeId) {
+  // 节点自己被覆盖的参考图优先（拖拽覆盖落点写入 content.referenceImage）
+  const self = findNode(canvas, nodeId);
+  if (self) {
+    const own = parseContent(self).referenceImage;
+    if (own) return own;
+  }
   for (const n of upstreamNodes(canvas, nodeId)) {
     if (nodeMediaType(n) === 'image') {
       const c = parseContent(n);

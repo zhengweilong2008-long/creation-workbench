@@ -4532,13 +4532,17 @@ function nodeBodyHTML(n) {
   var modelMeta = (n.status === 'success' && c.modelUsed && (kind === 'image' || kind === 'video'))
     ? '<div class="node-status">模型：' + esc(c.modelUsed) + '</div>' : '';
   if (kind === 'video' || kind === 'merge' || kind === 'upload-video') {
-    var inner = n.result ? '<video muted playsinline preload="metadata" src="' + src + '"></video>' : ic('play');
+    var refImgV = (!n.result && c.referenceImage) ? '<img draggable="false" src="' + DS.mediaUrl(c.referenceImage) + '" alt="">' : '';
+    var inner = n.result ? '<video muted playsinline preload="metadata" src="' + src + '"></video>' : (refImgV || ic('play'));
     var mergeMeta = kind === 'merge' ? '<div class="node-status">' + (c.totalDuration ? '共 ' + esc(c.segmentCount || '') + ' 段 · 总时长 ' + esc(c.totalDuration) + ' 秒' : '连上游视频后点开合成') + '</div>' : '';
-    return '<div class="node-media">' + inner + '</div>' + (statusHTML || mergeMeta || modelMeta);
+    var refMetaV = refImgV ? '<div class="node-status">参考图已覆盖</div>' : '';
+    return '<div class="node-media">' + inner + '</div>' + (statusHTML || refMetaV || mergeMeta || modelMeta);
   }
   if (kind === 'image' || kind === 'upload-image') {
-    var inner2 = n.result ? '<img draggable="false" src="' + src + '" alt="">' : ic('image');
-    return '<div class="node-media">' + inner2 + '</div>' + (statusHTML || modelMeta);
+    var refImg = (!n.result && c.referenceImage) ? '<img draggable="false" src="' + DS.mediaUrl(c.referenceImage) + '" alt="">' : '';
+    var inner2 = n.result ? '<img draggable="false" src="' + src + '" alt="">' : (refImg || ic('image'));
+    var refMeta = refImg ? '<div class="node-status">参考图已覆盖</div>' : '';
+    return '<div class="node-media">' + inner2 + '</div>' + (statusHTML || refMeta || modelMeta);
   }
   if (kind === 'audio' || kind === 'upload-audio') {
     var durTxt = n.durationSec || c.durationSec || c.durationSeconds;
@@ -5335,7 +5339,41 @@ function onPointerUp(e) {
     if (g.snapTaken) {
       cancelPendingDeselect(); cancelPlayerTimer(); clearLastTap();
       DS.endDrag(S);
-      DS.applyDoc(S, DS.clone({ nodes: S.canvas.nodes, edges: S.canvas.edges })).then(function () { DS.syncGroups(S); DS.saveGroups(S.ls, S.pid, S.groups); renderCanvas(); });
+      // 覆盖落点：把带图节点（上传图/图片）拖到图片/视频节点上松手 → 参考图覆盖到该节点（不只是连线）
+      var draggedN = DS.findNode(S, g.nodeId);
+      var overlayApplied = false;
+      if (draggedN) {
+        var dc = MC.parseContent(draggedN);
+        var dMedia = draggedN.result || dc.url || dc.imageUrl || dc.imageDataUrl || dc.dataUrl || dc.referenceImage || null;
+        var dKind = DS.kindOfNode(draggedN);
+        if (dMedia && (dKind === 'upload-image' || dKind === 'image' || draggedN.nodeType === 'storyboard')) {
+          var dr = nodeRect(draggedN);
+          var centerW = { x: dr.x + dr.w / 2, y: dr.y + dr.h / 2 };
+          var nodesRev = (S.canvas.nodes || []).slice().reverse();
+          var targetN = null;
+          for (var oi = 0; oi < nodesRev.length; oi++) {
+            if (nodesRev[oi].id === draggedN.id) continue;
+            var orc = nodeRect(nodesRev[oi]);
+            if (centerW.x >= orc.x && centerW.x <= orc.x + orc.w && centerW.y >= orc.y && centerW.y <= orc.y + orc.h) { targetN = nodesRev[oi]; break; }
+          }
+          if (targetN && (targetN.nodeType === 'image' || targetN.nodeType === 'video' || targetN.nodeType === 'storyboard')) {
+            var tc = MC.parseContent(targetN);
+            tc.referenceImage = dMedia;
+            targetN.content = JSON.stringify(tc);
+            var hasEdge = (S.canvas.edges || []).some(function (ed) { return ed.source === draggedN.id && ed.target === targetN.id; });
+            overlayApplied = true;
+            DS.applyDoc(S, DS.clone({ nodes: S.canvas.nodes, edges: S.canvas.edges })).then(function () {
+              DS.syncGroups(S); DS.saveGroups(S.ls, S.pid, S.groups); renderCanvas();
+              if (!hasEdge) {
+                DS.completeWire(S, DS.beginWire(S, draggedN.id, 'out'), targetN.id).then(function (r) { renderCanvas(); toast(r.ok ? '参考图已覆盖到节点，并已连线' : '参考图已覆盖到节点'); });
+              } else toast('参考图已覆盖到节点');
+            });
+          }
+        }
+      }
+      if (!overlayApplied) {
+        DS.applyDoc(S, DS.clone({ nodes: S.canvas.nodes, edges: S.canvas.edges })).then(function () { DS.syncGroups(S); DS.saveGroups(S.ls, S.pid, S.groups); renderCanvas(); });
+      }
       return;
     }
     if (g.moved) { cancelPendingDeselect(); cancelPlayerTimer(); clearLastTap(); startInertia(g); return; }
