@@ -6505,6 +6505,12 @@ function runGeneration(nodeId) {
 /* ---------- chat / wish ---------- */
 var wishPoll = null;
 var wishPid = null; /* 许愿目标项目：独立选择，不绑死画布当前打开的项目，更不默认第一个 */
+try { wishPid = localStorage.getItem('wishPid') || null; } catch (e) {}
+var sessionWishIds = {}; /* 本次会话提交的许愿 id：大脑切了项目也要跟过去，不能被当前项目过滤掉 */
+function setWishPid(pid) {
+  wishPid = pid || null;
+  try { if (wishPid) localStorage.setItem('wishPid', wishPid); } catch (e) {}
+}
 function currentWishPid() {
   if (wishPid) return wishPid;
   if (S && S.pid) return S.pid;
@@ -6528,7 +6534,7 @@ $('chatProjName').addEventListener('click', function () {
   openSheet('<h3>许愿到哪个项目</h3><div class="note">选好后，许愿只落到这个项目。</div>' +
     ps.map(function (p) { return '<button class="menu-item" data-wish-pid="' + esc(p.id) + '">' + ic('grid') + esc(p.name) + (p.id === cur ? '<span class="tail">当前</span>' : '') + '</button>'; }).join(''));
   document.querySelectorAll('[data-wish-pid]').forEach(function (b) {
-    b.onclick = function () { wishPid = b.dataset.wishPid; closeSheet(); renderChatHead(); pollWishes(true); toast('许愿项目已切换'); };
+    b.onclick = function () { setWishPid(b.dataset.wishPid); closeSheet(); renderChatHead(); pollWishes(true); toast('许愿项目已切换'); };
   });
 });
 document.querySelectorAll('[data-chat-mode]').forEach(function (b) {
@@ -6576,8 +6582,9 @@ function renderWishes(wishes) {
     if (w.status === 'awaitingConfirm') actions = '<div class="wish-actions"><button class="btn primary" data-wish-confirm="' + w.id + '">执行</button><button class="btn" data-wish-stop="' + w.id + '">取消</button></div>';
     if (w.status === 'completed' && w.hasSnapshot) actions = '<div class="wish-actions"><button class="btn" data-wish-undo="' + w.id + '">' + ic('undo') + '撤销本次</button></div>';
     if (w.status === 'thinking' || w.status === 'executing') actions = '<div class="wish-actions"><button class="btn" data-wish-stop="' + w.id + '">停止</button></div>';
+    var proj = (DS.loadProjects(LS) || []).find(function (x) { return x.id === w.projectId; });
     return '<div class="msg-user">' + esc(w.text) + '</div><div class="msg-ai"><div class="wish-card">' +
-      '<div class="brain-line">' + ic('brain') + '<span>' + esc(w.plannerUsed ? '由 ' + w.plannerUsed + ' 规划' : '等待大脑接单') + ' · ' + esc(w.mode === 'auto' ? '自动执行' : '先确认') + '</span></div>' +
+      '<div class="brain-line">' + ic('brain') + '<span>' + esc(w.plannerUsed ? '由 ' + w.plannerUsed + ' 规划' : '等待大脑接单') + ' · ' + esc(w.mode === 'auto' ? '自动执行' : '先确认') + (proj ? ' · 项目「' + esc(proj.name) + '」' : '') + '</span></div>' +
       '<div class="wish-log">' + logs.join('') + '</div>' + actions +
       '<div class="wish-status">' + esc(wishStatusText(w)) + '</div></div></div>';
   }).join('');
@@ -6600,7 +6607,17 @@ function pollWishes(force) {
   var pid = currentWishPid();
   if (!pid) return;
   makeApi(LS, pid).getWishes().then(function (r) {
-    var wishes = (r.wishes || []).filter(function (w) { return w.projectId === pid; });
+    var all = r.wishes || [];
+    /* 大脑自主切了项目：跟过去，不许愿望被当前项目过滤掉 */
+    var moved = all.find(function (w) { return sessionWishIds[w.id] && w.projectId && w.projectId !== pid && ['executing', 'completed', 'awaitingConfirm'].indexOf(w.status) >= 0; });
+    if (moved) {
+      setWishPid(moved.projectId);
+      pid = moved.projectId;
+      renderChatHead();
+      DS.refreshProjects(LS).then(function () { renderHome(true); renderChatHead(); }).catch(function () {});
+      toast('许愿已落到项目「' + ((DS.loadProjects(LS) || []).find(function (x) { return x.id === pid; }) || {}).name + '」');
+    }
+    var wishes = all.filter(function (w) { return w.projectId === pid || sessionWishIds[w.id]; });
     renderWishes(wishes);
     var active = wishes.some(function (w) { return ['thinking', 'awaitingPlan', 'executing'].indexOf(w.status) >= 0; });
     if (active) { clearTimeout(wishPoll); wishPoll = setTimeout(function () { pollWishes(); }, 900); }
@@ -6617,7 +6634,7 @@ $('chatSend').addEventListener('click', function () {
   var pid = currentWishPid();
   if (!pid) { toast('先建一个项目'); return; }
   $('chatText').value = '';
-  makeApi(LS, pid).submitWish(text, chatMode).then(function () { pollWishes(true); }).catch(function (e) { toast(e.message); });
+  makeApi(LS, pid).submitWish(text, chatMode).then(function (r) { if (r && r.wish && r.wish.id) sessionWishIds[r.wish.id] = true; pollWishes(true); }).catch(function (e) { toast(e.message); });
 });
 $('chatText').addEventListener('keydown', function (e) {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('chatSend').click(); }

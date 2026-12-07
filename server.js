@@ -4040,7 +4040,7 @@ function handleSchedulerStatus(req, res) {
 const ACTION_TYPES = ['createProject', 'switchProject', 'createNode', 'setNodeTitle', 'setNodePrompt', 'connectNodes', 'setNodePositions', 'triggerGeneration', 'deleteNode', 'deleteEdge', 'autoLayout'];
 
 // 动作词表说明（规划提示词与直连桥 pending 上下文共用同一份，避免两边漂移）
-const ACTION_VOCABULARY = '每个动作的 type 只能是：createProject、createNode、setNodeTitle、setNodePrompt、connectNodes、setNodePositions、triggerGeneration、deleteNode、deleteEdge、autoLayout。\n'
+const ACTION_VOCABULARY = '每个动作的 type 只能是：createProject、switchProject、createNode、setNodeTitle、setNodePrompt、connectNodes、setNodePositions、triggerGeneration、deleteNode、deleteEdge、autoLayout。\n'
   + 'createProject 字段：name（新项目名）。用户要新建项目/新建画布/另开一个项目时用它；它之后的动作都落到新项目里。不要用分镜节点代替新建项目。\n'
   + 'switchProject 字段：projectId（从项目列表选）。你要自己判断许愿该落到哪个项目：许愿主题和某个已有项目对得上就 switchProject 切过去；对不上、是新主题就 createProject 新建；用户明说项目名时按用户说的。切换之后的动作都落到目标项目。\n'
   + 'createNode 可带 accountId：把这个节点固定给指定账号生成（账号 id 从可用账号列表选）。用户点名某账号、或要多账号并行分工时，给不同链的节点分别带不同 accountId；没带则由调度器自动挑账号。\n'
@@ -4065,6 +4065,7 @@ function buildPlanningPrompt(canvas, text, settings, accounts, models, projects,
   const extra = settings && settings.systemPrompt ? '\n额外指令：' + settings.systemPrompt : '';
   return '你是一个画布创作代理。根据用户的一句中文许愿，规划一组画布动作，并只输出严格 JSON，不要任何解释或代码块标记。\n'
     + '输出格式：{"actions":[ ... ]}。' + ACTION_VOCABULARY + '\n'
+    + '第一步先定项目：用户说新建项目/新建画布/新开一个/另建，或许愿是与现有项目无关的新主题，第一个动作必须是 createProject；许愿提到某个已有项目名、或主题明显属于某个已有项目，第一个动作 switchProject 切过去；都不沾才留在许愿当前项目、不发项目动作。项目动作之后的全部动作都落到目标项目，不要拿分镜节点代替新建项目。\n'
     + '默认分镜帧数：' + (settings ? settings.defaultFrameCount : 6) + '（仅当用户明确要分镜/拆镜/剧本成片流水线时才用这个数；普通许愿不要拆分镜）。\n'
     + '按许愿的规模选最简结构：要一张图就只建一个 image 节点并 triggerGeneration；要一段视频就只建一个 video 节点；改标题/改提示词就只发对应动作。不要什么都套"分镜->图片->视频->合成"流水线，只有用户要成片/剧本拆镜时才搭那条链。\n'
     + '现有画布节点：\n' + (nodeLines.length ? nodeLines.join('\n') : '（空）') + '\n'
@@ -5132,12 +5133,34 @@ function wishPlanningPrompt(store, wish) {
   return buildPlanningPrompt(canvas, wish.text, settings, accounts, models, loadProjects(store).projects, wish.projectId);
 }
 
+// 项目路由兜底：大脑没发项目动作时，按许愿原文确定性补上（新建意图必建、点名已有项目必切），不靠模型自觉
+function ensureProjectRouting(store, wish, actions) {
+  if ((actions || []).some((a) => a.type === 'createProject' || a.type === 'switchProject')) return actions;
+  const text = String((wish && wish.text) || '');
+  if (/新建(一个)?(项目|画布)|新开(一个)?(项目|画布)|另建|另开一个|新项目|新画布/.test(text)) {
+    const m = text.match(/(?:叫|名为|名叫)[「"“]?([^」"”，。；,：:\s]{1,20})/);
+    let name = m ? m[1].trim() : '';
+    if (!name) {
+      name = text.replace(/^(请)?(帮我)?(新建|新开|另建|另开)(一个)?(项目|画布)?[：:，,]?\s*/, '').split(/[，。；,]/)[0].slice(0, 12).trim() || '新项目';
+    }
+    return [{ type: 'createProject', name, description: '新建项目「' + name + '」' }].concat(actions || []);
+  }
+  const projects = loadProjects(store).projects || [];
+  const hit = projects
+    .filter((p) => p.id !== wish.projectId && p.name && p.name.length >= 2 && text.includes(p.name))
+    .sort((a, b) => b.name.length - a.name.length)[0];
+  if (hit) return [{ type: 'switchProject', projectId: hit.id, description: '切换到项目「' + hit.name + '」' }].concat(actions || []);
+  return actions;
+}
+
 // 接受一份规划（所有大脑共用）：校验 -> 记 plannerUsed（大脑 label）-> confirm 等确认 / auto 待执行
 function acceptPlan(store, wishId, rawActions, planner, opts) {
   const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
   if (!wish) return null;
   const canvas = loadCanvasOf(store, wish.projectId);
-  const { actions, dropped } = validatePlan(rawActions, canvas);
+  const validated = validatePlan(rawActions, canvas);
+  const actions = ensureProjectRouting(store, wish, validated.actions);
+  const dropped = validated.dropped;
   const results = dropped.map((d) => ({
     actionType: d.type, targetNodeId: null, outcome: 'skipped',
     reason: '规划校验丢弃：' + d.reason, description: '',
@@ -6019,5 +6042,5 @@ module.exports = {
   publicPlanner, publicAgentSettings, enabledPlanners, findPlanner, plannerIdOf, plannerLabelOf,
   plannerApiConfig, apiPlannerChat, testPlanner,
   acceptPlan, tryPlanner, runPlannerChain, advanceAfterBridgeTimeout, checkBridgeTimeouts,
-  submitBridgePlan, failBridgeWish, createWishFromPlan, buildPendingContext,
+  submitBridgePlan, failBridgeWish, createWishFromPlan, buildPendingContext, ensureProjectRouting,
 };

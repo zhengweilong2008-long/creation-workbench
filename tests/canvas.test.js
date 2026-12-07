@@ -534,6 +534,28 @@ test('bridge: planWish waits in awaitingPlan; pending context complete; bridge p
   assert.equal(store.load('jobs', { wishes: [] }).wishes.find((w) => w.id === wish.id).status, 'completed');
 });
 
+test('wish routing: 新建意图补 createProject、点名已有项目补 switchProject、已有项目动作不重复补', () => {
+  const store = makeStore(null, null, {});
+  const projects = S.loadProjects(store).projects;
+  const first = projects[0];
+  const other = { id: 'p_other', name: '雨夜打斗', createdAt: '', updatedAt: '', cover: null };
+  const data = S.loadProjects(store); data.projects.push(other); store.save('projects', data);
+  const base = [{ type: 'createNode', nodeType: 'text', title: 'x', prompt: 'y' }];
+  const w1 = { text: '新建一个画布叫雪夜，做一张图', projectId: first.id };
+  const r1 = S.ensureProjectRouting(store, w1, base.slice());
+  assert.equal(r1[0].type, 'createProject');
+  assert.equal(r1[0].name, '雪夜');
+  const w2 = { text: '在雨夜打斗里加一个文本节点', projectId: first.id };
+  const r2 = S.ensureProjectRouting(store, w2, base.slice());
+  assert.equal(r2[0].type, 'switchProject');
+  assert.equal(r2[0].projectId, 'p_other');
+  const w3 = { text: '新建项目做图', projectId: first.id };
+  const r3 = S.ensureProjectRouting(store, w3, [{ type: 'createProject', name: '已有' }].concat(base));
+  assert.equal(r3.filter((a) => a.type === 'createProject').length, 1);
+  const w4 = { text: '把标题改一下', projectId: first.id };
+  assert.deepEqual(S.ensureProjectRouting(store, w4, base.slice()), base);
+});
+
 test('bridge: timeout falls back to deepseek with log trail', async () => {
   const store = makeStore(null, null, { plannerPriority: ['muse-bridge', 'muse-api', 'deepseek'], bridgeTimeoutSec: 30 });
   const wish = S.createWish(store, '加个文本节点', 'confirm');
