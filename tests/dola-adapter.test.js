@@ -132,3 +132,20 @@ test('resolveKey: dola resolves to gateway url with local default', () => {
   assert.equal(S.resolveKey(null, null, 'dola', 'dola', {}).key, 'http://127.0.0.1:18080');
   assert.equal(S.resolveKey(null, null, 'dola', 'dola', { DOLA_GATEWAY_URL: 'http://gw:9' }).key, 'http://gw:9');
 });
+
+test('dolaGenerate: multiple reference images are sent to gateway as arrays (max 3)', async () => {
+  let sentBody = null;
+  const fetchImpl = async (url, options) => {
+    if (url.includes('/v1/images/generations')) { sentBody = JSON.parse(options.body); return jsonResponse(202, { id: 'task42', status: 'running' }); }
+    if (url.includes('/v1/tasks/')) return jsonResponse(200, { id: 'task42', status: 'success', file: 'x.bin', model: 'Seedream 5.0 Pro' });
+    if (url.includes('/files/')) return bytesResponse(Buffer.from('FAKE-MEDIA-BYTES'));
+    return jsonResponse(404, { error: { message: 'unknown' } });
+  };
+  await S.dolaImage({
+    fetchImpl, gatewayUrl: 'http://127.0.0.1:18080', prompt: '双人对峙', outputsDir: OUTDIR, sleep: async () => {}, pollMs: 1,
+    referenceImages: ['data:image/png;base64,AAA', 'https://example.com/anchor.png', 'data:image/png;base64,BBB', 'data:image/png;base64,CCC'],
+  });
+  assert.equal(sentBody.ref_image_data_urls.length, 2, '三张上限内 data 图两张');
+  assert.deepEqual(sentBody.ref_image_urls, ['https://example.com/anchor.png']);
+  assert.equal(sentBody.ref_image_data_url, 'data:image/png;base64,AAA', '旧字段保留第一张兼容旧网关');
+});

@@ -2577,9 +2577,13 @@ async function dolaGenerate(kind, opts) {
   if (opts.idempotencyKey) body.idempotency_key = String(opts.idempotencyKey);
   if (opts.ratio) body.ratio = opts.ratio;
   if (kind === 'video' && opts.durationSeconds) body.duration = opts.durationSeconds;
-  if (opts.referenceImage) {
-    if (String(opts.referenceImage).startsWith('data:image')) body.ref_image_data_url = opts.referenceImage;
-    else if (/^https?:\/\//.test(String(opts.referenceImage))) body.ref_image_url = opts.referenceImage;
+  const refList = (Array.isArray(opts.referenceImages) && opts.referenceImages.length ? opts.referenceImages : (opts.referenceImage ? [opts.referenceImage] : []))
+    .filter((r) => r && (String(r).startsWith('data:image') || /^https?:\/\//.test(String(r)))).slice(0, 3);
+  if (refList.length) {
+    body.ref_image_data_urls = refList.filter((r) => String(r).startsWith('data:image'));
+    body.ref_image_urls = refList.filter((r) => /^https?:\/\//.test(String(r)));
+    if (String(refList[0]).startsWith('data:image')) body.ref_image_data_url = refList[0];
+    else body.ref_image_url = refList[0];
   }
   // 网关对外（经隧道）时须带调用方令牌：DOLA_GATEWAY_TOKEN 环境变量，未设则不带头（本机回环旧行为）。
   const gwToken = String(opts.gatewayToken || process.env.DOLA_GATEWAY_TOKEN || '');
@@ -3477,7 +3481,7 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
       return dolaImage({
         fetchImpl, gatewayUrl: apiKey, prompt, ratio: plan.ratio, sessionKey: plan.sessionKey, modelName: model.modelName,
         idempotencyKey: plan.idempotencyKey, onMeta: (m) => { plan.gatewayMeta = m; },
-        referenceImage: plan.referenceImage, outputsDir: opts.outputsDir,
+        referenceImage: plan.referenceImage, referenceImages: plan.referenceImages || null, outputsDir: opts.outputsDir,
         pollMs: opts.pollMs, deadlineMs: opts.deadlineMs, sleep: opts.sleep, onProgress,
       });
     }
@@ -3492,7 +3496,7 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
       const result = await dolaVideo({
         fetchImpl, gatewayUrl: apiKey, prompt, sessionKey: plan.sessionKey, modelName: model.modelName,
         idempotencyKey: plan.idempotencyKey, onMeta: (m) => { plan.gatewayMeta = m; },
-        referenceImage: plan.referenceImage, durationSeconds: plan.durationSeconds, ratio: plan.ratio,
+        referenceImage: plan.referenceImage, referenceImages: plan.referenceImages || null, durationSeconds: plan.durationSeconds, ratio: plan.ratio,
         outputsDir: opts.outputsDir,
         pollMs: opts.pollMs, deadlineMs: opts.deadlineMs, sleep: opts.sleep, onProgress,
       });
@@ -3603,6 +3607,12 @@ function succeedJob(store, job, plan, result, accountId, opts) {
   if (plan.platform === 'dola' && accountId && quotaUnits > 0) {
     recordDolaQuota(store, accountId, plan.kind, quotaUnits, nowMs);
     if (plan.chainKey) setChainPin(store, resolveProjectId(store, job.projectId), plan.chainKey, accountId);
+    // auto 模型：把账号页面实际用的模型钉成链的具体模型，后续段强制同模型（页面状态漂移不带偏整条链）
+    if (plan.chainKey && plan.kind === 'image' && plan.model && plan.model.modelName === 'seedream-auto') {
+      const label = String(meta.modelLabel || '');
+      if (/5\.0\s*pro/i.test(label)) setChainModel(store, resolveProjectId(store, job.projectId), plan.chainKey, 'm_seed_dola_image');
+      else if (/4\.5/.test(label)) setChainModel(store, resolveProjectId(store, job.projectId), plan.chainKey, 'm_seed_dola_image_45');
+    }
   }
   clearHistoryDeleted(store, job.projectId, job.nodeId);
   const updatedNode = updateNode(store, job.nodeId, (n) => {
@@ -3948,7 +3958,15 @@ async function executeJobInner(store, jobId, opts) {
         return failJob(store, job, '音频生成失败（智谱未配置密钥，已尝试 Edge TTS 兜底）：' + e.message);
       }
     }
+  }  // 多参考图：上游关键帧/尾帧排第一，锚点角色图随后（最多 3 张），一起送到账号页面附件
+  if (plan.platform === 'dola' && (plan.kind === 'image' || plan.kind === 'video')) {
+    const refs = [];
+    const pushRef = (r) => { if (r && !refs.includes(r) && refs.length < 3) refs.push(r); };
+    pushRef(plan.referenceImage);
+    for (const u of ((plan.anchorPack && plan.anchorPack.refUrls) || [])) pushRef(resolveProviderImageUrl(u, o));
+    plan.referenceImages = refs;
   }
+
 
   updateJob(store, job.id, { status: 'running', progress: 5, platform: plan.platform });
   const pinnedId = findPinnedAccountId(canvas, job.nodeId);
@@ -4136,6 +4154,7 @@ const ACTION_VOCABULARY = '每个动作的 type 只能是：createProject、swit
   + '连线必须符合上下游分支矩阵：文本->图片/视频/音频/分镜/文本/模型/压缩；分镜->图片/视频/文本；图片->视频/图片/合成/文本/模型；视频->视频/文本/音频/合成；音频->视频/合成；合成无下游；账号->图片/视频/音频/文本；模型/压缩->文本；上传图片->视频/图片/文本/合成/模型；上传视频->合成/视频/文本；上传音频->合成/视频。做成片时搭 分镜->逐镜图片->逐镜视频->合成 链，并对合成节点 triggerGeneration。\n'
   + '分镜口径：用户只说分镜/拆镜/分镜表时，只建分镜节点排好镜，绝不 triggerGeneration 图片/视频/合成/音频（分镜只是分好镜，不要生成）；只有用户明确说生成/出图/出视频/成片时才搭生成链并触发生成。\n'
   + '一致性镜头设计：分镜每镜不超过 10 秒，切点落在动作或视线转换处；人物身份关键的镜头避开大转头、长特写、正侧脸大幅切换，优先中景与短特写；同场戏保持镜头同侧与视线方向连续；每镜写清角色服装、场景、动作起点姿态，续接镜从上一镜尾帧姿态继续。\n'
+  + '做剧/长剧时先建角色定妆锚点图片节点（标题含角色名与「定妆」，prompt 写清脸型、发型、服装、标志物）和风格锁定文本节点，锚点节点建好即可、是否生成听用户指令；分镜每镜写清出场角色名与服装，与锚点保持一致。\n'
   + 'setNodeTitle/setNodePrompt 字段：nodeId（已有节点 id）或 nodeRef（别名）、title/prompt。\n'
   + 'connectNodes 字段：source/target（已有节点 id）或 sourceRef/targetRef（别名）。\n'
   + 'setNodePositions 字段：positions[{nodeId 或 nodeRef, x, y}]。\n'
