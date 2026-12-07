@@ -661,8 +661,8 @@ test('settings sanitize: legacy plannerPriority migrates to planners; bridgeTime
   assert.equal(s.plannerPriority, undefined);
   assert.equal(s.bridgeTimeoutSec, 3600);
   const s2 = S.sanitizeAgentSettings({ plannerPriority: [] }, null);
-  assert.deepEqual(s2.planners.map((p) => p.id), ['muse-bridge', 'workbuddy', 'muse-api', 'zhipu-glm', 'deepseek', 'openai', 'claude', 'gemini']);
-  assert.deepEqual(s2.planners.filter((p) => p.enabled).map((p) => p.id), ['muse-bridge', 'workbuddy', 'muse-api', 'zhipu-glm', 'deepseek']);
+  assert.deepEqual(s2.planners.map((p) => p.id), ['muse-bridge', 'muse-api', 'zhipu-glm', 'deepseek', 'workbuddy', 'openai', 'claude', 'gemini']);
+  assert.deepEqual(s2.planners.filter((p) => p.enabled).map((p) => p.id), ['muse-bridge', 'muse-api', 'zhipu-glm', 'deepseek']);
   assert.equal(s2.bridgeTimeoutSec, 120);
   // 已存旧设置（只有 plannerPriority）读时迁移
   const s3 = S.sanitizeAgentSettings(null, { plannerPriority: ['deepseek'] });
