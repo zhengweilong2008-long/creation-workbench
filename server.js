@@ -132,9 +132,20 @@ function createFileStore(files) {
   }
   return {
     load(name, fallback) {
+      const file = resolveFile(name);
+      let text;
       try {
-        return JSON.parse(fs.readFileSync(resolveFile(name), 'utf8'));
+        text = fs.readFileSync(file, 'utf8');
       } catch (e) {
+        return JSON.parse(JSON.stringify(fallback)); // 文件不存在：正常回退种子
+      }
+      try {
+        return JSON.parse(text);
+      } catch (e) {
+        // 文件损坏：隔离原文件留证并打日志，绝不静默回退后被下一次保存覆盖成空数据
+        const quarantine = file + '.corrupt-' + Date.now();
+        try { fs.renameSync(file, quarantine); } catch (e2) { /* 隔离失败也要继续 */ }
+        console.error('[data-corrupt] ' + file + ' 解析失败，已隔离到 ' + quarantine + '：' + e.message);
         return JSON.parse(JSON.stringify(fallback));
       }
     },
@@ -2470,8 +2481,10 @@ async function refineDolaPrompt(kind, plan, opts) {
 async function dolaGenerate(kind, opts) {
   const fetchImpl = opts.fetchImpl || fetch;
   const gateway = String(opts.gatewayUrl || DOLA_GATEWAY_DEFAULT).replace(/\/$/, '');
-  // 生图回传时多加一句"只生成一张"：Dola 默认批量出 4 张变体，指令压住张数；用户提示词原文不动，指令另起一句
-  const body = { prompt: kind === 'image' ? String(opts.prompt || '') + '\n只生成一张图片，不要生成多张变体。' : opts.prompt };
+  // 生图回传时多加一句"只生成一张"：Dola 默认批量出 4 张变体，指令压住张数；用户提示词原文不动，指令另起一句。
+  // 先看提示词：提示词本身要多张（多张/组图/套图/系列/N张等）就不加这句，按提示词来。
+  const wantsMany = /(多张|几张|组图|套图|系列图|一组|一套|[二两三四五六七八九十\d]+\s*张|multiple images|set of|series of)/i.test(String(opts.prompt || ''));
+  const body = { prompt: kind === 'image' && !wantsMany ? String(opts.prompt || '') + '\n只生成一张图片，不要生成多张变体。' : opts.prompt };
   if (opts.sessionKey) body.session_key = String(opts.sessionKey);
   if (opts.modelName) body.model = String(opts.modelName);
   if (opts.idempotencyKey) body.idempotency_key = String(opts.idempotencyKey);
@@ -2960,7 +2973,8 @@ function planGeneration(store, node, kind, projectId) {
     if (cont) plan.continuationFrom = { nodeId: cont.id, source: cont.result };
     plan.durationSeconds = node.durationSec || upstreamStoryboardDuration(canvas, node.id) || content.durationSeconds || null;
   } else if (kind === 'audio') {
-    plan.platform = content.platform || 'zhipu';
+    // 音频平台白名单归一化：运行时兜底平台（edge）绝不能写回后当作调度平台（曾致二次生成必失败）
+    plan.platform = content.platform === 'zhipu' ? 'zhipu' : 'zhipu';
     plan.model = (wantedModelId && models.find((m) => m.id === wantedModelId))
       || pickModel(models, (m) => m.provider === 'zhipu' && /glm-tts/i.test(m.modelName || ''))
       || { id: 'adhoc_glmtts', provider: 'zhipu', displayName: '智谱 GLM-TTS（语音合成）', modelName: 'glm-tts', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true };
@@ -3527,7 +3541,8 @@ function succeedJob(store, job, plan, result, accountId, opts) {
     if (plan.kind === 'audio') {
       const c = parseContent(n);
       c.voice = plan.voice || c.voice || 'tongtong';
-      c.platform = plan.platform;
+      c.platform = 'zhipu'; // 运行时兜底平台（edge）不写回，避免下次生成被当成调度平台中毒
+      c.lastPlatform = plan.platform;
       if (plan.audioDurationSec) c.durationSec = plan.audioDurationSec;
       n.content = serializeContent(c);
       if (plan.audioDurationSec) n.durationSec = plan.audioDurationSec;
@@ -5722,7 +5737,20 @@ function handleUpload(req, res) {
   });
 }
 
+function safeDecode(s) {
+  try { return decodeURIComponent(s); } catch (e) { return s; } // 畸形百分号编码不打崩进程，按原样当 id（查不到自然 404）
+}
+
 const server = http.createServer((req, res) => {
+  try {
+    routeRequest(req, res);
+  } catch (e) {
+    console.error('[route-error]', req.method, req.url, e && e.stack || e);
+    try { sendJson(res, 500, { ok: false, error: '服务内部错误' }); } catch (e2) { /* 响应已发出 */ }
+  }
+});
+
+function routeRequest(req, res) {
   const url = new URL(req.url, 'http://' + (req.headers.host || 'localhost'));
   const pathname = url.pathname;
   let m;
@@ -5749,7 +5777,7 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/image/state') return handleState(req, res, 'image');
   if (pathname === '/api/projects') return handleProjects(req, res, null);
   m = pathname.match(/^\/api\/projects\/([^/]+)$/);
-  if (m) return handleProjects(req, res, decodeURIComponent(m[1]));
+  if (m) return handleProjects(req, res, safeDecode(m[1]));
   if (pathname === '/api/canvas/state') return handleCanvasState(req, res, url);
   if (pathname === '/api/upload') return handleUpload(req, res);
   if (pathname === '/api/assets/move') return handleAssetMove(req, res);
@@ -5757,43 +5785,43 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/assets/tags') return handleAssetTags(req, res);
   if (pathname === '/api/assets/folders') return handleAssetFolders(req, res, null);
   m = pathname.match(/^\/api\/assets\/folders\/([^/]+)$/);
-  if (m) return handleAssetFolders(req, res, decodeURIComponent(m[1]));
+  if (m) return handleAssetFolders(req, res, safeDecode(m[1]));
   if (pathname === '/api/assets') return handleAssets(req, res, null, url);
   m = pathname.match(/^\/api\/assets\/([^/]+)$/);
-  if (m) return handleAssets(req, res, decodeURIComponent(m[1]), url);
+  if (m) return handleAssets(req, res, safeDecode(m[1]), url);
   if (pathname === '/api/history/star') return handleHistoryStar(req, res);
   if (pathname === '/api/history') return handleHistory(req, res, url, null, null);
   m = pathname.match(/^\/api\/history\/([^/]+)\/([^/]+)$/);
-  if (m) return handleHistory(req, res, url, decodeURIComponent(m[1]), decodeURIComponent(m[2]));
+  if (m) return handleHistory(req, res, url, safeDecode(m[1]), safeDecode(m[2]));
   if (pathname === '/api/prompt/optimize') return handleOptimizePrompt(req, res);
   m = pathname.match(/^\/api\/outputs\/([^/]+)$/);
-  if (m) return handleOutputs(req, res, decodeURIComponent(m[1]));
+  if (m) return handleOutputs(req, res, safeDecode(m[1]));
   if (pathname === '/api/accounts') return handleAccounts(req, res, null);
   m = pathname.match(/^\/api\/accounts\/([^/]+)$/);
-  if (m) return handleAccounts(req, res, decodeURIComponent(m[1]));
+  if (m) return handleAccounts(req, res, safeDecode(m[1]));
   if (pathname === '/api/models') return handleModels(req, res, null);
   m = pathname.match(/^\/api\/models\/([^/]+)$/);
-  if (m) return handleModels(req, res, decodeURIComponent(m[1]));
+  if (m) return handleModels(req, res, safeDecode(m[1]));
   if (pathname === '/api/scheduler/rules') return handleSchedulerRules(req, res);
   if (pathname === '/api/scheduler/status') return handleSchedulerStatus(req, res);
   if (pathname === '/api/agent/settings') return handleAgentSettings(req, res);
   m = pathname.match(/^\/api\/agent\/planners\/([^/]+)\/test$/);
-  if (m) return handlePlannerTest(req, res, decodeURIComponent(m[1]));
+  if (m) return handlePlannerTest(req, res, safeDecode(m[1]));
   if (pathname === '/api/agent/pending') return handleAgentPending(req, res);
   m = pathname.match(/^\/api\/agent\/wishes\/([^/]+)\/plan$/);
-  if (m) return handleAgentWishPlan(req, res, decodeURIComponent(m[1]));
+  if (m) return handleAgentWishPlan(req, res, safeDecode(m[1]));
   m = pathname.match(/^\/api\/agent\/wishes\/([^/]+)\/fail$/);
-  if (m) return handleAgentWishFail(req, res, decodeURIComponent(m[1]));
+  if (m) return handleAgentWishFail(req, res, safeDecode(m[1]));
   if (pathname === '/api/generate') return handleGenerate(req, res);
   if (pathname === '/api/projects/run') return handleRunProject(req, res);
   if (pathname === '/api/jobs') return handleJobs(req, res, null);
   m = pathname.match(/^\/api\/jobs\/([^/]+)$/);
-  if (m) return handleJobs(req, res, decodeURIComponent(m[1]));
+  if (m) return handleJobs(req, res, safeDecode(m[1]));
   if (pathname === '/api/wish') return handleWish(req, res, null, null);
   m = pathname.match(/^\/api\/wish\/([^/]+)\/(confirm|undo|stop)$/);
-  if (m) return handleWish(req, res, decodeURIComponent(m[1]), m[2]);
+  if (m) return handleWish(req, res, safeDecode(m[1]), m[2]);
   m = pathname.match(/^\/api\/wish\/([^/]+)$/);
-  if (m) return handleWish(req, res, decodeURIComponent(m[1]), null);
+  if (m) return handleWish(req, res, safeDecode(m[1]), null);
   // __ROUTES_DISPATCH__
   res.writeHead(404);
   res.end('Not found');

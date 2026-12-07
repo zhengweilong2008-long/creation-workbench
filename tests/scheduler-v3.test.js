@@ -112,6 +112,13 @@ test('prompt ratio wins over node default; image prompt carries single-image ins
   await S.dolaGenerate('image', { prompt: '蓝衣少女', ratio: '9:16', fetchImpl }).catch(() => {});
   assert.ok(sent && sent.prompt.includes('只生成一张图片'));
   assert.equal(sent.ratio, '9:16');
+  let sent2 = null;
+  const fetchImpl2 = async (url, init) => {
+    if (String(url).includes('/v1/images/generations')) { sent2 = JSON.parse(init.body); return { ok: true, status: 202, text: async () => JSON.stringify({ id: 't2', status: 'running' }) }; }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ id: 't2', status: 'fail', error: 'mock' }) };
+  };
+  await S.dolaGenerate('image', { prompt: '生成一组四张角色设定图', fetchImpl: fetchImpl2 }).catch(() => {});
+  assert.ok(sent2 && !sent2.prompt.includes('只生成一张图片'), '提示词要多张时不加单张指令');
 });
 
 test('dispatchProject: independent roots start in parallel, downstream waits', async () => {
