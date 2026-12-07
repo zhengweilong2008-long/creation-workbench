@@ -4331,6 +4331,7 @@ function renderMoreMenu() {
     return '<button class="more-item more-sub" data-wirevis="' + o[0] + '">' + ic('eye') + o[1] + (wireVis === o[0] ? '<span class="tail">当前</span>' : '') + '</button>';
   }).join('') : '';
   m.innerHTML =
+    '<button class="more-item" id="mRunAll">' + ic('play') + '运行全部（并行调度）</button>' +
     '<button class="more-item" id="mLayout">' + ic('layout') + '一键整理画布</button>' +
     '<button class="more-item" id="mWireVis">' + ic('eye') + '连线显示<span class="tail">' + ({ all: '全部', selected: '选中相关', hidden: '隐藏' }[wireVis]) + '</span></button>' + wireRows +
     '<button class="more-item" id="mMulti">' + ic('group') + '多选编组</button>' +
@@ -4339,6 +4340,13 @@ function renderMoreMenu() {
     '<button class="more-item" id="mWish">' + ic('chat') + '去对话许愿</button>' +
     (S.clipboard ? '<button class="more-item" id="mPaste">' + ic('paste') + '粘贴</button>' : '') +
     '<button class="more-item danger" id="mClear">' + ic('trash') + '清空画布</button>';
+  $('mRunAll').onclick = function () {
+    closeMore();
+    apiFetch(ls, '/api/projects/run', { method: 'POST', body: { projectId: pid } }).then(function (r) {
+      toast(r && r.count ? ('已调度 ' + r.count + ' 个镜头并行开工') : '没有可运行的镜头（上游未就绪或已在跑）');
+      DS.reloadCanvas(S).then(function () { renderCanvas(); });
+    }).catch(function (e) { toast('调度失败：' + e.message); });
+  };
   $('mLayout').onclick = function () { closeMore(); doTidy(); };
   $('mWireVis').onclick = function () { moreWireExpanded = !moreWireExpanded; renderMoreMenu(); armOverlayGuard(); };
   m.querySelectorAll('[data-wirevis]').forEach(function (b) {

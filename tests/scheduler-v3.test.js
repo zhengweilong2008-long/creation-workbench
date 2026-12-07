@@ -99,6 +99,30 @@ test('chain affinity: selectCandidates prefers chain account via rules override'
   assert.equal(picked[0].id, 'a2', '亲和账号排第一（即使调用次数更多）');
 });
 
+test('dispatchProject: independent roots start in parallel, downstream waits', async () => {
+  const canvas = {
+    nodes: [
+      node('a1', 'text', { prompt: '镜头A' }),
+      node('b1', 'text', { prompt: '镜头B' }),
+      node('a2', 'text', { prompt: 'A的下游' }),
+    ],
+    edges: [{ id: 'e1', source: 'a1', target: 'a2' }],
+    groups: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {},
+  };
+  const store = makeStore(canvas);
+  const fetchImpl = async () => ({
+    ok: true, status: 200,
+    text: async () => JSON.stringify({ choices: [{ message: { content: '结果' } }] }),
+  });
+  const started = S.dispatchProject(store, null, { fetchImpl, env: { WORKBUDDY_GATEWAY_URL: 'https://wb.example', WORKBUDDY_API_KEY: 'k' }, accountGapMs: 0, sleep: async () => {} });
+  assert.equal(started.length, 2, '两个独立根节点同时开工');
+  await new Promise((r) => setTimeout(r, 500));
+  const jobs = store.load('jobs', S.seedJobs()).jobs;
+  assert.equal(jobs.filter((j) => j.status === 'success').length, 3, '根节点+下游接力全部完成');
+  const a2job = jobs.find((j) => j.nodeId === 'a2');
+  assert.equal(a2job.autoChainedFrom, 'a1');
+});
+
 test('dola session_key: dolaGenerate sends session_key and model to gateway', async () => {
   let sentBody = null;
   const fetchImpl = async (url, options) => {

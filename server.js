@@ -27,7 +27,7 @@ const FILES = {
 const CANVASES_DIR = process.env.CANVASES_DIR || path.join(DATA_DIR, 'canvases');
 const OUTPUTS_DIR = process.env.OUTPUTS_DIR || path.join(DATA_DIR, 'outputs');
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const MAX_BODY = 10 * 1024 * 1024; // 10MB（画布可能带参考图 data URL）
+const MAX_BODY = 20 * 1024 * 1024; // 20MB（手机原图 base64 后约 1.37 倍，10MB 会误杀 8MB 照片；前端另做压缩）
 const ACCESS_TOKEN = process.env.ACCESS_TOKEN || '';
 
 // ---------------------------------------------------------------------------
@@ -258,7 +258,8 @@ function seedAccounts() {
 function seedModels() {
   return {
     models: [
-      { id: 'm_seed_dola_image', provider: 'dola', displayName: 'Dola Seedream（生图）', modelName: 'seedream-5.0-pro', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true },
+      { id: 'm_seed_dola_image', provider: 'dola', displayName: 'Dola Seedream 5.0 Pro（生图）', modelName: 'seedream-5.0-pro', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true },
+      { id: 'm_seed_dola_image_45', provider: 'dola', displayName: 'Dola Seedream 4.5（生图）', modelName: 'seedream-4.5', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true },
       { id: 'm_seed_dola_video', provider: 'dola', displayName: 'Dola Seedance 2.0（生视频）', modelName: 'seedance-2.0-fast', baseUrl: '', credentialRef: 'DOLA_GATEWAY_URL', enabled: true },
       { id: 'm_seed_deepseek', provider: 'deepseek', displayName: 'DeepSeek Flash', modelName: 'deepseek-flash', baseUrl: 'https://api.deepseek.com', credentialRef: 'DEEPSEEK_API_KEY', enabled: true },
       { id: 'm_seed_zhipu_image', provider: 'zhipu', displayName: '智谱 CogView-3-Flash（生图）', modelName: 'cogview-3-flash', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', credentialRef: 'ZHIPU_API_KEY', enabled: true },
@@ -776,6 +777,31 @@ function sanitizeCanvas(input, existing) {
   const usedIds = new Set();
   const rawNodes = input && Array.isArray(input.nodes) ? input.nodes : [];
   canvasData.nodes = rawNodes.map((n) => sanitizeNode(n, canvasData, idMap, usedIds));
+  // 结果回传保护：服务端刚写回的生成结果不能被前端过期全量保存覆盖（2026-12-07 用户报「生成图回传不了画布」根因）。
+  // existing 已 success 且有 result、incoming 无 result -> 保留 existing 的 result/status/generatedAt/modelUsed；
+  // existing 为 running 且 incoming 非 running 且无 result -> 保留 running（前端本地状态落后于服务端）。
+  if (existing && Array.isArray(existing.nodes)) {
+    const existingById = new Map(existing.nodes.map((n) => [n.id, n]));
+    for (const n of canvasData.nodes) {
+      const ex = existingById.get(n.id);
+      if (!ex) continue;
+      if (ex.status === 'success' && ex.result && !n.result) {
+        n.result = ex.result;
+        n.status = 'success';
+        n.generatedAt = ex.generatedAt || n.generatedAt;
+        n.error = null;
+        const inc = parseContent(n);
+        const exc = parseContent(ex);
+        if (exc.modelUsed && !inc.modelUsed) inc.modelUsed = exc.modelUsed;
+        if (exc.accountNotice && !inc.accountNotice) inc.accountNotice = exc.accountNotice;
+        if (exc.genAt && !inc.genAt) inc.genAt = exc.genAt;
+        n.content = serializeContent(inc);
+        if (ex.durationSec && !n.durationSec) n.durationSec = ex.durationSec;
+      } else if (ex.status === 'running' && n.status !== 'running' && !n.result) {
+        n.status = 'running';
+      }
+    }
+  }
   const nodeIds = new Set(canvasData.nodes.map((n) => n.id));
   const nodeById = new Map(canvasData.nodes.map((n) => [n.id, n]));
   // 合成节点：segmentOrder 的临时 id 重映射、只保留存在的视频/上传节点
@@ -1078,13 +1104,27 @@ function serveFile(res, filePath, contentType, headers) {
 
 function readBody(req, res, cb) {
   let size = 0;
+  let done = false;
   const chunks = [];
   req.on('data', (c) => {
+    if (done) return;
     size += c.length;
-    if (size > MAX_BODY) { res.writeHead(413); res.end('Body too large'); req.destroy(); return; }
+    if (size > MAX_BODY) {
+      done = true;
+      sendJson(res, 413, { ok: false, error: '上传内容过大（上限 20MB）：参考图请压缩后再上传，手机原图可先截图或转 JPG' });
+      req.destroy();
+      return;
+    }
     chunks.push(c);
   });
+  req.on('error', () => {
+    if (done) return;
+    done = true;
+    try { sendJson(res, 400, { ok: false, error: '请求读取失败，请重试' }); } catch (e) { /* 连接已断 */ }
+  });
   req.on('end', () => {
+    if (done) return;
+    done = true;
     try {
       const text = Buffer.concat(chunks).toString('utf8');
       cb(text ? JSON.parse(text) : {});
@@ -1409,8 +1449,11 @@ function saveDataUrlUpload(body, opts) {
   const m = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
   if (!m) throw new ProviderError('dataUrl 必须是 base64 data URL', 400, 'provider');
   const mime = m[1].toLowerCase();
+  if (mime === 'image/heic' || mime === 'image/heif') {
+    throw new ProviderError('HEIC/HEIF 格式浏览器无法显示：请在手机相册把照片转成 JPG（分享→存储为文件/截图）后再上传', 400, 'provider');
+  }
   const extByMime = {
-    'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif',
+    'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif',
     'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov',
     'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg',
   };
@@ -1897,12 +1940,13 @@ function regionOk(account, platform, taskRegion) {
   return true;
 }
 
-function accountUsable(account, platform, taskRegion, nowMs) {
+function accountUsable(account, platform, taskRegion, nowMs, kind) {
   if (!account.enabled) return false;
   if (account.platform !== platform) return false;
   if (!regionOk(account, platform, taskRegion)) return false;
-  if (account.quotaRemaining !== null && account.quotaRemaining !== undefined && account.quotaRemaining <= 0) return false;
+  if (quotaExhausted(account, nowMs)) return false;
   if (account.cooldownUntil && Date.parse(account.cooldownUntil) > nowMs) return false;
+  if (platform === 'dola' && kind && dolaQuotaExhausted(account, kind, nowMs)) return false;
   return true;
 }
 
@@ -1910,7 +1954,7 @@ function selectCandidates(accounts, opts) {
   const nowMs = opts.nowMs === undefined ? Date.now() : opts.nowMs;
   const tried = opts.tried || [];
   const rules = opts.rules || { preferredAccountId: null, rotation: 'leastUsed' };
-  let pool = (accounts || []).filter((a) => accountUsable(a, opts.platform, opts.region || null, nowMs) && !tried.includes(a.id));
+  let pool = (accounts || []).filter((a) => accountUsable(a, opts.platform, opts.region || null, nowMs, opts.kind) && !tried.includes(a.id));
   if (rules.rotation === 'leastUsed') {
     pool = pool.slice().sort((x, y) => (x.callCount - y.callCount) || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
   } else if (rules.rotation === 'roundRobin' && pool.length > 1) {
@@ -1935,7 +1979,7 @@ function pinnedCheck(account, platform, taskRegion, nowMs) {
   if (!account.enabled) return { ok: false, reason: '指定账号「' + account.name + '」已停用' };
   if (account.platform !== platform) return { ok: false, reason: '指定账号平台不匹配（账号是 ' + account.platform + '，任务需要 ' + platform + '）' };
   if (!regionOk(account, platform, taskRegion)) return { ok: false, reason: '指定账号出口地区不匹配（账号地区 ' + (account.region || '未设置') + '）' };
-  if (account.quotaRemaining !== null && account.quotaRemaining !== undefined && account.quotaRemaining <= 0) return { ok: false, reason: '指定账号「' + account.name + '」额度已用完' };
+  if (quotaExhausted(account, nowMs)) return { ok: false, reason: '指定账号「' + account.name + '」额度已用完' };
   if (account.cooldownUntil && Date.parse(account.cooldownUntil) > now) return { ok: false, reason: '指定账号「' + account.name + '」冷却中（至 ' + account.cooldownUntil + '）' };
   return { ok: true };
 }
@@ -1949,14 +1993,226 @@ function recordAttempt(store, accountId, success, nowMs, errKind) {
   if (success) {
     account.successCount += 1;
     if (account.quotaRemaining !== null && account.quotaRemaining !== undefined) {
-      account.quotaRemaining = Math.max(0, account.quotaRemaining - 1);
+      // 额度已到重置时间：先恢复为不限额再扣减，避免一次 quota 错误把账号永久杀死
+      if (account.quotaRemaining <= 0 && quotaResetPassed(account, nowMs)) {
+        account.quotaRemaining = null;
+        account.quotaResetAt = null;
+      } else {
+        account.quotaRemaining = Math.max(0, account.quotaRemaining - 1);
+      }
     }
   } else {
     account.failureCount += 1;
     if (errKind) account.cooldownUntil = cooldownUntilFor(errKind, account, nowMs);
-    if (errKind === 'quota') account.quotaRemaining = 0;
+    if (errKind === 'quota') {
+      account.quotaRemaining = 0;
+      // 写明恢复时间：冷却到期后额度自动恢复，不再永久卡 0（2026-12-07 guava 实证：智谱账号被一次 TTS 429 永久杀死）
+      account.quotaResetAt = account.cooldownUntil || nowIso((nowMs || Date.now()) + 6 * 60 * 60 * 1000);
+    }
   }
   store.save('accounts', data);
+}
+
+// 额度是否已耗尽：quota<=0 且未到重置时间才算耗尽。
+// 兼容存量：quotaResetAt 为空但 cooldownUntil 已过期（旧版 quota 错误只写冷却没写重置）视为已恢复；
+// 手动设 0 且无冷却/无重置时间的账号仍按耗尽处理（保持既有测试语义）。
+function quotaResetPassed(account, nowMs) {
+  const now = nowMs || Date.now();
+  if (account.quotaResetAt) return Date.parse(account.quotaResetAt) <= now;
+  if (account.cooldownUntil) return Date.parse(account.cooldownUntil) <= now;
+  return false;
+}
+
+function quotaExhausted(account, nowMs) {
+  if (account.quotaRemaining === null || account.quotaRemaining === undefined) return false;
+  if (account.quotaRemaining > 0) return false;
+  return !quotaResetPassed(account, nowMs);
+}
+
+// ---------------------------------------------------------------------------
+// Dola 额度账本（按账号记，图片/视频分别记）+ kill-switch + 连续链/锚点包
+// 上限口径：图片 15 张/日、视频 3 条/日为用户 2026-12-07 口径（标注待核实），
+// env DOLA_DAILY_IMAGE_LIMIT / DOLA_DAILY_VIDEO_LIMIT 可调；网关侧同名 env 做第二道闸。
+// 账本按实际消耗记：图片任务按 Dola 实际产出张数（网关回 media_count，缺失按 1），视频按 1。
+// ---------------------------------------------------------------------------
+function dolaLimits(env) {
+  const e = env || process.env;
+  const img = Number(e.DOLA_DAILY_IMAGE_LIMIT);
+  const vid = Number(e.DOLA_DAILY_VIDEO_LIMIT);
+  return {
+    image: Number.isFinite(img) && img > 0 ? Math.floor(img) : 15,
+    video: Number.isFinite(vid) && vid > 0 ? Math.floor(vid) : 3,
+  };
+}
+
+function dolaLedgerDate(nowMs) {
+  return new Date(nowMs || Date.now()).toISOString().slice(0, 10);
+}
+
+function dolaLedgerOf(account, nowMs) {
+  const today = dolaLedgerDate(nowMs);
+  const led = account && account.dolaQuota;
+  if (!led || led.date !== today) return { date: today, imageUsed: 0, videoUsed: 0 };
+  return { date: today, imageUsed: led.imageUsed || 0, videoUsed: led.videoUsed || 0 };
+}
+
+function dolaQuotaExhausted(account, kind, nowMs, env) {
+  const limits = dolaLimits(env);
+  const led = dolaLedgerOf(account, nowMs);
+  if (kind === 'image') return led.imageUsed >= limits.image;
+  if (kind === 'video') return led.videoUsed >= limits.video;
+  return false;
+}
+
+function recordDolaQuota(store, accountId, kind, units, nowMs) {
+  const data = store.load('accounts', seedAccounts());
+  const account = data.accounts.find((a) => a.id === accountId);
+  if (!account) return null;
+  const led = dolaLedgerOf(account, nowMs);
+  const u = Math.max(1, Math.min(8, Math.floor(units || 1)));
+  if (kind === 'image') led.imageUsed += u;
+  else if (kind === 'video') led.videoUsed += u;
+  else return null;
+  account.dolaQuota = led;
+  store.save('accounts', data);
+  return led;
+}
+
+function markDolaQuotaExhausted(store, accountId, kind, nowMs, env) {
+  const limits = dolaLimits(env);
+  const data = store.load('accounts', seedAccounts());
+  const account = data.accounts.find((a) => a.id === accountId);
+  if (!account) return null;
+  const led = dolaLedgerOf(account, nowMs);
+  if (kind === 'image') led.imageUsed = Math.max(led.imageUsed, limits.image);
+  else if (kind === 'video') led.videoUsed = Math.max(led.videoUsed, limits.video);
+  account.dolaQuota = led;
+  store.save('accounts', data);
+  return led;
+}
+
+function dolaQuotaSummary(account, nowMs, env) {
+  const limits = dolaLimits(env);
+  const led = dolaLedgerOf(account, nowMs);
+  return {
+    date: led.date,
+    imageUsed: led.imageUsed, imageLimit: limits.image,
+    videoUsed: led.videoUsed, videoLimit: limits.video,
+  };
+}
+
+// Dola 通道 kill-switch：env DOLA_DISABLED=1 时画布侧直接拒绝提交（不烧额度）。
+// guava 关闭方法：在 ~/canvas/.env 加一行 DOLA_DISABLED=1 后重启画布进程（保活脚本会拉起新进程读 .env）。
+function dolaDisabled(env) {
+  const v = String(((env || process.env).DOLA_DISABLED) || '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'on' || v === 'yes';
+}
+
+// 连续链划分：动作/场景连续、必须同会话接力的段归一条链；独立镜头各自成链。
+// 规则：分镜节点按 shotGroupId/groupId 分组（无组则每分镜一条链）；
+// 视频/图片节点继承其关联分镜（上下游 BFS 找到的最近分镜）的链；
+// 无分镜关联的视频续接链按续接根视频归链；其余独立节点自成一条链。
+function chainKeyForNode(canvas, node) {
+  if (!node) return 'node:unknown';
+  const sbKey = (sb) => 'sb:' + ((sb.content && (sb.content.shotGroupId || sb.content.groupId)) || sb.id);
+  if (node.nodeType === 'storyboard') return sbKey(node);
+  const nodes = canvas.nodes || [];
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const adj = new Map();
+  for (const e of canvas.edges || []) {
+    if (!adj.has(e.source)) adj.set(e.source, []);
+    if (!adj.has(e.target)) adj.set(e.target, []);
+    adj.get(e.source).push(e.target);
+    adj.get(e.target).push(e.source);
+  }
+  const walkTypes = new Set(['storyboard', 'video', 'image', 'upload-image', 'compose']);
+  const seen = new Set([node.id]);
+  const queue = [node.id];
+  while (queue.length) {
+    const id = queue.shift();
+    const cur = byId.get(id);
+    if (cur && cur.nodeType === 'storyboard' && id !== node.id) return sbKey(cur);
+    for (const nb of adj.get(id) || []) {
+      if (seen.has(nb)) continue;
+      const n = byId.get(nb);
+      if (!n || !walkTypes.has(n.nodeType)) continue;
+      seen.add(nb);
+      queue.push(nb);
+    }
+  }
+  if (node.nodeType === 'video') {
+    // 续接根：沿上游视频链走到头
+    let cur = node;
+    const guard = new Set([cur.id]);
+    for (;;) {
+      const ups = (canvas.edges || []).filter((e) => e.target === cur.id)
+        .map((e) => byId.get(e.source)).filter((n) => n && n.nodeType === 'video' && !guard.has(n.id));
+      if (!ups.length) break;
+      cur = ups[0];
+      guard.add(cur.id);
+    }
+    return 'vid:' + cur.id;
+  }
+  return 'node:' + node.id;
+}
+
+// 链→账号钉住：存 projects.json 的 project.chainPins{chainKey: accountId}。
+// 链开工前钉住账号额度到顶时把整条链切到其他账号（更新钉住）；已开工的链不中途换号，除非登录失效/额度撞墙。
+function getChainPin(store, pid, chainKey) {
+  const data = store.load('projects', seedProjects());
+  const p = (data.projects || []).find((x) => x.id === pid);
+  if (!p) return null;
+  if (p.chainPins && p.chainPins[chainKey]) return p.chainPins[chainKey];
+  return p.dolaAccountId || null;
+}
+
+function setChainPin(store, pid, chainKey, accountId) {
+  if (!accountId) return;
+  const data = store.load('projects', seedProjects());
+  const p = (data.projects || []).find((x) => x.id === pid);
+  if (!p) return;
+  p.chainPins = p.chainPins || {};
+  if (p.chainPins[chainKey] !== accountId) {
+    p.chainPins[chainKey] = accountId;
+    store.save('projects', data);
+  }
+}
+
+// 锚点包：每个账号开工前注入同一套锚点，跨账号一致性靠锚点包、不靠会话记忆（取舍见设计文档）。
+// 内容：角色参考图集（content.role='anchor' 或标题含 角色/锚点/定妆 的图片/上传图节点）、
+// 风格锁定提示词（content.role='style' 或标题含 风格 的文本节点）、剧本设定摘要（项目名+分镜描述拼接）。
+function buildAnchorPack(store, canvas, pid) {
+  const nodes = canvas.nodes || [];
+  const refs = nodes.filter((n) => (n.nodeType === 'image' || n.nodeType === 'upload-image')
+    && ((n.content && n.content.role === 'anchor') || /角色|锚点|定妆/.test(n.title || '')));
+  const styleNodes = nodes.filter((n) => n.nodeType === 'text'
+    && ((n.content && n.content.role === 'style') || /风格/.test(n.title || '')));
+  const style = styleNodes.map((n) => (n.result || n.prompt || '').trim()).filter(Boolean).join('；').slice(0, 600);
+  const pdata = store.load('projects', seedProjects());
+  const project = (pdata.projects || []).find((x) => x.id === pid);
+  const shots = nodes.filter((n) => n.nodeType === 'storyboard')
+    .map((n) => ((n.content && (n.content.description || n.content.shotDescription)) || n.prompt || '').trim())
+    .filter(Boolean);
+  const summary = ((project ? project.name : '') + ' ' + shots.join('；')).trim().slice(0, 800);
+  const refUrls = refs.map((n) => (n.nodeType === 'upload-image'
+    ? (n.content && n.content.dataUrl) || n.result
+    : n.result)).filter(Boolean);
+  return {
+    refNodeIds: refs.map((n) => n.id),
+    refUrls,
+    style,
+    summary,
+    hasAnchor: !!(refUrls.length || style || summary),
+  };
+}
+
+function anchorPrefixOf(pack) {
+  if (!pack || !pack.hasAnchor) return '';
+  const parts = ['【锚点包·一致性锁定】'];
+  if (pack.style) parts.push('风格锁定：' + pack.style);
+  if (pack.summary) parts.push('剧本设定：' + pack.summary);
+  if (pack.refUrls.length) parts.push('角色外观严格按参考图（同一角色同一张脸、同一服装），不得换脸换装。');
+  return parts.join('\n');
 }
 
 // ---------------------------------------------------------------------------
@@ -2179,6 +2435,8 @@ async function zhipuVideo(opts) {
 // Dola 提示词优化层：生成前用文本模型把用户的话整理成结构化生成提示词（主体/动作/镜头/光影/风格），
 // 让 Dola 照着画而不是猜。规则：带参考图的节点不优化（用户图文原样送的铁律）；优化失败/无密钥时原样用原提示词，绝不阻断生成。
 async function refineDolaPrompt(kind, plan, opts) {
+  // 同一任务多次尝试复用同一改写结果：提示词逐字一致，网关去重才生效（防换号重试改写出新提示词重复烧额度）
+  if (plan.refinedPrompt) return plan.refinedPrompt;
   const original = String(plan.prompt || '').trim();
   if (!original) return original;
   if (plan.referenceImage) return original;
@@ -2213,6 +2471,7 @@ async function dolaGenerate(kind, opts) {
   const body = { prompt: opts.prompt };
   if (opts.sessionKey) body.session_key = String(opts.sessionKey);
   if (opts.modelName) body.model = String(opts.modelName);
+  if (opts.idempotencyKey) body.idempotency_key = String(opts.idempotencyKey);
   if (kind === 'image' && opts.ratio) body.ratio = opts.ratio;
   if (opts.referenceImage) {
     if (String(opts.referenceImage).startsWith('data:image')) body.ref_image_data_url = opts.referenceImage;
@@ -2221,20 +2480,48 @@ async function dolaGenerate(kind, opts) {
   // 网关对外（经隧道）时须带调用方令牌：DOLA_GATEWAY_TOKEN 环境变量，未设则不带头（本机回环旧行为）。
   const gwToken = String(opts.gatewayToken || process.env.DOLA_GATEWAY_TOKEN || '');
   const gwHeaders = gwToken ? { 'x-gateway-token': gwToken } : {};
-  const submit = await httpJson(fetchImpl, gateway + (kind === 'image' ? '/v1/images/generations' : '/v1/videos/generations'), {
-    method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, gwHeaders), body: JSON.stringify(body),
-  });
+  let submit;
+  try {
+    submit = await httpJson(fetchImpl, gateway + (kind === 'image' ? '/v1/images/generations' : '/v1/videos/generations'), {
+      method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, gwHeaders), body: JSON.stringify(body),
+    });
+  } catch (e) {
+    // 提交请求本身失败：网关可能已收到（连接在响应前断开），标记 ambiguous 防换号重提重复烧额度。
+    // 明确 HTTP 错误（4xx/5xx 有响应）则网关未建任务，不算 ambiguous。
+    if (!e.status) e.ambiguousSubmit = true;
+    throw e;
+  }
   const taskId = submit && submit.id;
   if (!taskId) throw new ProviderError('Dola 网关未返回任务 id', 200, 'provider');
+  if (opts.onMeta) opts.onMeta({ gatewayTaskId: taskId, dedup: !!(submit && submit.dedup) });
   const pollMs = opts.pollMs || 4000;
   const deadlineMs = opts.deadlineMs || (kind === 'video' ? 17 * 60 * 1000 : 6 * 60 * 1000);
   const sleep = opts.sleep || defaultSleep;
   const started = Date.now();
+  let pollFails = 0;
   for (;;) {
     await sleep(pollMs);
     const elapsed = Date.now() - started;
     if (opts.onProgress) opts.onProgress(Math.min(90, Math.floor((elapsed / deadlineMs) * 90)));
-    const task = await httpJson(fetchImpl, gateway + '/v1/tasks/' + encodeURIComponent(taskId), { method: 'GET', headers: gwHeaders });
+    let task;
+    try {
+      task = await httpJson(fetchImpl, gateway + '/v1/tasks/' + encodeURIComponent(taskId), { method: 'GET', headers: gwHeaders });
+      pollFails = 0;
+    } catch (e) {
+      // 轮询瞬时失败不判任务失败（任务可能仍在生成），连续失败 5 次才放弃；放弃也不重提
+      pollFails += 1;
+      if (pollFails >= 5) {
+        const err = new ProviderError('Dola 任务状态查询连续失败（任务可能仍在生成）：' + e.message, 0, 'transient');
+        err.ambiguousSubmit = true;
+        throw err;
+      }
+      if (elapsed > deadlineMs) {
+        const err = new ProviderError('Dola 生成超时（' + Math.round(deadlineMs / 60000) + ' 分钟未完成）', 0, 'transient');
+        err.ambiguousSubmit = true;
+        throw err;
+      }
+      continue;
+    }
     if (task && task.status === 'success' && task.file) {
       let res;
       try {
@@ -2247,6 +2534,11 @@ async function dolaGenerate(kind, opts) {
       if (!buf.length) throw new ProviderError('Dola 产物为空', 200, 'provider');
       const ext = kind === 'image' ? 'png' : 'mp4';
       const filename = saveOutputBuffer(opts, kind === 'image' ? 'dola-image' : 'dola-video', ext, buf);
+      if (opts.onMeta) opts.onMeta({
+        gatewayTaskId: taskId, dedup: !!(submit && submit.dedup),
+        modelLabel: task.model || null, session: task.session || null,
+        mediaCount: task.media_count || (Array.isArray(task.media) ? task.media.length : 1),
+      });
       return outputUrl(filename);
     }
     if (task && task.status === 'fail') {
@@ -2254,10 +2546,23 @@ async function dolaGenerate(kind, opts) {
       if (/daily-limit|usage limit/i.test(code)) throw new ProviderError('Dola 今日免费生成额度已用完（池账号每日免费额度，明日重置或换账号）', 429, 'quota');
       if (/copyright/i.test(code)) throw new ProviderError('Dola 生成被版权拦截（生成音频触发）：提示词加无音乐无配音或换参考图重试', 200, 'provider');
       if (/content-refused/i.test(code)) throw new ProviderError('Dola 内容审核拒绝该提示词/参考图：换提示词或参考图重试', 400, 'provider');
-      if (/no-ack/i.test(code)) throw new ProviderError('Dola 提交未确认（疑似提交丢失），可重试', 0, 'transient');
+      if (/no-ack/i.test(code)) {
+        const err = new ProviderError('Dola 提交未确认（Dola 可能已开始生成），已停止自动重试防重复烧额度：稍后看 Dola 会话，确认没生成再手动重试', 0, 'transient');
+        err.ambiguousSubmit = true;
+        throw err;
+      }
+      if (/timeout-no-media/i.test(code)) {
+        const err = new ProviderError('Dola 生成超时未取到产物（Dola 侧可能已生成），已停止自动重试防重复烧额度', 0, 'transient');
+        err.ambiguousSubmit = true;
+        throw err;
+      }
       throw new ProviderError('Dola 生成失败：' + code, 200, 'provider');
     }
-    if (elapsed > deadlineMs) throw new ProviderError('Dola 生成超时（' + Math.round(deadlineMs / 60000) + ' 分钟未完成）', 0, 'transient');
+    if (elapsed > deadlineMs) {
+      const err = new ProviderError('Dola 生成超时（' + Math.round(deadlineMs / 60000) + ' 分钟未完成，Dola 侧可能仍在生成）', 0, 'transient');
+      err.ambiguousSubmit = true;
+      throw err;
+    }
   }
 }
 
@@ -2953,6 +3258,16 @@ async function extractTailFrame(source, opts) {
   }
 }
 
+const MAX_MANUAL_RETRIES = 2; // 同一提示词失败重试上限：复用同一任务 id，超限明确报错，绝不静默多发
+
+function jobIdempotencyKey(pid, nodeId, kind, plan) {
+  const ref = plan.referenceImage ? String(plan.referenceImage) : '';
+  const refHash = ref ? crypto.createHash('sha256').update(ref.slice(0, 65536) + ':' + ref.length).digest('hex').slice(0, 16) : '';
+  const parts = [pid, nodeId, kind, plan.prompt || '', refHash,
+    (plan.model && plan.model.modelName) || '', plan.ratio || '', plan.durationSeconds || ''].join('|');
+  return crypto.createHash('sha256').update(parts).digest('hex').slice(0, 32);
+}
+
 function createJob(store, nodeId, kindOverride, projectId, chainOpts) {
   const pid = resolveProjectId(store, projectId);
   const canvas = loadCanvasOf(store, pid);
@@ -2965,15 +3280,59 @@ function createJob(store, nodeId, kindOverride, projectId, chainOpts) {
     throw new ProviderError('连线不合法，无法生成：' + problems.join('；'), 400, 'provider');
   }
   const plan = planGeneration(store, node, kind, pid);
+  const idempotencyKey = jobIdempotencyKey(pid, nodeId, kind, plan);
+  const chainKey = chainKeyForNode(canvas, node);
+  const manual = !!(chainOpts && chainOpts.manual);
   const data = store.load('jobs', seedJobs());
+  const sameKey = data.jobs.filter((j) => j.idempotencyKey === idempotencyKey);
+  // 幂等去重：同键已有在跑任务 -> 直接返回原任务，不新建（防双击/双发烧额度）
+  const active = sameKey.find((j) => j.status === 'queued' || j.status === 'running');
+  if (active) {
+    active._deduped = true;
+    return active;
+  }
+  if (manual) {
+    // 同键 30 分钟内刚成功：直接返回原结果（一段一条，不多抽）
+    const recentSuccess = sameKey.filter((j) => j.status === 'success')
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
+    if (recentSuccess && Date.now() - Date.parse(recentSuccess.updatedAt) < 30 * 60 * 1000) {
+      recentSuccess._deduped = true;
+      recentSuccess._dedupedSuccess = true;
+      return recentSuccess;
+    }
+    // 失败重试复用同一任务 id（保留 attemptLog），上限 2 次
+    const lastFailed = sameKey.filter((j) => j.status === 'failed')
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
+    if (lastFailed) {
+      if ((lastFailed.retryCount || 0) >= MAX_MANUAL_RETRIES) {
+        throw new ProviderError('同一提示词已重试 ' + MAX_MANUAL_RETRIES + ' 次仍失败，已停止自动重试防烧额度：改提示词或参考图后再生成', 429, 'quota');
+      }
+      lastFailed.status = 'queued';
+      lastFailed.progress = 0;
+      lastFailed.error = null;
+      lastFailed.reason = null;
+      lastFailed.attempts = 0;
+      lastFailed.accountIdsTried = [];
+      lastFailed.retryCount = (lastFailed.retryCount || 0) + 1;
+      lastFailed.chainKey = chainKey;
+      lastFailed.chainAccountId = (chainOpts && chainOpts.chainAccountId) || getChainPin(store, pid, chainKey);
+      lastFailed.updatedAt = nowIso();
+      store.save('jobs', data);
+      updateNode(store, nodeId, (n) => { n.status = 'running'; n.error = null; }, pid);
+      lastFailed._reused = true;
+      return lastFailed;
+    }
+  }
   const job = {
     id: nextId(data, 'j'), nodeId, projectId: pid, kind, platform: plan.platform,
     status: 'queued', progress: 0, attempts: 0, accountIdsTried: [],
     accountId: null, attemptLog: [], result: null, error: null,
     reason: null, degradedFrom: null, createdAt: nowIso(), updatedAt: nowIso(),
     chainId: (chainOpts && chainOpts.chainId) || null,
-    chainAccountId: (chainOpts && chainOpts.chainAccountId) || null,
+    chainAccountId: (chainOpts && chainOpts.chainAccountId) || getChainPin(store, pid, chainKey),
     autoChainedFrom: (chainOpts && chainOpts.autoChainedFrom) || null,
+    idempotencyKey, chainKey, retryCount: 0,
+    modelUsed: null, modelLabel: null, gatewayTaskId: null, quotaUnits: 0, anchorPack: null,
   };
   data.jobs.push(job);
   store.save('jobs', data);
@@ -3002,9 +3361,11 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
   }
   if (plan.kind === 'image') {
     if (plan.platform === 'dola') {
-      const prompt = await refineDolaPrompt('image', plan, opts);
+      const refined = await refineDolaPrompt('image', plan, opts);
+      const prompt = (plan.anchorPrefix ? plan.anchorPrefix + '\n' : '') + refined;
       return dolaImage({
         fetchImpl, gatewayUrl: apiKey, prompt, ratio: plan.ratio, sessionKey: plan.sessionKey, modelName: model.modelName,
+        idempotencyKey: plan.idempotencyKey, onMeta: (m) => { plan.gatewayMeta = m; },
         referenceImage: plan.referenceImage, outputsDir: opts.outputsDir,
         pollMs: opts.pollMs, deadlineMs: opts.deadlineMs, sleep: opts.sleep, onProgress,
       });
@@ -3014,9 +3375,11 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
   }
   if (plan.kind === 'video') {
     if (plan.platform === 'dola') {
-      const prompt = await refineDolaPrompt('video', plan, opts);
+      const refined = await refineDolaPrompt('video', plan, opts);
+      const prompt = (plan.anchorPrefix ? plan.anchorPrefix + '\n' : '') + refined;
       return dolaVideo({
         fetchImpl, gatewayUrl: apiKey, prompt, sessionKey: plan.sessionKey, modelName: model.modelName,
+        idempotencyKey: plan.idempotencyKey, onMeta: (m) => { plan.gatewayMeta = m; },
         referenceImage: plan.referenceImage, durationSeconds: plan.durationSeconds,
         outputsDir: opts.outputsDir,
         pollMs: opts.pollMs, deadlineMs: opts.deadlineMs, sleep: opts.sleep, onProgress,
@@ -3070,6 +3433,33 @@ async function probeAudioDuration(filename, opts, buffer) {
   return null;
 }
 
+// Dola 生成前预检：全池账本到顶（含在跑任务预留）时拦截并给出明确警告，不提交、不烧额度。
+// 预留口径：图片在跑任务按 4 张预留（Dola 一次会话实际出 3-4 张，用户 2026-12-07 实测口径），视频按 1。
+function dolaPrecheck(store, plan, opts) {
+  const o = opts || {};
+  const nowMs = o.nowMs === undefined ? Date.now() : o.nowMs;
+  const limits = dolaLimits(o.env);
+  const limit = plan.kind === 'image' ? limits.image : limits.video;
+  const accountsData = store.load('accounts', seedAccounts());
+  const jobsData = store.load('jobs', seedJobs());
+  const usable = accountsData.accounts.filter((a) => a.platform === 'dola' && a.enabled);
+  if (!usable.length) return { ok: true }; // 无账号时交给调度给出原有明确报错
+  const reservedFor = (accountId) => jobsData.jobs
+    .filter((j) => j.platform === 'dola' && j.kind === plan.kind && j.accountId === accountId && (j.status === 'running' || j.status === 'queued'))
+    .reduce((sum) => sum + (plan.kind === 'image' ? 4 : 1), 0);
+  const anyRoom = usable.some((a) => {
+    const led = dolaLedgerOf(a, nowMs);
+    const used = plan.kind === 'image' ? led.imageUsed : led.videoUsed;
+    return used + reservedFor(a.id) < limit;
+  });
+  if (anyRoom) return { ok: true };
+  const unit = plan.kind === 'image' ? '张' : '条';
+  return {
+    ok: false,
+    reason: 'Dola 今日' + (plan.kind === 'image' ? '图片' : '视频') + '额度已达上限（每账号 ' + limit + ' ' + unit + '/日，用户口径待核实），已拦截未提交生成；明日重置，或等其他账号额度恢复后再生成',
+  };
+}
+
 function failJob(store, job, reason) {
   updateJob(store, job.id, { status: 'failed', progress: 100, error: reason });
   updateNode(store, job.nodeId, (n) => { n.status = 'failed'; n.error = reason; }, job.projectId);
@@ -3077,9 +3467,25 @@ function failJob(store, job, reason) {
 }
 
 function succeedJob(store, job, plan, result, accountId, opts) {
-  updateJob(store, job.id, { status: 'success', progress: 100, result, accountId, error: null });
+  const o = opts || {};
+  const nowMs = o.nowMs === undefined ? Date.now() : o.nowMs;
+  const meta = plan.gatewayMeta || {};
+  const modelLabel = meta.modelLabel || (plan.model ? (plan.model.displayName || plan.model.modelName || plan.provider) : plan.provider);
+  const quotaUnits = plan.platform === 'dola' && (plan.kind === 'image' || plan.kind === 'video')
+    ? Math.max(1, Math.min(8, meta.mediaCount || 1)) : 0;
+  updateJob(store, job.id, {
+    status: 'success', progress: 100, result, accountId, error: null,
+    modelUsed: plan.model ? (plan.model.modelName || null) : null,
+    modelLabel, gatewayTaskId: meta.gatewayTaskId || null, quotaUnits,
+    sessionKey: plan.sessionKey || null,
+  });
+  // Dola 账本按实际消耗记 + 链钉住实际成功账号（后续段沿用，保上下文）
+  if (plan.platform === 'dola' && accountId && quotaUnits > 0) {
+    recordDolaQuota(store, accountId, plan.kind, quotaUnits, nowMs);
+    if (plan.chainKey) setChainPin(store, resolveProjectId(store, job.projectId), plan.chainKey, accountId);
+  }
   clearHistoryDeleted(store, job.projectId, job.nodeId);
-  updateNode(store, job.nodeId, (n) => {
+  const updatedNode = updateNode(store, job.nodeId, (n) => {
     n.status = 'success';
     n.error = null;
     n.result = result;
@@ -3096,7 +3502,7 @@ function succeedJob(store, job, plan, result, accountId, opts) {
     }
     if (plan.kind === 'image') {
       const c = parseContent(n);
-      c.modelUsed = plan.model ? (plan.model.displayName || plan.model.modelName || plan.provider) : plan.provider;
+      c.modelUsed = modelLabel;
       const freshJob = store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
       if (freshJob && freshJob.degradedFrom === 'dola') c.accountNotice = 'Dola 不可用，已降级到智谱免费生图';
       else delete c.accountNotice;
@@ -3104,7 +3510,7 @@ function succeedJob(store, job, plan, result, accountId, opts) {
     }
     if (plan.kind === 'video') {
       const c = parseContent(n);
-      c.modelUsed = plan.model ? (plan.model.displayName || plan.model.modelName || plan.provider) : plan.provider;
+      c.modelUsed = modelLabel;
       const freshJob = store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
       if (freshJob && freshJob.attempts > 1) c.accountNotice = '已自动切换账号重试成功';
       else delete c.accountNotice;
@@ -3130,6 +3536,17 @@ function succeedJob(store, job, plan, result, accountId, opts) {
       n.durationSec = plan.composeResult.totalDuration;
     }
   }, job.projectId);
+  if (!updatedNode) {
+    // 孤儿结果：生成成功但节点已被删除，结果落盘在 outputs 且 jobs 有记录，写日志不静默丢
+    const d = store.load('jobs', seedJobs());
+    const j = d.jobs.find((x) => x.id === job.id);
+    if (j) {
+      j.orphanResult = result;
+      j.attemptLog.push({ accountId: accountId || null, accountName: '结果回传', outcome: 'orphan-result', reason: '生成成功但节点已被删除，结果保留在任务记录与 outputs 文件中' });
+      store.save('jobs', d);
+    }
+    console.error('[orphan-result] job=' + job.id + ' node=' + job.nodeId + ' result=' + String(result).slice(0, 120));
+  }
   // 统一调度：成功后下游自动接力（同一条链、账号亲和延续）
   try { chainDownstream(store, job, accountId, opts || {}); } catch (e) { /* 接力失败不影响本任务成功 */ }
   return store.load('jobs', seedJobs()).jobs.find((j) => j.id === job.id);
@@ -3155,7 +3572,7 @@ async function attemptSequence(store, job, plan, pinnedId, opts, isDegrade) {
       : rules;
     candidates = selectCandidates(accounts, {
       platform: plan.platform, region: plan.region, rules: effRules,
-      tried: freshJob ? freshJob.accountIdsTried : [], nowMs, rrCursor: accountsData.rrCursor,
+      tried: freshJob ? freshJob.accountIdsTried : [], nowMs, rrCursor: accountsData.rrCursor, kind: plan.kind,
     });
     if (rules.rotation === 'roundRobin' && candidates.length > 0) {
       const fresh = store.load('accounts', seedAccounts());
@@ -3180,6 +3597,7 @@ async function attemptSequence(store, job, plan, pinnedId, opts, isDegrade) {
       sawNoKey = keyInfo.ref;
       const data = store.load('jobs', seedJobs());
       const j = data.jobs.find((x) => x.id === job.id);
+      if (!j) continue;
       j.attemptLog.push({ accountId: account.id, accountName: account.name, outcome: 'no-key', reason: '未配置密钥：环境变量 ' + (keyInfo.ref || '（无）') + ' 为空' });
       j.updatedAt = nowIso();
       store.save('jobs', data);
@@ -3187,6 +3605,7 @@ async function attemptSequence(store, job, plan, pinnedId, opts, isDegrade) {
     }
     const data = store.load('jobs', seedJobs());
     const j = data.jobs.find((x) => x.id === job.id);
+    if (!j) continue;
     j.attempts += 1;
     j.accountIdsTried.push(account.id);
     j.accountId = account.id;
@@ -3202,17 +3621,24 @@ async function attemptSequence(store, job, plan, pinnedId, opts, isDegrade) {
       recordAttempt(store, account.id, true, opts.nowMs === undefined ? Date.now() : opts.nowMs, null);
       const d2 = store.load('jobs', seedJobs());
       const j2 = d2.jobs.find((x) => x.id === job.id);
-      j2.attemptLog.push({ accountId: account.id, accountName: account.name, outcome: 'success', reason: '' });
+      if (j2) j2.attemptLog.push({ accountId: account.id, accountName: account.name, outcome: 'success', reason: '' });
       store.save('jobs', d2);
       return { ok: true, result, accountId: account.id };
     } catch (err) {
       const kind = classifyError(err);
       recordAttempt(store, account.id, false, opts.nowMs === undefined ? Date.now() : opts.nowMs, kind);
+      if (plan.platform === 'dola' && kind === 'quota') {
+        markDolaQuotaExhausted(store, account.id, plan.kind, opts.nowMs === undefined ? Date.now() : opts.nowMs, opts.env);
+      }
       const d2 = store.load('jobs', seedJobs());
       const j2 = d2.jobs.find((x) => x.id === job.id);
-      j2.attemptLog.push({ accountId: account.id, accountName: account.name, outcome: kind, reason: err.message });
+      if (j2) j2.attemptLog.push({ accountId: account.id, accountName: account.name, outcome: kind, reason: err.message });
       store.save('jobs', d2);
       lastError = err;
+      // 提交结果未知（网关可能已收到并开始生成）：停手不换号重提，防同一提示词重复烧额度
+      if (err.ambiguousSubmit) {
+        return { ok: false, ambiguous: true, reason: '生成提交结果未知（网关连接中断，Dola 可能已开始生成），已停止重试防重复烧额度：稍后看 Dola 会话或改提示词再生成。详情：' + err.message };
+      }
       if (pinnedId && !isDegrade) {
         return { ok: false, pinned: true, reason: '指定账号调用失败：' + err.message };
       }
@@ -3229,7 +3655,32 @@ async function attemptSequence(store, job, plan, pinnedId, opts, isDegrade) {
   };
 }
 
+const executingJobs = new Set(); // 同一任务并发 executeJob 防重入（许愿/自动接力/手动三路并发时只跑一份）
+
+async function waitForJobTerminal(store, jobId, opts) {
+  const sleep = (opts && opts.sleep) || defaultSleep;
+  const deadline = Date.now() + ((opts && opts.waitDeadlineMs) || 15 * 60 * 1000);
+  for (;;) {
+    const job = store.load('jobs', seedJobs()).jobs.find((j) => j.id === jobId);
+    if (!job) return null;
+    if (['success', 'failed'].includes(job.status) || !executingJobs.has(jobId)) return job;
+    if (Date.now() > deadline) return job;
+    await sleep(200);
+  }
+}
+
 async function executeJob(store, jobId, opts) {
+  const o = opts || {};
+  if (executingJobs.has(jobId)) return waitForJobTerminal(store, jobId, o);
+  executingJobs.add(jobId);
+  try {
+    return await executeJobInner(store, jobId, o);
+  } finally {
+    executingJobs.delete(jobId);
+  }
+}
+
+async function executeJobInner(store, jobId, opts) {
   const o = opts || {};
   const data = store.load('jobs', seedJobs());
   const job = data.jobs.find((j) => j.id === jobId);
@@ -3242,8 +3693,31 @@ async function executeJob(store, jobId, opts) {
   const problems = validateNodeConnections(canvas, node);
   if (problems.length) return failJob(store, job, '连线不合法，无法生成：' + problems.join('；'));
   const plan = planGeneration(store, node, job.kind, pid);
-  // 会话连续性：一个项目（剧本）一个 Dola 对话，段与段在同一对话续聊
-  plan.sessionKey = pid;
+  // 会话连续性：一条连续链一个 Dola 对话（项目+链），链内串行续聊保上下文；不同链不同会话可并行
+  plan.chainKey = job.chainKey || chainKeyForNode(canvas, node);
+  plan.sessionKey = pid + ':' + plan.chainKey;
+  plan.idempotencyKey = job.idempotencyKey || null;
+
+  // Dola kill-switch：关闭时直接拒绝提交，不烧额度（guava 上 .env 加 DOLA_DISABLED=1 后重启）
+  if (plan.platform === 'dola' && dolaDisabled(o.env)) {
+    return failJob(store, job, 'Dola 通道已手动关闭（kill-switch DOLA_DISABLED），未提交生成；恢复请去掉该开关后重启画布');
+  }
+
+  // Dola 额度预检：按账号账本（图片/视频分别记），全池到顶先警告拦截不硬生
+  if (plan.platform === 'dola' && (plan.kind === 'image' || plan.kind === 'video')) {
+    const pre = dolaPrecheck(store, plan, o);
+    if (!pre.ok) return failJob(store, job, pre.reason);
+  }
+
+  // 锚点包注入：同一套角色参考/风格锁定/剧本摘要注入每个账号的开工提示词；
+  // 无自带参考图时用锚点角色图兜底（续接尾帧优先，尾帧逻辑在下方覆盖）
+  if (plan.platform === 'dola' && (plan.kind === 'image' || plan.kind === 'video')) {
+    const pack = buildAnchorPack(store, canvas, pid);
+    plan.anchorPack = pack;
+    plan.anchorPrefix = anchorPrefixOf(pack);
+    if (!plan.referenceImage && pack.refUrls.length) plan.referenceImage = pack.refUrls[0];
+    updateJob(store, job.id, { anchorPack: { refNodeIds: pack.refNodeIds, style: !!pack.style, summaryChars: pack.summary.length }, chainKey: plan.chainKey });
+  }
 
   // 合成：本地 ffmpeg 拼接，不走账号调度
   if (plan.kind === 'compose') {
@@ -3334,6 +3808,8 @@ async function executeJob(store, jobId, opts) {
   const pinnedId = findPinnedAccountId(canvas, job.nodeId);
   let res = await attemptSequence(store, job, plan, pinnedId, o, false);
   if (res.ok) return succeedJob(store, job, plan, res.result, res.accountId, o);
+  // 提交结果未知时不降级、不换平台重生（Dola 可能已生成，一段一条）
+  if (res.ambiguous) return failJob(store, job, res.reason);
 
   // 统一调度路由链：主平台全灭后按链逐平台降级（固定账号不降级，fail-closed）；
   // 视频链只有 Dola（用户定，不降级智谱）；音频智谱全灭后 Edge TTS 兜底（链外兜底，保持原行为）
@@ -3386,12 +3862,57 @@ async function executeJob(store, jobId, opts) {
   return failJob(store, job, res.reason);
 }
 
+// 项目级并行调度：把整个剧本按依赖分层，同层互不依赖的镜头同时开工、分给不同账号并行；
+// 有依赖的链（续接/上下游）保持串行接力，链内固定账号保一致性，不同链可并行用不同账号。
+function dispatchProject(store, projectId, opts) {
+  const pid = resolveProjectId(store, projectId);
+  const canvas = loadCanvasOf(store, pid);
+  const started = [];
+  const jobsData = store.load('jobs', seedJobs());
+  const busy = new Set(jobsData.jobs.filter((j) => j.projectId === pid && ['queued', 'running'].includes(j.status)).map((j) => j.nodeId));
+  for (const n of canvas.nodes || []) {
+    if (!GENERATABLE.includes(n.nodeType)) continue;
+    if (n.status === 'running' || busy.has(n.id)) continue;
+    const ups = upstreamNodes(canvas, n.id);
+    const rootsReady = ups.every((u) => u.status === 'success' || (u.nodeType === 'upload' && !!u.result) || u.nodeType === 'account' || u.nodeType === 'storyboard');
+    if (!rootsReady) continue;
+    if (n.nodeType === 'compose') {
+      const seg = collectComposeSegments(canvas, n);
+      if (!seg.segments.length || seg.missing.length) continue;
+    }
+    try {
+      const job = createJob(store, n.id, null, pid, { chainId: 'root:' + n.id, chainAccountId: null, autoChainedFrom: null });
+      started.push(job.id);
+      setImmediate(() => {
+        executeJob(store, job.id, opts || {}).catch((e) => {
+          try { failJob(store, job, '生成执行异常：' + e.message); } catch (e2) { /* 忽略 */ }
+        });
+      });
+    } catch (e) { /* 连线不合法的节点跳过 */ }
+  }
+  return started;
+}
+
+function handleRunProject(req, res) {
+  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '方法不支持' });
+  return readBody(req, res, (body) => {
+    try {
+      const started = dispatchProject(store, body.projectId || null, {});
+      sendJson(res, 200, { ok: true, started, count: started.length });
+    } catch (e) {
+      sendJson(res, e.status || 400, { ok: false, error: e.message });
+    }
+  });
+}
+
 function handleGenerate(req, res) {
   if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '方法不支持' });
   return readBody(req, res, (body) => {
     try {
-      const job = createJob(store, asStr(body.nodeId, 100), body.kind, body.projectId || null);
-      sendJson(res, 200, { ok: true, jobId: job.id, job });
+      const job = createJob(store, asStr(body.nodeId, 100), body.kind, body.projectId || null, { manual: true });
+      const deduped = !!job._deduped;
+      sendJson(res, 200, { ok: true, jobId: job.id, job, deduped });
+      if (deduped) return; // 同键任务已在跑或刚成功：不重复执行、不重复烧额度
       setImmediate(() => {
         executeJob(store, job.id).catch((e) => {
           try { failJob(store, job, '生成执行异常：' + e.message); } catch (e2) { /* 忽略 */ }
@@ -3431,6 +3952,7 @@ function handleSchedulerStatus(req, res) {
       running: !!(lock && lock.running),
       callCount: a.callCount || 0, successCount: a.successCount || 0, failureCount: a.failureCount || 0,
       lastUsedAt: a.lastUsedAt || null,
+      dolaQuota: a.platform === 'dola' ? dolaQuotaSummary(a, nowMs) : null,
     };
   });
   const active = jobsData.jobs.filter((j) => ['queued', 'running'].includes(j.status));
@@ -3444,6 +3966,8 @@ function handleSchedulerStatus(req, res) {
     accounts,
     routes: ROUTES,
     accountGapMs: accountGapMs({}),
+    dolaDisabled: dolaDisabled(),
+    dolaLimits: dolaLimits(),
     rules: accountsData.schedulerRules || null,
   });
 }
@@ -4816,32 +5340,43 @@ async function executeWish(store, wishId, opts) {
     pushResult('triggerGeneration', id, 'failed', '存在循环依赖，无法确定生成顺序', '');
   }
   let stopped = false;
-  for (const id of order) {
+  // 统一调度：按依赖分波并行派发——同一波内互不依赖的段并行（不同链不同账号并行，账号锁保证同账号串行），
+  // 失败只标记失败段及其下游，已开工的其他链不受影响；单账号时自动退化为串行（账号锁排队）。
+  const doneSet = new Set();
+  const pending = order.slice();
+  const upstreamOf = (id) => {
+    const c = loadCanvasOf(store, pid);
+    return upstreamNodes(c, id).map((n) => n.id).filter((x) => targets.includes(x));
+  };
+  while (pending.length) {
     const cur = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
     if (cur && cur.stopRequested) { stopped = true; break; }
-    const c2 = loadCanvasOf(store, pid);
-    const blockedBy = upstreamNodes(c2, id).filter((n) => failedSet.has(n.id));
-    if (blockedBy.length) {
-      failedSet.add(id);
-      pushResult('triggerGeneration', id, 'skipped', '上游节点生成失败，已跳过', '');
-      updateWish(store, wishId, { results });
-      continue;
-    }
-    try {
-      const job = createJob(store, id, null, pid);
-      const done = await executeJob(store, job.id, opts);
-      if (done && done.status === 'success') {
-        pushResult('triggerGeneration', id, 'success', '', '');
-      } else if (done && done.status === 'queued') {
-        pushResult('triggerGeneration', id, 'success', '已排队：' + (done.reason || '后端待接入'), '');
-      } else {
+    const ready = pending.filter((id) => upstreamOf(id).every((u) => doneSet.has(u) || failedSet.has(u)));
+    if (!ready.length) break; // 理论上 topo 已排除环，防御性退出
+    await Promise.all(ready.map(async (id) => {
+      const blockedBy = upstreamOf(id).filter((u) => failedSet.has(u));
+      if (blockedBy.length) {
         failedSet.add(id);
-        pushResult('triggerGeneration', id, 'failed', (done && done.error) || '生成失败', '');
+        pushResult('triggerGeneration', id, 'skipped', '上游节点生成失败，已跳过', '');
+        return;
       }
-    } catch (e) {
-      failedSet.add(id);
-      pushResult('triggerGeneration', id, 'failed', e.message, '');
-    }
+      try {
+        const job = createJob(store, id, null, pid);
+        const done = await executeJob(store, job.id, opts);
+        if (done && done.status === 'success') {
+          pushResult('triggerGeneration', id, 'success', '', '');
+        } else if (done && done.status === 'queued') {
+          pushResult('triggerGeneration', id, 'success', '已排队：' + (done.reason || '后端待接入'), '');
+        } else {
+          failedSet.add(id);
+          pushResult('triggerGeneration', id, 'failed', (done && done.error) || '生成失败', '');
+        }
+      } catch (e) {
+        failedSet.add(id);
+        pushResult('triggerGeneration', id, 'failed', e.message, '');
+      }
+    }));
+    for (const id of ready) { doneSet.add(id); pending.splice(pending.indexOf(id), 1); }
     updateWish(store, wishId, { results });
   }
 
@@ -5141,8 +5676,17 @@ function handleOutputs(req, res, filename) {
   const range = req.headers.range;
   const rangeMatch = range && /^bytes=(\d*)-(\d*)$/.exec(range);
   if (rangeMatch) {
-    const start = rangeMatch[1] ? parseInt(rangeMatch[1], 10) : 0;
-    const end = rangeMatch[2] ? Math.min(parseInt(rangeMatch[2], 10), stat.size - 1) : stat.size - 1;
+    // 后缀请求 bytes=-N 表示最后 N 字节（Safari 媒体拖动会用），start 不能算成 0
+    let start;
+    let end;
+    if (!rangeMatch[1] && rangeMatch[2]) {
+      const suffixLen = parseInt(rangeMatch[2], 10);
+      start = Math.max(0, stat.size - suffixLen);
+      end = stat.size - 1;
+    } else {
+      start = rangeMatch[1] ? parseInt(rangeMatch[1], 10) : 0;
+      end = rangeMatch[2] ? Math.min(parseInt(rangeMatch[2], 10), stat.size - 1) : stat.size - 1;
+    }
     if (start > end || start >= stat.size) {
       res.writeHead(416, { 'Content-Range': 'bytes */' + stat.size });
       return res.end();
@@ -5232,6 +5776,7 @@ const server = http.createServer((req, res) => {
   m = pathname.match(/^\/api\/agent\/wishes\/([^/]+)\/fail$/);
   if (m) return handleAgentWishFail(req, res, decodeURIComponent(m[1]));
   if (pathname === '/api/generate') return handleGenerate(req, res);
+  if (pathname === '/api/projects/run') return handleRunProject(req, res);
   if (pathname === '/api/jobs') return handleJobs(req, res, null);
   m = pathname.match(/^\/api\/jobs\/([^/]+)$/);
   if (m) return handleJobs(req, res, decodeURIComponent(m[1]));
@@ -5245,7 +5790,32 @@ const server = http.createServer((req, res) => {
   res.end('Not found');
 });
 
+// 启动恢复：服务重启（guava 深睡/保活重启）后，在途 running 任务永远不会回来——标失败并置节点失败，
+// 让用户能重跑失败段，而不是节点永远转圈。queued 的 GPU 桩任务保持排队。
+function recoverInterruptedJobs(store) {
+  const data = store.load('jobs', seedJobs());
+  let recovered = 0;
+  for (const job of data.jobs) {
+    if (job.status !== 'running') continue;
+    job.status = 'failed';
+    job.progress = 100;
+    job.error = '服务重启，任务中断：请重新生成（失败段单独重跑即可）';
+    job.updatedAt = nowIso();
+    job.attemptLog.push({ accountId: job.accountId || null, accountName: '启动恢复', outcome: 'interrupted', reason: '服务重启时任务在途，已标失败' });
+    recovered += 1;
+    try {
+      updateNode(store, job.nodeId, (n) => { if (n.status === 'running') { n.status = 'failed'; n.error = job.error; } }, job.projectId);
+    } catch (e) { /* 节点可能已删 */ }
+  }
+  if (recovered) store.save('jobs', data);
+  return recovered;
+}
+
 if (require.main === module) {
+  process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e && e.stack || e));
+  process.on('uncaughtException', (e) => console.error('[uncaughtException]', e && e.stack || e));
+  const recovered = recoverInterruptedJobs(store);
+  if (recovered) console.error('[boot-recovery] 已标记 ' + recovered + ' 个中断任务为失败');
   server.listen(PORT, HOST, () => {
     console.log('创作工作台已启动: http://' + HOST + ':' + PORT + ' (视频 ' + FILES.video + ' / 生图 ' + FILES.image + ' / 画布 ' + FILES.canvas + ')');
   });
@@ -5276,7 +5846,10 @@ module.exports = {
   sanitizeAgentSettings, sanitizeSchedulerRules, isAuthorized,
   NODE_TYPES, PLATFORMS, PROVIDERS, PLATFORM_ALLOWED_REGIONS, GENERATABLE,
   ProviderError, classifyError, cooldownUntilFor, regionOk, accountUsable,
-  withAccountLock, accountGapMs, ROUTES, routeChainFor, planForPlatform, downstreamNodes, upstreamReady, chainDownstream, accountLocks,
+  withAccountLock, accountGapMs, ROUTES, routeChainFor, planForPlatform, downstreamNodes, upstreamReady, chainDownstream, accountLocks, dispatchProject,
+  quotaExhausted, quotaResetPassed, dolaLimits, dolaLedgerOf, dolaQuotaExhausted, recordDolaQuota, markDolaQuotaExhausted, dolaQuotaSummary,
+  dolaDisabled, dolaPrecheck, chainKeyForNode, getChainPin, setChainPin, buildAnchorPack, anchorPrefixOf,
+  jobIdempotencyKey, MAX_MANUAL_RETRIES, recoverInterruptedJobs, waitForJobTerminal, executingJobs,
   selectCandidates, pinnedCheck, recordAttempt, resolveKey,
   chatCompletion, zhipuImage, zhipuVideo, dolaImage, dolaVideo, dolaGenerate, refineDolaPrompt, ensureDolaSeeds, planGeneration, jobKindForNode,
   createJob, executeJob, attemptSequence, updateNode, updateJob,

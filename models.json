@@ -1,6 +1,15 @@
 {
   "models": [
     {
+      "id": "m_seed_dola_image_45",
+      "provider": "dola",
+      "displayName": "Dola Seedream 4.5（生图）",
+      "modelName": "seedream-4.5",
+      "baseUrl": "",
+      "credentialRef": "DOLA_GATEWAY_URL",
+      "enabled": true
+    },
+    {
       "id": "m_seed_workbuddy_glm",
       "provider": "workbuddy",
       "displayName": "GLM-5.3-Flash（WorkBuddy 看图）",
