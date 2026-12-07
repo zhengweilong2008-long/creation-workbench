@@ -4027,7 +4027,8 @@ const ACTION_TYPES = ['createNode', 'setNodeTitle', 'setNodePrompt', 'connectNod
 
 // 动作词表说明（规划提示词与直连桥 pending 上下文共用同一份，避免两边漂移）
 const ACTION_VOCABULARY = '每个动作的 type 只能是：createNode、setNodeTitle、setNodePrompt、connectNodes、setNodePositions、triggerGeneration、deleteNode、deleteEdge、autoLayout。\n'
-  + 'createNode 字段：nodeType（text/image/video/model/compress/storyboard/account/audio/compose/upload）、title、prompt、可选 position{x,y}、可选 ref（字符串别名，供后续动作引用新节点）、storyboard 节点需带 storyboard{shotNumber,description,dialogue,durationSeconds,referenceImage,groupId}、account 节点可带 accountId、model 节点可带 modelId、video 节点固定走 Dola Seedance（platform 填 dola 或不填）、compose 节点可带 segmentOrder（上游视频 ref/id 有序表）、audio 节点可带 voice。\n'
+  + 'createNode 字段：nodeType（text/image/video/model/compress/storyboard/account/audio/compose/upload）、title、prompt、可选 position{x,y}、可选 ref（字符串别名，供后续动作引用新节点）、storyboard 节点需带 storyboard{shotNumber,description,dialogue,durationSeconds,referenceImage,groupId}、account 节点可带 accountId、model 节点可带 modelId、video 节点固定走 Dola Seedance（platform 填 dola 或不填）、compose 节点可带 segmentOrder（上游视频 ref/id 有序表）、audio 节点可带 voice。image/video 节点可带 ratio（16:9/9:16/1:1/4:3/3:4）和 durationSeconds（video）。\n'
+  + '生图/生视频 prompt 只写画面内容本身：不要加 "Generate image:" 之类元前缀，不要在 prompt 末尾拼比例数字（如 ", 4:3"）；比例只通过 ratio 字段给。用户说竖屏/竖版就 ratio=9:16，横屏 16:9。prompt 里写了比例词与 ratio 字段必须一致，不许一个写 9:16 一个给 4:3。\n'
   + '连线必须符合上下游分支矩阵：文本->图片/视频/音频/分镜/文本/模型/压缩；分镜->图片/视频/文本；图片->视频/图片/合成/文本/模型；视频->视频/文本/音频/合成；音频->视频/合成；合成无下游；账号->图片/视频/音频/文本；模型/压缩->文本；上传图片->视频/图片/文本/合成/模型；上传视频->合成/视频/文本；上传音频->合成/视频。做成片时搭 分镜->逐镜图片->逐镜视频->合成 链，并对合成节点 triggerGeneration。\n'
   + 'setNodeTitle/setNodePrompt 字段：nodeId（已有节点 id）或 nodeRef（别名）、title/prompt。\n'
   + 'connectNodes 字段：source/target（已有节点 id）或 sourceRef/targetRef（别名）。\n'
@@ -5233,6 +5234,10 @@ async function submitBridgePlan(store, wishId, rawActions, opts) {
 function failBridgeWish(store, wishId, reason, opts) {
   const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
   if (!wish) throw new ProviderError('许愿不存在', 404, 'provider');
+  // 状态守卫：只有还在等规划的许愿能被桥报失败，已完成/执行中的不能翻成失败
+  if (!['awaitingPlan', 'thinking', 'planning'].includes(wish.status)) {
+    throw new ProviderError('许愿当前状态为 ' + wish.status + '，不能再标记规划失败', 409, 'provider');
+  }
   const settings = sanitizeAgentSettings(null, store.load('models', seedModels()).agentSettings);
   const stageId = wish.plannerStage || 'muse-bridge';
   const planner = findPlanner(settings, stageId) || { id: stageId, kind: 'bridge', label: PLANNER_LABELS[stageId] || stageId };
@@ -5306,9 +5311,20 @@ async function executeWish(store, wishId, opts) {
         if (action.nodeType === 'audio') { content.platform = action.platform || 'zhipu'; if (action.voice) content.voice = action.voice; }
         if (action.nodeType === 'compose') content.segmentOrder = (action.segmentOrder || []).map((x) => refMap[x] || x);
         if (action.nodeType === 'compress') content.compressionLevel = 'standard';
+        // 许愿大脑的 prompt 清洗：去掉元前缀与末尾拼的比例数字，比例改走 ratio 字段（大脑常写 9:16 又拼 , 4:3 打架）
+        let wishPrompt = String(action.prompt || '');
+        let wishRatio = NODE_RATIOS.includes(action.ratio) ? action.ratio : null;
+        if (action.nodeType === 'image' || action.nodeType === 'video') {
+          wishPrompt = wishPrompt.replace(/^\s*(generate\s+image|generate\s+video|生成图片|生成视频)\s*[:：]\s*/i, '');
+          const tailRatio = wishPrompt.match(/[,，]\s*(16:9|9:16|1:1|4:3|3:4)\s*$/);
+          if (tailRatio) { if (!wishRatio) wishRatio = tailRatio[1]; wishPrompt = wishPrompt.slice(0, tailRatio.index).trim(); }
+          const innerRatio = wishPrompt.match(/\b(16:9|9:16|1:1|4:3|3:4)\b/);
+          if (innerRatio) wishRatio = innerRatio[1];
+        }
         const node = sanitizeNode({
           id: 'tmp_wish', nodeType: action.nodeType, title: action.title,
-          prompt: action.prompt, position: action.position || autoPos(),
+          prompt: wishPrompt, position: action.position || autoPos(),
+          ratio: wishRatio, durationSec: Number.isFinite(action.durationSeconds) ? action.durationSeconds : null,
           content, status: 'idle', result: null, error: null,
         }, canvas, {}, new Set(canvas.nodes.map((n) => n.id)));
         canvas.nodes.push(node);
@@ -5466,6 +5482,10 @@ function undoWish(store, wishId) {
   const wish = data.wishes.find((w) => w.id === wishId);
   if (!wish) throw new ProviderError('许愿不存在', 404, 'provider');
   if (!wish.snapshot) throw new ProviderError('这次许愿没有可撤销的快照（可能还没执行）', 400, 'provider');
+  if (wish.undoneAt) throw new ProviderError('这次许愿已经撤销过了，不能重复撤销', 409, 'provider');
+  if (['executing', 'thinking', 'planning', 'awaitingPlan'].includes(wish.status)) {
+    throw new ProviderError('许愿还在执行中，等它完成或停止后再撤销', 409, 'provider');
+  }
   const pid = resolveProjectId(store, wish.projectId);
   const current = loadCanvasOf(store, pid);
   const restored = JSON.parse(JSON.stringify(wish.snapshot));

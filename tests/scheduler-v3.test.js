@@ -99,6 +99,20 @@ test('chain affinity: selectCandidates prefers chain account via rules override'
   assert.equal(picked[0].id, 'a2', '亲和账号排第一（即使调用次数更多）');
 });
 
+test('wish brain: ratio field applied, prompt meta-prefix and trailing ratio token cleaned', async () => {
+  const canvas = { nodes: [], edges: [], groups: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {} };
+  const store = makeStore(canvas);
+  const done = await S.createWishFromPlan(store, '做一张竖屏参考图', 'auto', [
+    { type: 'createNode', nodeType: 'image', ref: 'img1', title: '参考图', prompt: 'Generate image: 9:16竖屏单帧参考图，蓝衣少女，无文字。, 4:3' },
+  ], { fetchImpl: async () => { throw new Error('no net'); }, env: {} });
+  assert.equal(done.status, 'completed');
+  const n = S.loadCanvasOf(store).nodes.find((x) => x.nodeType === 'image');
+  assert.ok(n);
+  assert.equal(n.ratio, '9:16');
+  assert.ok(!n.prompt.startsWith('Generate image'));
+  assert.ok(!/[,，]\s*4:3\s*$/.test(n.prompt));
+});
+
 test('prompt ratio wins over node default; image prompt carries single-image instruction', async () => {
   const canvas = { nodes: [node('i1', 'image', { prompt: '9:16竖屏参考图，蓝衣少女', ratio: '4:3' })], edges: [], groups: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {} };
   const store = makeStore(canvas);

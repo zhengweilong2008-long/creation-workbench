@@ -530,6 +530,8 @@ test('bridge: planWish waits in awaitingPlan; pending context complete; bridge p
   const node = S.loadCanvasOf(store).nodes.find((n) => n.title === '桥建的文本');
   assert.equal(node.result, '生成结果文本');
   await assert.rejects(() => S.submitBridgePlan(store, wish.id, [], fastOpts(fakeFetch())), /不在等待/);
+  assert.throws(() => S.failBridgeWish(store, wish.id, '迟到的失败报告', fastOpts(fakeFetch())), /不能再标记规划失败/);
+  assert.equal(store.load('jobs', { wishes: [] }).wishes.find((w) => w.id === wish.id).status, 'completed');
 });
 
 test('bridge: timeout falls back to deepseek with log trail', async () => {
