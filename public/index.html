@@ -587,8 +587,8 @@ html[data-theme="paper"] .color-row .dot{border-color:rgba(43,38,32,.3)}
     <div class="home-head"><div class="logo-mark">画</div><div><h1>创作工作台</h1><div class="sub">无限画布 · 服务端生成</div></div></div>
     <div class="scroll"><div class="home-body">
       <button class="new-card" id="newProjBtn"><span class="new-plus"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span><span>新建画布创作</span></button>
-      <div class="sec-title">我的项目</div>
-      <div class="proj-grid" id="projGrid"></div>
+      <div class="sec-title" style="display:flex;justify-content:space-between;align-items:center"><span>我的项目</span><button id="projSelBtn" style="background:none;border:none;color:var(--accent,#4f7cff);font-size:14px;padding:4px 2px">选择</button></div>
+      <div class="proj-grid" id="projGrid"></div><div id="projSelBar" style="display:none;position:sticky;bottom:0;background:var(--surface,#fff);border-top:1px solid var(--border,#e5e5e5);padding:10px 4px;gap:10px;align-items:center"><span id="projSelCount" style="flex:1;font-size:14px">已选 0 个</span><button class="btn" id="projSelCancel">取消</button><button class="btn danger" id="projSelDelete">删除</button></div>
     </div></div>
   </section>
   <section id="canvasView">
@@ -1983,22 +1983,40 @@ function refreshProjects(ls) {
 function loadProjects(ls) { return projectCache; }
 function saveProjects(ls, projects) { return projects; }
 function ensureProjects(ls) { return projectCache; }
+function applyProjectList(res) {
+  if (res && Array.isArray(res.projects)) {
+    projectCache = res.projects.map(normalizeProject);
+    projectCache.sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); });
+    return true;
+  }
+  return false;
+}
+var pendingCanvas = {};
 function createProject(ls, name) {
   return makeApi(ls, '').createProject(name || '未命名项目').then(function (res) {
-    return refreshProjects(ls).then(function () {
-      var created = res && res.project ? normalizeProject(res.project) : projectCache[0];
-      return projectCache.find(function (p) { return p.id === created.id; }) || created;
-    });
+    var created = res && res.project ? normalizeProject(res.project) : null;
+    if (!applyProjectList(res)) return refreshProjects(ls).then(function () { return created; });
+    if (created && res.canvas) pendingCanvas[created.id] = res.canvas;
+    return created;
   });
 }
 function renameProject(ls, pid, name) {
-  return makeApi(ls, pid).renameProject(pid, String(name || '').slice(0, 60)).then(function () {
-    return refreshProjects(ls);
+  return makeApi(ls, pid).renameProject(pid, String(name || '').slice(0, 60)).then(function (res) {
+    var p = projectCache.find(function (x) { return x.id === pid; });
+    if (p && res && res.project) { p.name = res.project.name; p.updatedAt = Date.now(); }
+    return projectCache;
   });
 }
 function deleteProject(ls, pid) {
-  return makeApi(ls, pid).deleteProject(pid).then(function () {
-    return refreshProjects(ls);
+  return makeApi(ls, pid).deleteProject(pid).then(function (res) {
+    if (!applyProjectList(res)) projectCache = projectCache.filter(function (p) { return p.id !== pid; });
+    return projectCache;
+  });
+}
+function deleteProjects(ls, ids) {
+  return apiFetch(ls, '/api/projects/delete-batch', { method: 'POST', body: { ids: ids } }).then(function (res) {
+    if (!applyProjectList(res)) projectCache = projectCache.filter(function (p) { return ids.indexOf(p.id) < 0; });
+    return res;
   });
 }
 function touchProject(ls, pid) {
@@ -2235,6 +2253,12 @@ function openProject(ls, pid) {
     groups: [], undoStack: [], redoStack: [], selection: [], multiMode: false, clipboard: null,
     _saveChain: Promise.resolve(), _localSeq: 0
   };
+  if (pendingCanvas[pid]) {
+    var sc = pendingCanvas[pid]; delete pendingCanvas[pid];
+    var norm = normalizeCanvas(sc, pid);
+    st.canvas = norm; st.groups = norm.groups;
+    return Promise.resolve(st);
+  }
   return reloadCanvas(st).then(function () { return st; });
 }
 function reloadCanvas(state) {
@@ -3883,7 +3907,7 @@ return {
   hasAccessToken: hasAccessToken, setAccessToken: setAccessToken, clearAccessToken: clearAccessToken, promptAccessToken: promptAccessToken,
   makeApi: makeApi, globalApi: globalApi,
   refreshProjects: refreshProjects, loadProjects: loadProjects, saveProjects: saveProjects, ensureProjects: ensureProjects,
-  createProject: createProject, renameProject: renameProject, deleteProject: deleteProject, touchProject: touchProject,
+  createProject: createProject, renameProject: renameProject, deleteProject: deleteProject, deleteProjects: deleteProjects, touchProject: touchProject,
   projectCanvas: projectCanvas, projectProgress: projectProgress, projectThumb: projectThumb,
   openProject: openProject, reloadCanvas: reloadCanvas, setViewport: setViewport, persistGroups: persistGroups,
   snapshot: snapshot, restoreGroups: restoreGroups, applyDoc: applyDoc, undo: undo, redo: redo,
@@ -4085,12 +4109,29 @@ function renderHome(skipRefresh) {
       var isVid = t.thumb && /\.(mp4|webm|mov)(\?|$)/i.test(t.thumb);
       var media = t.thumb ? (isVid ? '<video class="thumb" muted playsinline preload="metadata" src="' + t.thumb + '"></video>' : '<img class="thumb" draggable="false" src="' + t.thumb + '" alt="">')
         : '<div class="proj-ph">' + esc(t.textThumb || (t.nodeCount ? t.nodeCount + ' 个节点' : '空画布')) + '</div>';
-      return '<div style="position:relative"><button class="proj-card" data-open-proj="' + p.id + '">' + media +
+      var selMark = projSelMode ? '<span class="proj-selmark" style="position:absolute;top:8px;left:8px;width:24px;height:24px;border-radius:50%;border:2px solid #fff;background:' + (projSelSet[p.id] ? 'var(--accent,#4f7cff)' : 'rgba(0,0,0,.25)') + ';color:#fff;display:flex;align-items:center;justify-content:center;font-size:14px;z-index:2">' + (projSelSet[p.id] ? '✓' : '') + '</span>' : '';
+      return '<div style="position:relative">' + selMark + '<button class="proj-card" data-open-proj="' + p.id + '">' + media +
         '<div class="proj-meta"><div class="nm">' + esc(p.name) + '</div><div class="ct">' + t.nodeCount + ' 个节点</div>' + progLine + '</div></button>' +
         '<button class="proj-more" data-proj-menu="' + p.id + '" aria-label="项目菜单">' + ic('dots') + '</button></div>';
     }).join('');
     grid.querySelectorAll('[data-open-proj]').forEach(function (b) {
-      b.addEventListener('click', function () { openCanvas(b.dataset.openProj); });
+      b.addEventListener('click', function () {
+        if (projSelMode) {
+          var pid = b.dataset.openProj;
+          if (projSelSet[pid]) delete projSelSet[pid]; else projSelSet[pid] = true;
+          renderHome(true); updateProjSelBar();
+          return;
+        }
+        openCanvas(b.dataset.openProj);
+      });
+      var pressTimer = null;
+      b.addEventListener('touchstart', function () {
+        pressTimer = setTimeout(function () {
+          if (!projSelMode) { projSelMode = true; projSelSet = {}; projSelSet[b.dataset.openProj] = true; renderHome(true); updateProjSelBar(); }
+        }, 500);
+      }, { passive: true });
+      b.addEventListener('touchend', function () { if (pressTimer) clearTimeout(pressTimer); });
+      b.addEventListener('touchmove', function () { if (pressTimer) clearTimeout(pressTimer); }, { passive: true });
     });
     grid.querySelectorAll('[data-proj-menu]').forEach(function (b) {
       b.addEventListener('click', function (e) { e.stopPropagation(); projectMenu(b.dataset.projMenu); });
@@ -4102,6 +4143,36 @@ function renderHome(skipRefresh) {
       .catch(function () { homeRefreshing = false; });
   }
 }
+var projSelMode = false;
+var projSelSet = {};
+function updateProjSelBar() {
+  var bar = $('projSelBar'); if (!bar) return;
+  var n = Object.keys(projSelSet).length;
+  bar.style.display = projSelMode ? 'flex' : 'none';
+  $('projSelCount').textContent = '已选 ' + n + ' 个';
+  $('projSelBtn').textContent = projSelMode ? '完成' : '选择';
+}
+$('projSelBtn').addEventListener('click', function () {
+  projSelMode = !projSelMode; if (!projSelMode) projSelSet = {};
+  renderHome(true); updateProjSelBar();
+});
+$('projSelCancel').addEventListener('click', function () {
+  projSelMode = false; projSelSet = {}; renderHome(true); updateProjSelBar();
+});
+$('projSelDelete').addEventListener('click', function () {
+  var ids = Object.keys(projSelSet);
+  if (!ids.length) { toast('先选要删的项目'); return; }
+  openSheet('<h3>删除这 ' + ids.length + ' 个项目？</h3><div class="note">项目里的节点和生成结果会一起删掉，不能恢复。</div>' +
+    '<button class="btn danger block" id="pmBatchDelYes">删除</button><div style="height:8px"></div><button class="btn block" id="pmBatchDelNo">取消</button>');
+  $('pmBatchDelYes').onclick = function () {
+    DS.deleteProjects(LS, ids).then(function () {
+      projSelMode = false; projSelSet = {};
+      closeSheet(); renderHome(true); updateProjSelBar(); toast('已删除 ' + ids.length + ' 个项目');
+      if (S && ids.indexOf(S.pid) >= 0) closeCanvas();
+    }).catch(errToast);
+  };
+  $('pmBatchDelNo').onclick = closeSheet;
+});
 $('newProjBtn').addEventListener('click', function () {
   DS.createProject(LS, '未命名项目' + ((DS.loadProjects(LS) || []).length + 1)).then(function (p) {
     renderHome(true);

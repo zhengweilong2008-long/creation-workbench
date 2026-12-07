@@ -349,3 +349,25 @@ test('continuation with node keyframe: video, tail, keyframe, anchor all attache
   const log = (done.attemptLog || []).find((l) => l.accountName === '附件截断');
   assert.ok(log && log.reason.includes('anchor'), '超上限截断在日志注明丢了哪张');
 });
+
+
+test('projects: create returns list+canvas in one trip; batch delete works', async () => {
+  const { spawn } = require('node:child_process');
+  const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-test-'));
+  const port = 18777;
+  const child = spawn(process.execPath, ['server.js'], { cwd: path.join(__dirname, '..'), env: Object.assign({}, process.env, { PORT: String(port), DATA_DIR: dir, ACCESS_TOKEN: 'test-token' }), stdio: 'ignore' });
+  const base = 'http://127.0.0.1:' + port;
+  const h = { 'content-type': 'application/json', 'x-access-token': 'test-token' };
+  try {
+    for (let i = 0; i < 40; i++) { try { const r = await fetch(base + '/api/health'); if (r.ok) break; } catch (e) {} await new Promise((r) => setTimeout(r, 200)); }
+    const mk = async (name) => (await (await fetch(base + '/api/projects', { method: 'POST', headers: h, body: JSON.stringify({ name }) })).json());
+    const a = await mk('项目A'); const b = await mk('项目B'); const c = await mk('项目C');
+    assert.ok(Array.isArray(b.projects) && b.projects.length >= 2, '创建响应带全列表');
+    assert.ok(b.canvas && Array.isArray(b.canvas.nodes), '创建响应带空画布');
+    const del = await (await fetch(base + '/api/projects/delete-batch', { method: 'POST', headers: h, body: JSON.stringify({ ids: [a.project.id, c.project.id] }) })).json();
+    assert.equal(del.deleted, 2);
+    assert.ok(!del.projects.some((p) => p.id === a.project.id));
+    assert.ok(del.projects.some((p) => p.id === b.project.id));
+  } finally { child.kill(); }
+});

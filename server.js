@@ -1803,7 +1803,8 @@ function handleProjects(req, res, id) {
       data.projects.push(project);
       store.save('projects', data);
       store.save('canvas:' + project.id, emptyCanvas());
-      sendJson(res, 200, { ok: true, project: publicProject(store, project) });
+      // 一次返回项目+全列表+空画布：前端不再串行刷新/拉画布（慢链路下少两次往返）
+      sendJson(res, 200, { ok: true, project: publicProject(store, project), projects: data.projects.map((p) => publicProject(store, p)), canvas: publicCanvas(emptyCanvas(), project.id) });
     });
   }
   if (req.method === 'PUT' && id) {
@@ -1826,6 +1827,17 @@ function handleProjects(req, res, id) {
     store.save('projects', data);
     store.remove('canvas:' + id);
     return sendJson(res, 200, { ok: true, projects: data.projects.map((p) => publicProject(store, p)) });
+  }
+  if (req.method === 'POST' && id === 'delete-batch') {
+    return readBody(req, res, (body) => {
+      const ids = new Set(Array.isArray(body && body.ids) ? body.ids.map(String) : []);
+      const data = loadProjects(store);
+      const before = data.projects.length;
+      data.projects = data.projects.filter((p) => !ids.has(p.id));
+      store.save('projects', data);
+      for (const pid of ids) store.remove('canvas:' + pid);
+      sendJson(res, 200, { ok: true, deleted: before - data.projects.length, projects: data.projects.map((p) => publicProject(store, p)) });
+    });
   }
   return sendJson(res, 405, { ok: false, error: '方法不支持' });
 }
