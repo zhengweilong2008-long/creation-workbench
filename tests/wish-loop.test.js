@@ -120,8 +120,7 @@ test('wish loop: askUser pauses, answer resumes to done', async () => {
   assert.equal(done.status, 'completed');
 });
 
-test('wish loop: round cap stops and asks user', async () => {
-  const store = makeStore({ maxWishRounds: 1, maxWishGenerations: 8 });
+test('wish loop: round cap stops and asks user', async () => {  const store = makeStore({ maxWishRounds: 1, maxWishGenerations: 8 });
   const counters = { qa: 0, decision: 0, image: 0 };
   const fetchImpl = mockFetch({
     qa: [{ pass: true, issues: [], fixPrompt: '' }],
@@ -131,4 +130,39 @@ test('wish loop: round cap stops and asks user', async () => {
   const done = await S.planWish(store, wish.id, opts(fetchImpl));
   assert.equal(done.status, 'needsUser');
   assert.ok(String(done.question).includes('上限'));
+});
+
+test('storyboard-only wish: media generation triggers stripped, storyboard kept', () => {
+  const actions = [
+    { type: 'createNode', nodeType: 'storyboard', ref: 'sb1', title: '分镜1' },
+    { type: 'createNode', nodeType: 'image', ref: 'img1', title: '图1' },
+    { type: 'triggerGeneration', nodeRef: 'sb1' },
+    { type: 'triggerGeneration', nodeRef: 'img1' },
+  ];
+  const r = S.stripStoryboardGeneration({ text: '帮我把这个剧本拆成分镜' }, actions, { nodes: [] });
+  assert.equal(r.actions.filter((a) => a.type === 'triggerGeneration').length, 1);
+  assert.equal(r.actions.find((a) => a.type === 'triggerGeneration').nodeRef, 'sb1');
+  assert.equal(r.dropped.length, 1);
+  const r2 = S.stripStoryboardGeneration({ text: '拆成分镜并生成视频成片' }, actions, { nodes: [] });
+  assert.equal(r2.actions.filter((a) => a.type === 'triggerGeneration').length, 2, '明确说生成时不剥');
+});
+
+test('chainDownstream: storyboard completion does not auto-generate downstream image without pipeline chain', async () => {
+  const store = makeStore();
+  const canvas = {
+    nodes: [
+      { id: 'sb1', nodeType: 'storyboard', title: '分镜1', prompt: '', content: '{"shotNumber":1,"description":"雨夜","durationSeconds":5}', position: { x: 0, y: 0 }, size: { width: 264, height: 148 }, status: 'success', result: '分镜文本', error: null },
+      { id: 'img1', nodeType: 'image', title: '图1', prompt: '雨夜', content: '{"platform":"zhipu"}', position: { x: 300, y: 0 }, size: { width: 264, height: 148 }, status: 'idle', result: null, error: null },
+    ],
+    edges: [{ id: 'e1', source: 'sb1', target: 'img1' }],
+    groups: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {},
+  };
+  S.saveCanvasOf(store, null, canvas);
+  const counters = { qa: 0, decision: 0, image: 0 };
+  const fetchImpl = mockFetch({ qa: [{ pass: true }], decisions: [{ done: true }] }, counters);
+  const chained = S.chainDownstream(store, { id: 'j_sb', nodeId: 'sb1', projectId: null, chainId: null }, null, opts(fetchImpl));
+  assert.deepEqual(chained, [], '分镜完成不自动生成下游图');
+  assert.equal(counters.image, 0);
+  const chained2 = S.chainDownstream(store, { id: 'j_sb2', nodeId: 'sb1', projectId: null, chainId: 'root:sb1' }, null, opts(fetchImpl));
+  assert.equal(chained2.length, 1, '显式流水线（运行全部）才接力生成');
 });

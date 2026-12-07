@@ -2344,8 +2344,13 @@ function chainDownstream(store, job, accountId, opts) {
   const pid = resolveProjectId(store, job.projectId);
   const canvas = loadCanvasOf(store, pid);
   const chained = [];
+  // 分镜口径：分镜/文本类上游完成不自动触发生成下游图片/视频（分镜只是分好镜）；
+  // 只有显式流水线（dispatchProject 的 chainId）或媒体上游（图->视频等生成链续接）才自动接力
+  const upstreamNode = findNode(canvas, job.nodeId);
+  const upstreamIsTextual = upstreamNode && ['storyboard', 'text', 'compress', 'model'].includes(upstreamNode.nodeType);
   for (const down of downstreamNodes(canvas, job.nodeId)) {
     if (!GENERATABLE.includes(down.nodeType)) continue;
+    if (upstreamIsTextual && !job.chainId && ['image', 'video', 'compose', 'audio'].includes(down.nodeType)) continue;
     if (down.status === 'running') continue;
     if (!upstreamReady(canvas, down)) continue;
     const jobsData = store.load('jobs', seedJobs());
@@ -4075,6 +4080,7 @@ const ACTION_VOCABULARY = '每个动作的 type 只能是：createProject、swit
   + 'createNode 字段：nodeType（text/image/video/model/compress/storyboard/account/audio/compose/upload）、title、prompt、可选 position{x,y}、可选 ref（字符串别名，供后续动作引用新节点）、storyboard 节点需带 storyboard{shotNumber,description,dialogue,durationSeconds,referenceImage,groupId}、account 节点可带 accountId、model 节点可带 modelId、video 节点固定走 Dola Seedance（platform 填 dola 或不填）、compose 节点可带 segmentOrder（上游视频 ref/id 有序表）、audio 节点可带 voice。image/video 节点可带 ratio（16:9/9:16/1:1/4:3/3:4）和 durationSeconds（video）。\n'
   + '生图/生视频 prompt 只写画面内容本身：不要加 "Generate image:" 之类元前缀，不要在 prompt 末尾拼比例数字（如 ", 4:3"）；比例只通过 ratio 字段给。用户说竖屏/竖版就 ratio=9:16，横屏 16:9。prompt 里写了比例词与 ratio 字段必须一致，不许一个写 9:16 一个给 4:3。\n'
   + '连线必须符合上下游分支矩阵：文本->图片/视频/音频/分镜/文本/模型/压缩；分镜->图片/视频/文本；图片->视频/图片/合成/文本/模型；视频->视频/文本/音频/合成；音频->视频/合成；合成无下游；账号->图片/视频/音频/文本；模型/压缩->文本；上传图片->视频/图片/文本/合成/模型；上传视频->合成/视频/文本；上传音频->合成/视频。做成片时搭 分镜->逐镜图片->逐镜视频->合成 链，并对合成节点 triggerGeneration。\n'
+  + '分镜口径：用户只说分镜/拆镜/分镜表时，只建分镜节点排好镜，绝不 triggerGeneration 图片/视频/合成/音频（分镜只是分好镜，不要生成）；只有用户明确说生成/出图/出视频/成片时才搭生成链并触发生成。\n'
   + 'setNodeTitle/setNodePrompt 字段：nodeId（已有节点 id）或 nodeRef（别名）、title/prompt。\n'
   + 'connectNodes 字段：source/target（已有节点 id）或 sourceRef/targetRef（别名）。\n'
   + 'setNodePositions 字段：positions[{nodeId 或 nodeRef, x, y}]。\n'
@@ -5181,14 +5187,37 @@ function ensureProjectRouting(store, wish, actions) {
   return actions;
 }
 
+// 分镜口径（用户定）：只说分镜/拆镜时只分好镜，不触发图片/视频/合成/音频生成；明确说生成/成片才生成
+function stripStoryboardGeneration(wish, actions, canvas) {
+  const text = String((wish && wish.text) || '');
+  const storyboardOnly = /分镜|拆镜|镜头表|分镜表/.test(text) && !/生成|出图|出视频|出片|成片|做视频|生图|生视频|做成|拍成|转视频|转成视频|拍视频/.test(text);
+  if (!storyboardOnly) return { actions, dropped: [] };
+  const refType = new Map();
+  for (const a of actions || []) if (a.type === 'createNode' && a.ref) refType.set(a.ref, a.nodeType);
+  const existingType = new Map(((canvas && canvas.nodes) || []).map((n) => [n.id, n.nodeType]));
+  const mediaTypes = ['image', 'video', 'compose', 'audio'];
+  const dropped = [];
+  const kept = (actions || []).filter((a) => {
+    if (a.type !== 'triggerGeneration') return true;
+    const t = a.nodeRef ? refType.get(a.nodeRef) : (a.nodeId ? existingType.get(a.nodeId) : null);
+    if (t && mediaTypes.includes(t)) {
+      dropped.push({ index: -1, type: 'triggerGeneration', reason: '分镜只拆镜不生成，已去掉' + t + '生成动作（用户明确说生成时再动）' });
+      return false;
+    }
+    return true;
+  });
+  return { actions: kept, dropped };
+}
+
 // 接受一份规划（所有大脑共用）：校验 -> 记 plannerUsed（大脑 label）-> confirm 等确认 / auto 待执行
 function acceptPlan(store, wishId, rawActions, planner, opts) {
   const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
   if (!wish) return null;
   const canvas = loadCanvasOf(store, wish.projectId);
   const validated = validatePlan(rawActions, canvas);
-  const actions = ensureProjectRouting(store, wish, validated.actions);
-  const dropped = validated.dropped;
+  const stripped = stripStoryboardGeneration(wish, validated.actions, canvas);
+  const actions = ensureProjectRouting(store, wish, stripped.actions);
+  const dropped = validated.dropped.concat(stripped.dropped);
   const results = dropped.map((d) => ({
     actionType: d.type, targetNodeId: null, outcome: 'skipped',
     reason: '规划校验丢弃：' + d.reason, description: '',
@@ -6364,5 +6393,5 @@ module.exports = {
   publicPlanner, publicAgentSettings, enabledPlanners, findPlanner, plannerIdOf, plannerLabelOf,
   plannerApiConfig, apiPlannerChat, testPlanner,
   acceptPlan, tryPlanner, runPlannerChain, advanceAfterBridgeTimeout, checkBridgeTimeouts,
-  submitBridgePlan, failBridgeWish, createWishFromPlan, buildPendingContext, ensureProjectRouting,
+  submitBridgePlan, failBridgeWish, createWishFromPlan, buildPendingContext, ensureProjectRouting, stripStoryboardGeneration,
 };
