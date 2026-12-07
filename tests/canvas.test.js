@@ -693,7 +693,7 @@ test('settings sanitize: legacy plannerPriority migrates to planners; bridgeTime
   // 种子：十一项预置，强脑力链 Muse 直连→SureThing→WorkBuddy→SubQ→Kado→Muse 账号→智谱→DeepSeek 官方，均启用
   const seed = S.seedModels().agentSettings.planners;
   assert.equal(seed.length, 11);
-  assert.deepEqual(seed.filter((p) => p.enabled).map((p) => p.id), ['muse-bridge', 'surething', 'workbuddy', 'subq', 'kado', 'muse-api', 'zhipu-glm', 'deepseek']);
+  assert.deepEqual(seed.filter((p) => p.enabled).map((p) => p.id), ['surething', 'workbuddy', 'subq', 'kado', 'muse-api', 'zhipu-glm', 'deepseek', 'muse-bridge']);
   const st = seed.find((p) => p.id === 'surething');
   assert.equal(st.model, 'claude-sonnet-5-5');
   assert.ok(st.baseUrl.endsWith('/surething/v1'));
@@ -873,7 +873,7 @@ test('settings backfill: strong-brain planners inserted in preset order only whe
   process.env.SURETHING_API_KEY = 'test-key'; process.env.SUBQ_API_KEY = 'test-key'; process.env.KADO_API_KEY = 'test-key';
   try {
     const s2 = S.sanitizeAgentSettings(null, JSON.parse(JSON.stringify(existing)));
-    assert.deepEqual(s2.planners.map((p) => p.id), ['muse-bridge', 'surething', 'workbuddy', 'subq', 'kado', 'zhipu-glm']);
+    assert.deepEqual(s2.planners.map((p) => p.id), ['surething', 'muse-bridge', 'workbuddy', 'subq', 'kado', 'zhipu-glm']);
     assert.ok(s2.planners.find((p) => p.id === 'surething').enabled);
   } finally {
     delete process.env.SURETHING_API_KEY; delete process.env.SUBQ_API_KEY; delete process.env.KADO_API_KEY;

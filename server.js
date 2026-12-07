@@ -970,8 +970,8 @@ function presetPlanners(env) {
   const e = env || process.env;
   // 强脑力模型经本机代理（Funnel 8443）接入，与画布文本模型同一接法：baseUrl 走代理路由，密钥只引用 env 名
   const proxyBase = String(e.CANVAS_PROXY_BASE || 'https://wb-gateway.tail344818.ts.net:8443').replace(/\/$/, '');
+  // 顺序（用户定）：强脑力直连在前，Muse 桥放最后兜底（桥要等接单，不挡路）
   return [
-    { id: 'muse-bridge', kind: 'bridge', label: 'Muse 直连', baseUrl: '', model: '', credentialRef: '', enabled: true },
     { id: 'surething', kind: 'api', label: 'SureThing Sonnet 5.5', baseUrl: proxyBase + '/surething/v1', model: 'claude-sonnet-5-5', credentialRef: 'SURETHING_API_KEY', enabled: true },
     { id: 'workbuddy', kind: 'api', label: 'WorkBuddy DeepSeek（免费）', baseUrl: e.WORKBUDDY_GATEWAY_URL || '', model: 'deepseek-v4.1-flash', credentialRef: 'WORKBUDDY_API_KEY', enabled: true },
     { id: 'subq', kind: 'api', label: 'SubQ Savant 1.4', baseUrl: proxyBase + '/v1', model: 'subq-savant-1.4', credentialRef: 'SUBQ_API_KEY', enabled: true },
@@ -979,6 +979,7 @@ function presetPlanners(env) {
     { id: 'muse-api', kind: 'api', label: 'Muse 账号 API', baseUrl: e.MUSE_API_BASE || '', model: 'muse-spark', credentialRef: 'MUSE_API_KEY', enabled: true },
     { id: 'zhipu-glm', kind: 'api', label: '智谱 GLM（免费）', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', credentialRef: 'ZHIPU_API_KEY', enabled: true },
     { id: 'deepseek', kind: 'api', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', credentialRef: 'DEEPSEEK_API_KEY', enabled: true },
+    { id: 'muse-bridge', kind: 'bridge', label: 'Muse 直连', baseUrl: '', model: '', credentialRef: '', enabled: true },
     { id: 'openai', kind: 'api', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5-mini', credentialRef: 'OPENAI_API_KEY', enabled: false },
     { id: 'claude', kind: 'api', label: 'Claude', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-5', credentialRef: 'ANTHROPIC_API_KEY', enabled: false },
     { id: 'gemini', kind: 'api', label: 'Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash', credentialRef: 'GEMINI_API_KEY', enabled: false },
@@ -2587,8 +2588,9 @@ function buildReferenceNote(roles) {
   if (!list.length) return '';
   return '【参考说明】' + list.map((r, i) => '附件' + (i + 1) + '：' + REF_ROLE_TEXT[r]).join('；') + '。';
 }
-const CONTINUATION_RESTRICTION = '【续接限制】人物长相、服装、场景与上一段保持一致，不得改变；从上一段尾帧的姿态继续，动作衔接自然；镜头保持同侧、视线方向连续；避开大转头与长特写；画面无文字、无水印。';
-const ANCHOR_RESTRICTION = '【生成限制】人物长相与服装严格按定妆图，不得改变；画面无文字、无水印。';
+const STYLE_LOCK = '画风与参考图及上一段完全一致，保持同一渲染风格与质感，禁止变成绘画、插画、动漫或油画感（原提示词明确要求该风格时除外）。';
+const CONTINUATION_RESTRICTION = '【续接限制】人物长相、服装、场景与上一段保持一致，不得改变；从上一段尾帧的姿态继续，动作衔接自然；镜头保持同侧、视线方向连续；避开大转头与长特写；' + STYLE_LOCK + '画面无文字、无水印。';
+const ANCHOR_RESTRICTION = '【生成限制】人物长相与服装严格按定妆图，不得改变；' + STYLE_LOCK + '画面无文字、无水印。';
 
 // 上一段视频文件作参考：物化到临时文件后转 data URL（超上限返回 null，调用方降级尾帧+锚点并记日志）
 async function referenceVideoDataUrl(source, opts) {
@@ -4053,6 +4055,8 @@ async function executeJobInner(store, jobId, opts) {
     if (plan.kind === 'video' && plan.continuationFrom) {
       if (plan.referenceVideo) attachments.push({ role: 'prevVideo', video: true });
       pushAtt('tail', plan.tailFrame ? resolveProviderImageUrl(plan.tailFrame, o) : null);
+      // 节点自己的关键帧图也带上（与尾帧并存，不再二选一）：本镜画面与构图以它为准
+      pushAtt(plan.upstreamRole || 'keyframe', upstream);
       for (const a of anchorPairs) pushAtt(a.role, a.image);
       plan.restriction = CONTINUATION_RESTRICTION;
     } else if (plan.kind === 'video') {
@@ -4277,7 +4281,7 @@ function buildPlanningPrompt(canvas, text, settings, accounts, models, projects,
   const modelLines = (models || []).filter((m) => m.enabled).map((m) => 'id=' + m.id + ' 供应商=' + m.provider + ' 名称=' + m.displayName);
   const extra = settings && settings.systemPrompt ? '\n额外指令：' + settings.systemPrompt : '';
   return '你是一个画布创作代理。根据用户的一句中文许愿，规划一组画布动作，并只输出严格 JSON，不要任何解释或代码块标记。\n'
-    + '输出格式：{"actions":[ ... ]}。' + ACTION_VOCABULARY + '\n'
+    + '输出格式：{"reply":"给用户的一句话回话","actions":[ ... ]}。reply 由你自己写：用一两句话告诉用户你听懂了什么、打算怎么做、预计花多少生成额度（图片几张/视频几条；不生成就说不花生成额度）。像助手跟用户说话，口语自然，不要模板腔、不要罗列动作清单。' + ACTION_VOCABULARY + '\n'
     + '第一步先定项目：用户说新建项目/新建画布/新开一个/另建，或许愿是与现有项目无关的新主题，第一个动作必须是 createProject；许愿提到某个已有项目名、或主题明显属于某个已有项目，第一个动作 switchProject 切过去；都不沾才留在许愿当前项目、不发项目动作。项目动作之后的全部动作都落到目标项目，不要拿分镜节点代替新建项目。\n'
     + '默认分镜帧数：' + (settings ? settings.defaultFrameCount : 6) + '（仅当用户明确要分镜/拆镜/剧本成片流水线时才用这个数；普通许愿不要拆分镜）。\n'
     + '按许愿的规模选最简结构：要一张图就只建一个 image 节点并 triggerGeneration；要一段视频就只建一个 video 节点；改标题/改提示词就只发对应动作。不要什么都套"分镜->图片->视频->合成"流水线，只有用户要成片/剧本拆镜时才搭那条链。\n'
@@ -4287,6 +4291,28 @@ function buildPlanningPrompt(canvas, text, settings, accounts, models, projects,
     + '可用模型：\n' + (modelLines.length ? modelLines.join('\n') : '（空）') + '\n'
     + '项目列表（你自己判断许愿该落到哪个项目：对得上就 switchProject 切过去，新主题或用户要新建就 createProject）：\n' + (projectLines.length ? projectLines.join('\n') : '（空）') + '\n'
     + '用户许愿：' + text + extra;
+}
+
+// 规划解析（含大脑回话 reply）：返回 {actions, reply}
+function parsePlanReply(text) {
+  const raw = String(text || '').trim();
+  const candidates = [raw];
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fenced) candidates.push(fenced[1].trim());
+  const first = raw.indexOf('{');
+  const last = raw.lastIndexOf('}');
+  if (first >= 0 && last > first) candidates.push(raw.slice(first, last + 1));
+  const arrFirst = raw.indexOf('[');
+  const arrLast = raw.lastIndexOf(']');
+  if (arrFirst >= 0 && arrLast > arrFirst) candidates.push(raw.slice(arrFirst, arrLast + 1));
+  for (const c of candidates) {
+    try {
+      const parsed = JSON.parse(c);
+      if (Array.isArray(parsed)) return { actions: parsed, reply: '' };
+      if (parsed && Array.isArray(parsed.actions)) return { actions: parsed.actions, reply: asStr(parsed.reply, 1000) };
+    } catch (e) { /* 继续试下一个候选 */ }
+  }
+  throw new ProviderError('规划模型未返回可解析的 JSON 方案', 200, 'provider');
 }
 
 function parsePlanText(text) {
@@ -5309,6 +5335,44 @@ function updateWish(store, wishId, patch) {
   return wish;
 }
 
+// 大脑回话：ack=接单回话，progress=每轮进展，ask=卡住提问，summary=做完总结。回话由大脑模型自己写，缺失时用事实兜底文案
+function appendWishReply(store, wishId, kind, text, plannerLabel) {
+  const clean = asStr(text, 1000).trim();
+  if (!clean) return null;
+  const data = store.load('jobs', seedJobs());
+  const wish = data.wishes.find((w) => w.id === wishId);
+  if (!wish) return null;
+  wish.replies = (wish.replies || []).concat([{ kind, text: clean, planner: plannerLabel || wish.plannerUsed || '', at: nowIso() }]);
+  wish.updatedAt = nowIso();
+  store.save('jobs', data);
+  return wish;
+}
+
+function fallbackAckReply(actions) {
+  const gens = (actions || []).filter((a) => a.type === 'triggerGeneration').length;
+  const creates = (actions || []).filter((a) => a.type === 'createNode').length;
+  const proj = (actions || []).find((a) => a.type === 'createProject');
+  const parts = ['听懂了。'];
+  if (proj) parts.push('我先新建项目「' + (proj.name || proj.title || '新项目') + '」，');
+  if (creates) parts.push('建 ' + creates + ' 个节点');
+  if (gens) parts.push('，生成 ' + gens + ' 次（按实际产物张数记额度）');
+  else parts.push('，这次不触发真实生成、不花生成额度');
+  return parts.join('') + '。';
+}
+
+function fallbackProgressReply(round, generatedCount, failedCount, qaText) {
+  return '第 ' + round + ' 轮做完了：生成成功 ' + generatedCount + ' 个、失败 ' + failedCount + ' 个。' + (qaText ? qaText + '。' : '') + '我看下画布现状再决定下一步。';
+}
+
+function fallbackSummaryReply(wish) {
+  const results = wish.results || [];
+  const okCount = results.filter((r) => r.outcome === 'success' && r.actionType !== 'qa').length;
+  const failCount = results.filter((r) => r.outcome === 'failed' && r.actionType !== 'qa').length;
+  const qa = results.filter((r) => r.actionType === 'qa');
+  const qaText = qa.length ? '验收：' + qa.map((r) => r.outcome === 'success' ? '粗检未发现明显问题' : r.outcome === 'skipped' ? '跳过' : '不过').join('、') + '。' : '';
+  return '做完了：成功 ' + okCount + ' 个动作' + (failCount ? '，失败 ' + failCount + ' 个（详见动作日志）' : '') + '。' + qaText + (failCount ? '还剩失败项没处理，你说一声我接着弄。' : '没有剩下的了。');
+}
+
 function createWish(store, text, mode, projectId) {
   const settings = store.load('models', seedModels()).agentSettings;
   const data = store.load('jobs', seedJobs());
@@ -5316,7 +5380,7 @@ function createWish(store, text, mode, projectId) {
     id: nextId(data, 'w'), text: asStr(text, 4000),
     projectId: resolveProjectId(store, projectId),
     mode: mode === 'auto' || mode === 'confirm' ? mode : settings.defaultMode,
-    status: 'thinking', plan: [], results: [], error: null, question: null, userAnswers: [],
+    status: 'thinking', plan: [], results: [], replies: [], error: null, question: null, userAnswers: [],
     plannerUsed: null, plannerLog: [], plannerStage: null, planDeadline: null,
     snapshot: null, stopRequested: false, undoneAt: null,
     createdAt: nowIso(), updatedAt: nowIso(),
@@ -5389,7 +5453,7 @@ function stripStoryboardGeneration(wish, actions, canvas) {
 }
 
 // 接受一份规划（所有大脑共用）：校验 -> 记 plannerUsed（大脑 label）-> confirm 等确认 / auto 待执行
-function acceptPlan(store, wishId, rawActions, planner, opts) {
+function acceptPlan(store, wishId, rawActions, planner, opts, brainReply) {
   const wish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
   if (!wish) return null;
   const canvas = loadCanvasOf(store, wish.projectId);
@@ -5404,6 +5468,7 @@ function acceptPlan(store, wishId, rawActions, planner, opts) {
   const plannerId = plannerIdOf(planner);
   const plannerLabel = plannerLabelOf(planner);
   plannerLog(store, wishId, planner, 'planned', '由' + plannerLabel + '规划，共 ' + actions.length + ' 个动作' + (dropped.length ? '，校验丢弃 ' + dropped.length + ' 个' : ''), opts && opts.nowMs);
+  appendWishReply(store, wishId, 'ack', (brainReply || '').trim() || fallbackAckReply(actions), plannerLabel);
   if (wish.stopRequested) {
     return { wish: updateWish(store, wishId, { status: 'stopped', plan: actions, results, plannerUsed: plannerLabel, plannerStage: plannerId, planDeadline: null }), execute: false };
   }
@@ -5447,7 +5512,8 @@ async function tryPlanner(store, wishId, planner, opts) {
   }
   try {
     const reply = await apiPlannerChat(p, wishPlanningPrompt(store, wish), o);
-    const accepted = acceptPlan(store, wishId, parsePlanText(reply), p, o);
+    const parsedPlan = parsePlanReply(reply);
+    const accepted = acceptPlan(store, wishId, parsedPlan.actions, p, o, parsedPlan.reply);
     if (accepted.execute) return { done: true, wish: await executeWish(store, wishId, o) };
     return { done: true, wish: accepted.wish };
   } catch (e) {
@@ -5884,6 +5950,7 @@ async function qaNodeMedia(store, node, opts) {
     + '4. 人物/主体完整，无明显畸形、穿模、多余肢体\n'
     + '5. 画面完整可用，不是空白、纯色或严重模糊\n'
     + (refImages.length ? '6. 与参考图对比一致性：人物是否同一人（脸型、发型、服装、标志物）、场景是否延续；明显漂移判不过并写明漂移点。注意：你只能粗判明显漂移，细微差异可能漏检，不要声称保证一致。\n' : '')
+    + (refImages.length ? '7. 画风一致性：渲染风格与质感须与参考图一致（写实保持写实、3D国漫保持3D国漫）；变成绘画、插画、动漫或油画感而参考图不是该风格时，判不过并写明画风漂移。\n' : '')
     + '只输出严格 JSON：{"pass":true或false,"issues":["问题1"],"fixPrompt":"不过时给出改好的完整提示词（只改有问题处），过时为空"}';
   try {
     const text = await zhipuVisionChat({ fetchImpl: o.fetchImpl || fetch, baseUrl, modelName: model.modelName, apiKey, imageUrl, extraImages: refImages, prompt: criteria });
@@ -5923,10 +5990,10 @@ function parseLoopDecision(text) {
   for (const c of candidates) {
     try {
       const parsed = JSON.parse(c);
-      if (Array.isArray(parsed)) return { actions: parsed };
-      if (parsed && parsed.done) return { done: true, summary: asStr(parsed.summary, 1000) };
-      if (parsed && parsed.askUser) return { askUser: asStr(parsed.askUser, 1000) };
-      if (parsed && Array.isArray(parsed.actions)) return { actions: parsed.actions };
+      if (Array.isArray(parsed)) return { actions: parsed, reply: '' };
+      if (parsed && parsed.done) return { done: true, summary: asStr(parsed.summary, 1000), reply: asStr(parsed.reply, 1000) };
+      if (parsed && parsed.askUser) return { askUser: asStr(parsed.askUser, 1000), reply: asStr(parsed.reply, 1000) };
+      if (parsed && Array.isArray(parsed.actions)) return { actions: parsed.actions, reply: asStr(parsed.reply, 1000) };
     } catch (e) { /* 继续 */ }
   }
   return null;
@@ -5939,21 +6006,33 @@ async function loopDecide(store, wish, contextText, opts) {
   const prompt = '你是画布创作代理的循环决策大脑。用户许愿：' + wish.text + '\n'
     + '下面是当前画布快照与本轮执行/验收结果。判断许愿是否已经真正完成（节点生成成功且粗检未发现明显问题才算完成；看图粗检不能保证人物一致性，不要把粗检通过当成一致性保证）。\n'
     + contextText + '\n'
-    + '只输出严格 JSON，三选一：\n'
-    + '{"done":true,"summary":"完成说明"} —— 已完成\n'
-    + '{"askUser":"要问用户的问题"} —— 卡住或需要用户裁决（连续失败、意图不明、要花大额度）\n'
-    + '{"actions":[...]} —— 还没完成，给出下一步动作。动作词表：' + ACTION_VOCABULARY + '\n'
-    + '只重做有问题的节点，不要推倒重来；生成失败的节点先改提示词再 triggerGeneration。';
+    + '只输出严格 JSON，三选一，每个分支都必须带 reply 字段——你亲口跟用户说的话，口语自然，不要模板腔：\n'
+    + '{"done":true,"summary":"完成说明","reply":"做完的总结回话：产出了什么、验收结论、还剩什么"} —— 已完成\n'
+    + '{"askUser":"要问用户的问题","reply":"提问前先跟用户交代来龙去脉：卡在哪、为什么需要他裁决"} —— 卡住或需要用户裁决（连续失败、意图不明、要花大额度、验收不过）\n'
+    + '{"actions":[...],"reply":"进展回话：这轮做了什么、结果如何、下一步干什么"} —— 还没完成，给出下一步动作。动作词表：' + ACTION_VOCABULARY + '\n'
+    + '只重做有问题的节点，不要推倒重来；生成失败的节点先改提示词再 triggerGeneration。验收不过时不要自己重生，askUser 问用户。';
   for (const planner of planners) {
     const cfg = plannerApiConfig(planner, (opts && opts.env) || process.env);
     if (!cfg.baseUrl || !cfg.key) continue;
     try {
       const reply = await apiPlannerChat(planner, prompt, opts);
       const decision = parseLoopDecision(reply);
-      if (decision) return decision;
+      if (decision) { decision.plannerLabel = plannerLabelOf(planner); return decision; }
     } catch (e) { /* 换下一个大脑 */ }
   }
   return null;
+}
+
+// 卡住提问：文案由大脑自己写（走强脑力链）；大脑没给问题时用事实兜底文案。只取文案，不执行大脑顺带给的动作（验收不过不自动重生的纪律不变）
+async function brainAskText(store, wish, contextText, fallbackText, opts) {
+  try {
+    const decision = await loopDecide(store, wish, contextText, opts);
+    if (decision) {
+      if (decision.askUser) return decision.askUser;
+      if (decision.reply) return decision.reply;
+    }
+  } catch (e) { /* 兜底文案 */ }
+  return fallbackText;
 }
 
 function appendWishResults(store, wishId, entries) {
@@ -5981,7 +6060,11 @@ async function executeWish(store, wishId, opts) {
   let lastQa = [];
 
   const finish = (status, error) => updateWish(store, wishId, { status, error: error || null, question: null });
-  const askUser = (question) => updateWish(store, wishId, { status: 'needsUser', question, error: null });
+  const askUser = (question, plannerLabel) => {
+    appendWishReply(store, wishId, 'ask', question, plannerLabel);
+    return updateWish(store, wishId, { status: 'needsUser', question, error: null });
+  };
+  let lastRoundStats = { generated: 0, failed: 0 };
 
   // 回答恢复：有待裁决的验收重生时，先按用户回复处理（保留/按建议重生/用用户给的提示词重生），重生是用户发话的真实使用
   if (o.resume && wish.pendingQaRetry) {
@@ -6030,6 +6113,7 @@ async function executeWish(store, wishId, opts) {
       const r = await executeWishRound(store, wishId, actions, Object.assign({}, o, { genBudget: Math.max(0, maxGenerations - generations) }));
       if (!r) return null;
       generations += r.attempted;
+      lastRoundStats = { generated: r.generatedNodeIds.length, failed: r.failedNodeIds.length };
       if (r.stopped) return finish('stopped', null);
       for (const id of r.failedNodeIds) failStreak[id] = (failStreak[id] || 0) + 1;
       for (const id of r.generatedNodeIds) failStreak[id] = 0;
@@ -6037,7 +6121,9 @@ async function executeWish(store, wishId, opts) {
       if (stuck) {
         const c = loadCanvasOf(store, resolveProjectId(store, wish.projectId));
         const n = findNode(c, stuck);
-        return askUser('节点「' + (n ? n.title : stuck) + '」连续生成失败 2 次' + (n && n.error ? '（' + n.error + '）' : '') + '。你看是换个提示词、换账号，还是先跳过它？回复我再继续。');
+        const fallback = '节点「' + (n ? n.title : stuck) + '」连续生成失败 2 次' + (n && n.error ? '（' + n.error + '）' : '') + '。你看是换个提示词、换账号，还是先跳过它？回复我再继续。';
+        const ctx = wishSnapshotText(store, wish, '卡点：节点「' + (n ? n.title : stuck) + '」连续生成失败 2 次' + (n && n.error ? '，错误：' + n.error : '') + '。请用 askUser 向用户说明卡点并请他裁决（换提示词/换账号/跳过），不要自己继续生成。');
+        return askUser(await brainAskText(store, wish, ctx, fallback, o));
       }
 
       // 看图验收：本轮新生成的图片/视频逐个验收。额度纪律（用户定）：验收不过不自动重生烧额度，
@@ -6052,7 +6138,9 @@ async function executeWish(store, wishId, opts) {
             const c = loadCanvasOf(store, resolveProjectId(store, wish.projectId));
             const n = findNode(c, nodeId);
             updateWish(store, wishId, { pendingQaRetry: { nodeId, fixPrompt: verdict.fixPrompt || '', issues: verdict.issues || [] } });
-            return askUser('节点「' + (n ? n.title : nodeId) + '」看图验收不过：' + (verdict.issues || []).join('；') + '。我不会自动重生烧额度。' + (verdict.fixPrompt ? '建议把提示词改成：' + verdict.fixPrompt + '。' : '') + '回复「重生」我就改了重生这个节点；想自己改就把新提示词发我；回复「就这样」则保留这张继续。');
+            const fallback = '节点「' + (n ? n.title : nodeId) + '」看图验收不过：' + (verdict.issues || []).join('；') + '。我不会自动重生烧额度。' + (verdict.fixPrompt ? '建议把提示词改成：' + verdict.fixPrompt + '。' : '') + '回复「重生」我就改了重生这个节点；想自己改就把新提示词发我；回复「就这样」则保留这张继续。';
+            const ctx = wishSnapshotText(store, wish, '验收不过：节点「' + (n ? n.title : nodeId) + '」问题：' + (verdict.issues || []).join('；') + (verdict.fixPrompt ? '。建议提示词：' + verdict.fixPrompt : '') + '。纪律：验收不过不许自动重生。请用 askUser 向用户报告不合格原因与建议，并请他回复「重生」/发新提示词/「就这样」保留。');
+            return askUser(await brainAskText(store, wish, ctx, fallback, o));
           }
         }
       }
@@ -6073,18 +6161,32 @@ async function executeWish(store, wishId, opts) {
     if (!decision) break; // 没有可用大脑做循环决策：按单轮结果收尾，不假装循环
     if (decision.done) {
       appendWishResults(store, wishId, [{ actionType: 'loop-done', targetNodeId: null, outcome: 'success', reason: '', description: decision.summary || '大脑判断许愿已完成' }]);
+      appendWishReply(store, wishId, 'summary', decision.reply || decision.summary || fallbackSummaryReply(store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId)), decision.plannerLabel);
       return finish('completed', null);
     }
-    if (decision.askUser) return askUser(decision.askUser);
+    if (decision.askUser) {
+      if (decision.reply) appendWishReply(store, wishId, 'progress', decision.reply, decision.plannerLabel);
+      return askUser(decision.askUser, decision.plannerLabel);
+    }
     const canvas = loadCanvasOf(store, resolveProjectId(store, wish.projectId));
     const validated = validatePlan(decision.actions || [], canvas);
     actions = ensureProjectRouting(store, wish, validated.actions);
     if (!actions.length) break;
+    appendWishReply(store, wishId, 'progress', decision.reply || fallbackProgressReply(round, lastRoundStats.generated, lastRoundStats.failed, qaText), decision.plannerLabel);
     updateWish(store, wishId, { plan: actions });
   }
 
   const finalWish = store.load('jobs', seedJobs()).wishes.find((w) => w.id === wishId);
   const failedCount = (finalWish.results || []).filter((r) => r.outcome === 'failed' && r.actionType !== 'qa').length;
+  // 做完回话总结：优先大脑自己写（强脑力链），大脑不可用时用事实兜底
+  let summaryText = '';
+  try {
+    const sctx = wishSnapshotText(store, finalWish, '许愿已执行完毕，请用 done 分支回话总结：产出了什么、验收结论、还剩什么没处理。');
+    const sDecision = await loopDecide(store, finalWish, sctx, o);
+    if (sDecision) summaryText = sDecision.reply || sDecision.summary || '';
+    if (sDecision && summaryText) appendWishReply(store, wishId, 'summary', summaryText, sDecision.plannerLabel);
+  } catch (e) { /* 兜底 */ }
+  if (!summaryText) appendWishReply(store, wishId, 'summary', fallbackSummaryReply(finalWish));
   return finish('completed', failedCount ? failedCount + ' 个动作失败，详见动作日志' : null);
 }
 
@@ -6586,7 +6688,7 @@ module.exports = {
   ProviderError, classifyError, cooldownUntilFor, regionOk, accountUsable,
   withAccountLock, accountGapMs, ROUTES, routeChainFor, planForPlatform, downstreamNodes, upstreamReady, chainDownstream, accountLocks, dispatchProject,
   quotaExhausted, quotaResetPassed, dolaLimits, dolaLedgerOf, dolaQuotaExhausted, recordDolaQuota, markDolaQuotaExhausted, dolaQuotaSummary,
-  buildReferenceNote, referenceVideoDataUrl, dolaDisabled, dolaPrecheck, chainKeyForNode, getChainPin, setChainPin, getChainModel, setChainModel, buildAnchorPack, anchorPrefixOf,
+  buildReferenceNote, referenceVideoDataUrl, CONTINUATION_RESTRICTION, ANCHOR_RESTRICTION, dolaDisabled, dolaPrecheck, chainKeyForNode, getChainPin, setChainPin, getChainModel, setChainModel, buildAnchorPack, anchorPrefixOf,
   jobIdempotencyKey, MAX_MANUAL_RETRIES, recoverInterruptedJobs, waitForJobTerminal, executingJobs,
   selectCandidates, pinnedCheck, recordAttempt, resolveKey,
   chatCompletion, zhipuImage, zhipuVideo, dolaImage, dolaVideo, dolaGenerate, refineDolaPrompt, ensureDolaSeeds, planGeneration, jobKindForNode,
@@ -6597,7 +6699,7 @@ module.exports = {
   sanitizePlannerPriority, autoLayoutCanvas, layeredLayout, groupGridLayout, LAYOUT_PARAMS, succeedJob, museApiChat, plannerLog,
   presetPlanners, defaultPlanners, plannersFromPriority, validatePlanners, sanitizePlanners,
   publicPlanner, publicAgentSettings, enabledPlanners, findPlanner, plannerIdOf, plannerLabelOf,
-  plannerApiConfig, apiPlannerChat, testPlanner,
+  parsePlanReply, appendWishReply, fallbackAckReply, plannerApiConfig, apiPlannerChat, testPlanner,
   acceptPlan, tryPlanner, runPlannerChain, advanceAfterBridgeTimeout, checkBridgeTimeouts,
   submitBridgePlan, failBridgeWish, createWishFromPlan, buildPendingContext, ensureProjectRouting, stripStoryboardGeneration,
 };

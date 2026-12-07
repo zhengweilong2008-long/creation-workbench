@@ -292,6 +292,16 @@ html[data-theme="paper"] .sheet-mask{background:rgba(43,38,32,.35)}
 .wish-log .ok-ic{color:var(--ok)}.wish-log .bad-ic{color:var(--danger)}.wish-log .skip-ic{color:var(--warn)}
 .wish-actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
 .wish-question{margin-top:12px;padding:10px 12px;border:1px solid var(--line,#ddd);border-radius:10px;font-size:14px;line-height:1.5}
+.wish-replies{display:flex;flex-direction:column;gap:8px;margin:8px 0}
+.wish-reply{background:var(--bg,#f6f6f4);border-radius:12px;padding:9px 12px;font-size:14px;line-height:1.55}
+.wish-reply .rk{font-size:11.5px;color:var(--muted);margin-bottom:3px}
+.wish-reply.ask{border:1px solid var(--warn,#d97706)}
+.wish-reply.summary{border:1px solid var(--ok,#16a34a)}
+.brain-bubble{background:var(--card,#fff);border:1px solid var(--line,#e5e5e0);border-radius:18px 18px 18px 6px;padding:11px 14px;font-size:15px;line-height:1.55;max-width:88%}
+.brain-bubble .rk{font-size:11.5px;color:var(--muted);margin-bottom:4px;display:flex;align-items:center;gap:5px}
+.brain-bubble .rk svg.ic{width:14px;height:14px}
+.brain-bubble.ask{border-color:var(--warn,#d97706)}
+.brain-bubble.summary{border-color:var(--ok,#16a34a)}
 .wish-answer{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
 .wish-answer-input{flex:1;min-width:180px;padding:9px 12px;border:1px solid var(--line,#ddd);border-radius:10px;font-size:14px;background:transparent;color:inherit}
 .wish-status{font-size:12px;color:var(--faint);margin-top:10px;font-family:var(--mono)}
@@ -6570,7 +6580,7 @@ function renderWishes(wishes) {
     list.innerHTML = '<div class="empty-note">对画布许个愿吧。比如「做三个赛博朋克分镜并生成视频」「把画布整理一下」。</div>';
     return;
   }
-  list.innerHTML = wishes.slice().reverse().map(function (w) {
+  list.innerHTML = wishes.slice().map(function (w) {
     var logs = [];
     (w.plannerLog || []).forEach(function (l) {
       logs.push('<div class="li">' + ic(l.event === 'failed' ? 'x' : 'brain') + '<span>' + esc((l.label ? l.label + '：' : '') + (l.detail || '')) + '</span></div>');
@@ -6586,8 +6596,17 @@ function renderWishes(wishes) {
     if (w.status === 'completed' && w.hasSnapshot) actions = '<div class="wish-actions"><button class="btn" data-wish-undo="' + w.id + '">' + ic('undo') + '撤销本次</button></div>';
     if (w.status === 'thinking' || w.status === 'executing') actions = '<div class="wish-actions"><button class="btn" data-wish-stop="' + w.id + '">停止</button></div>';
     if (w.status === 'needsUser') actions = '<div class="wish-question">' + esc(w.question || '大脑卡住了，需要你裁决') + '</div><div class="wish-answer"><input class="wish-answer-input" data-wish-answer-input="' + w.id + '" placeholder="回复大脑，回复后它接着做"><button class="btn primary" data-wish-answer="' + w.id + '">回复并继续</button><button class="btn" data-wish-stop="' + w.id + '">停止</button></div>';
+    var kindLabel = { ack: '大脑回话', progress: '进展', ask: '大脑提问', summary: '总结' };
+    /* 会话流：用户话 → 大脑回话气泡 → 用户回复气泡（跟在对应提问后），动作日志收在最后 */
+    var answers = (w.userAnswers || []).slice();
+    var stream = '<div class="msg-user">' + esc(w.text) + '</div>';
+    (w.replies || []).forEach(function (r) {
+      stream += '<div class="msg-ai"><div class="brain-bubble ' + esc(r.kind || '') + '"><div class="rk">' + ic('brain') + esc(kindLabel[r.kind] || '回话') + (r.planner ? ' · ' + esc(r.planner) : '') + '</div>' + esc(r.text || '') + '</div></div>';
+      if (r.kind === 'ask' && answers.length) stream += '<div class="msg-user">' + esc(answers.shift()) + '</div>';
+    });
+    answers.forEach(function (a) { stream += '<div class="msg-user">' + esc(a) + '</div>'; });
     var proj = (DS.loadProjects(LS) || []).find(function (x) { return x.id === w.projectId; });
-    return '<div class="msg-user">' + esc(w.text) + '</div><div class="msg-ai"><div class="wish-card">' +
+    return stream + '<div class="msg-ai"><div class="wish-card">' +
       '<div class="brain-line">' + ic('brain') + '<span>' + esc(w.plannerUsed ? '由 ' + w.plannerUsed + ' 规划' : '等待大脑接单') + ' · ' + esc(w.mode === 'auto' ? '自动执行' : '先确认') + (proj ? ' · 项目「' + esc(proj.name) + '」' : '') + '</span></div>' +
       '<div class="wish-log">' + logs.join('') + '</div>' + actions +
       '<div class="wish-status">' + esc(wishStatusText(w)) + '</div></div></div>';

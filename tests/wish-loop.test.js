@@ -245,3 +245,59 @@ test('qa compares against anchor reference images for consistency drift', async 
   assert.equal(parts.filter((p) => p.type === 'image_url').length, 2, '生成图+锚点参考图一起发给看图模型');
   assert.ok(parts.some((p) => p.type === 'text' && p.text.includes('与参考图对比一致性')));
 });
+
+test('wish replies: brain writes ack, progress and summary replies', async () => {
+  const store = makeStore();
+  const counters = { qa: 0, decision: 0, image: 0 };
+  const fetchImpl = async (url, init) => {
+    const u = String(url);
+    if (u.includes('wb.test/chat/completions')) {
+      const body = JSON.parse(init.body);
+      const content = body.messages[0].content;
+      if (Array.isArray(content)) { counters.qa++; return chatReply(JSON.stringify({ pass: true, issues: [], fixPrompt: '' })); }
+      if (String(content).includes('循环决策')) {
+        counters.decision++;
+        if (counters.decision === 1) return chatReply(JSON.stringify({ actions: [{ type: 'createNode', nodeType: 'text', ref: 't1', title: '配文', prompt: '一句配文' }], reply: '橘猫图生成好了、粗检没问题，我再补一个配文节点。' }));
+        return chatReply(JSON.stringify({ done: true, summary: '全部完成', reply: '橘猫图和配文都好了，粗检未发现明显问题，没有剩下的了。' }));
+      }
+      return chatReply(JSON.stringify({ reply: '听懂了，做一张橘猫图，预计花 1 张图片额度。', actions: [
+        { type: 'createNode', nodeType: 'image', ref: 'img1', title: '橘猫图', prompt: '橘猫坐在窗台上，无文字', platform: 'zhipu' },
+        { type: 'triggerGeneration', nodeRef: 'img1' },
+      ] }));
+    }
+    if (u.includes('/images/generations')) { counters.image++; return jsonResponse(200, { data: [{ url: 'http://img.test/a.png' }] }); }
+    if (u === 'http://img.test/a.png') {
+      const buf = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+      return { ok: true, status: 200, headers: { get: () => 'image/png' }, arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+    }
+    return jsonResponse(404, { error: { message: 'unknown url ' + u } });
+  };
+  const wish = S.createWish(store, '做一张橘猫图并配文', 'auto', null);
+  const done = await S.planWish(store, wish.id, opts(fetchImpl));
+  assert.equal(done.status, 'completed');
+  const replies = done.replies || [];
+  assert.deepEqual(replies.map((r) => r.kind), ['ack', 'progress', 'summary'], '四类回话时机中的接单/进展/总结齐全');
+  assert.equal(replies[0].text, '听懂了，做一张橘猫图，预计花 1 张图片额度。', '接单回话由大脑自己写（含额度预估）');
+  assert.equal(replies[1].text, '橘猫图生成好了、粗检没问题，我再补一个配文节点。', '每轮进展回话由大脑自己写');
+  assert.equal(replies[2].text, '橘猫图和配文都好了，粗检未发现明显问题，没有剩下的了。', '总结回话由大脑自己写');
+  assert.ok(replies.every((r) => r.planner), '每条回话记明出自哪个大脑');
+});
+
+test('wish replies: QA fail question is brain-written, fallback ack when brain omits reply', async () => {
+  const store = makeStore();
+  const counters = { qa: 0, decision: 0, image: 0 };
+  const fetchImpl = mockFetch({
+    qa: [{ pass: false, issues: ['画面出现了文字'], fixPrompt: '橘猫坐在窗台上看雨，画面干净无任何文字' }],
+    decisions: [{ askUser: '图生出来了，但我看图发现画面里有文字。你回复「重生」我就改提示词重生这一张，或者回复「就这样」保留。', reply: '验收没过，我先停下问你，不会自己烧额度重生。' }],
+  }, counters);
+  const wish = S.createWish(store, '做一张橘猫图', 'auto', null);
+  const paused = await S.planWish(store, wish.id, opts(fetchImpl));
+  assert.equal(paused.status, 'needsUser');
+  assert.ok(String(paused.question).startsWith('图生出来了'), '卡住提问文案由大脑自己写，不是模板');
+  const replies = paused.replies || [];
+  assert.equal(replies[0].kind, 'ack');
+  assert.ok(replies[0].text.includes('生成 1 次'), '大脑没写回话时用事实兜底（含生成次数）');
+  const ask = replies.find((r) => r.kind === 'ask');
+  assert.ok(ask && ask.text.startsWith('图生出来了'), '提问进对话回话列表');
+  assert.equal(counters.image, 1, '提问前没有自动重生');
+});

@@ -186,3 +186,15 @@ test('dolaGenerate: reference video sent to gateway as ref_video_data_url', asyn
   assert.equal(sentBody.ref_video_data_url, 'data:video/mp4;base64,AAAA');
   assert.deepEqual(sentBody.ref_image_data_urls, ['data:image/jpeg;base64,BBB']);
 });
+
+test('preset planners: strong direct brains first, bridge last', () => {
+  const ids = S.presetPlanners({}).map((p) => p.id);
+  assert.equal(ids[0], 'surething');
+  assert.ok(ids.indexOf('muse-bridge') > ids.indexOf('kado'), '桥在强脑力直连之后');
+  assert.equal(ids[ids.length - 1] === 'muse-bridge' || ids.indexOf('muse-bridge') >= 7, true);
+});
+
+test('restriction blocks carry style lock', () => {
+  assert.ok(S.CONTINUATION_RESTRICTION.includes('画风与参考图及上一段完全一致'));
+  assert.ok(S.ANCHOR_RESTRICTION.includes('禁止变成绘画'));
+});
