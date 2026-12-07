@@ -521,6 +521,18 @@ function upstreamImage(canvas, nodeId) {
   return null;
 }
 
+// 上游图片来源节点（参考角色按来源标注：上传节点=用户上传参考，分镜参考=本镜关键帧，图片节点=关键帧/构图参考）
+function upstreamImageNode(canvas, nodeId) {
+  for (const n of upstreamNodes(canvas, nodeId)) {
+    if (nodeMediaType(n) === 'image') {
+      const c = parseContent(n);
+      if (n.result || c.url || c.imageUrl || c.imageDataUrl || c.dataUrl) return n;
+    }
+    if (n.nodeType === 'storyboard' && parseContent(n).referenceImage) return n;
+  }
+  return null;
+}
+
 function upstreamStoryboardDuration(canvas, nodeId) {
   for (const n of upstreamNodes(canvas, nodeId)) {
     if (n.nodeType === 'storyboard') {
@@ -2257,7 +2269,8 @@ function setChainModel(store, pid, chainKey, modelId) {
 function buildAnchorPack(store, canvas, pid) {
   const nodes = canvas.nodes || [];
   const refs = nodes.filter((n) => nodeMediaType(n) === 'image'
-    && ((parseContent(n).role === 'anchor') || /角色|锚点|定妆/.test(n.title || '')));
+    && ((parseContent(n).role === 'anchor') || /角色|锚点|定妆|场景/.test(n.title || '')));
+  const refRoleOf = (n) => (/场景/.test(n.title || '') && !/角色|定妆/.test(n.title || '') ? 'sceneAnchor' : 'anchor');
   const styleNodes = nodes.filter((n) => n.nodeType === 'text'
     && ((parseContent(n).role === 'style') || /风格/.test(n.title || '')));
   const style = styleNodes.map((n) => (n.result || n.prompt || '').trim()).filter(Boolean).join('；').slice(0, 600);
@@ -2267,11 +2280,13 @@ function buildAnchorPack(store, canvas, pid) {
     .map((n) => { const c = parseContent(n); return ((c && (c.description || c.shotDescription)) || n.prompt || '').trim(); })
     .filter(Boolean);
   const summary = ((project ? project.name : '') + ' ' + shots.join('；')).trim().slice(0, 800);
-  const refUrls = refs.map((n) => (n.nodeType === 'upload'
-    ? (parseContent(n).dataUrl) || n.result
-    : n.result)).filter(Boolean);
+  const refPairs = refs.map((n) => ({
+    url: n.nodeType === 'upload' ? ((parseContent(n).dataUrl) || n.result) : n.result,
+    role: refRoleOf(n),
+  })).filter((p) => p.url);
+  const refUrls = refPairs.map((p) => p.url);
   // 角色文字锁定：锚点节点的标题+提示词写成文字外观描述，每段都带上（跨账号不靠会话记忆）
-  const characters = refs.map((n) => {
+  const characters = refs.filter((n) => refRoleOf(n) === 'anchor').map((n) => {
     const desc = String(n.prompt || parseContent(n).description || '').trim();
     return (n.title ? n.title + '：' : '') + desc;
   }).filter((x) => x.replace(/[:：\s]/g, '').length > 1).join('；').slice(0, 800);
@@ -2282,13 +2297,17 @@ function buildAnchorPack(store, canvas, pid) {
     for (const a of (adata.assets || [])) {
       const tags = sanitizeAssetTags(a.tags);
       const isImg = (ASSET_TYPES.includes(a.type) ? a.type : inferAssetType(a)) === 'image';
-      if (isImg && a.url && tags.some((t) => /角色|锚点|定妆/.test(t))) assetRefs.push(a.url);
+      if (isImg && a.url && tags.some((t) => /角色|锚点|定妆|场景/.test(t))) {
+        assetRefs.push({ url: a.url, role: tags.some((t) => /场景/.test(t)) && !tags.some((t) => /角色|定妆/.test(t)) ? 'sceneAnchor' : 'anchor' });
+      }
     }
   } catch (e) { /* 资产库读不到不阻断生成 */ }
-  const allRefUrls = refUrls.concat(assetRefs.filter((u) => !refUrls.includes(u)));
+  const allPairs = refPairs.concat(assetRefs.filter((p) => !refUrls.includes(p.url)));
+  const allRefUrls = allPairs.map((p) => p.url);
   return {
     refNodeIds: refs.map((n) => n.id),
     refUrls: allRefUrls,
+    refRoles: allPairs.map((p) => p.role),
     characters,
     style,
     summary,
@@ -2559,6 +2578,9 @@ const REF_ROLE_TEXT = {
   anchor: '角色定妆图，人物长相与服装以此为准，不得改变',
   keyframe: '本镜关键帧，画面构图与起始姿态以此为准',
   refImage: '参考图，画面内容与构图以此为准',
+  sceneAnchor: '场景参考图，场景布局、光影与氛围以此为准',
+  compRef: '构图参考图，画面构图与主体位置以此为准',
+  userRef: '用户上传参考图，画面内容以此为准',
 };
 function buildReferenceNote(roles) {
   const list = (roles || []).filter((r) => REF_ROLE_TEXT[r]);
@@ -3906,6 +3928,11 @@ async function executeJobInner(store, jobId, opts) {
     plan.anchorPack = pack;
     plan.anchorPrefix = anchorPrefixOf(pack);
     plan.upstreamImage = plan.referenceImage || null; // 上游关键帧/参考图（锚点兜底前先记下，附件排序要用）
+    const upNode = upstreamImageNode(canvas, node.id);
+    plan.upstreamRole = !upNode ? null
+      : upNode.nodeType === 'upload' ? 'userRef'
+      : upNode.nodeType === 'storyboard' ? 'keyframe'
+      : plan.kind === 'video' ? 'keyframe' : 'compRef';
     plan.userWritten = parseContent(node).promptOrigin !== 'wish'; // 用户自写提示词逐字不动；大脑写的才许润色（且不许新增主体）
     if (!plan.referenceImage && pack.refUrls.length) plan.referenceImage = pack.refUrls[0];
     // 链模型钉住：同链不换模型；节点明确选了模型则以明确选择为准并更新钉住
@@ -4016,24 +4043,27 @@ async function executeJobInner(store, jobId, opts) {
     }
   }  // 附件组装（顺序即参考说明编号）：续接=上一段视频→尾帧→定妆图；首段视频=定妆图→本镜关键帧；生图=定妆图→参考图。总附件（含视频）最多 4 个
   if (plan.platform === 'dola' && (plan.kind === 'image' || plan.kind === 'video')) {
-    const anchors = (((plan.anchorPack && plan.anchorPack.refUrls) || []).map((u) => resolveProviderImageUrl(u, o))).filter(Boolean);
+    const anchorPairs = (((plan.anchorPack && plan.anchorPack.refUrls) || []).map((u, i) => ({
+      image: resolveProviderImageUrl(u, o),
+      role: ((plan.anchorPack.refRoles || [])[i]) || 'anchor',
+    }))).filter((p) => p.image);
     const upstream = plan.upstreamImage ? resolveProviderImageUrl(plan.upstreamImage, o) : null;
-    const attachments = []; // {role, image?}
+    const attachments = []; // {role, image?}，顺序即参考说明编号
     const pushAtt = (role, image) => { if (image && !attachments.some((a) => a.image === image) && attachments.length < 4) attachments.push({ role, image }); };
     if (plan.kind === 'video' && plan.continuationFrom) {
       if (plan.referenceVideo) attachments.push({ role: 'prevVideo', video: true });
       pushAtt('tail', plan.tailFrame ? resolveProviderImageUrl(plan.tailFrame, o) : null);
-      for (const a of anchors) pushAtt('anchor', a);
+      for (const a of anchorPairs) pushAtt(a.role, a.image);
       plan.restriction = CONTINUATION_RESTRICTION;
     } else if (plan.kind === 'video') {
-      if (anchors.length) pushAtt('anchor', anchors[0]);
-      pushAtt('keyframe', upstream);
-      for (const a of anchors.slice(1)) pushAtt('anchor', a);
-      if (anchors.length) plan.restriction = ANCHOR_RESTRICTION;
+      if (anchorPairs.length) pushAtt(anchorPairs[0].role, anchorPairs[0].image);
+      pushAtt(plan.upstreamRole || 'keyframe', upstream);
+      for (const a of anchorPairs.slice(1)) pushAtt(a.role, a.image);
+      if (anchorPairs.length) plan.restriction = ANCHOR_RESTRICTION;
     } else {
-      for (const a of anchors) pushAtt('anchor', a);
-      pushAtt('refImage', upstream);
-      if (anchors.length) plan.restriction = ANCHOR_RESTRICTION;
+      for (const a of anchorPairs) pushAtt(a.role, a.image);
+      pushAtt(plan.upstreamRole || 'refImage', upstream);
+      if (anchorPairs.length) plan.restriction = ANCHOR_RESTRICTION;
     }
     plan.referenceRoles = attachments.map((a) => a.role);
     plan.referenceImages = attachments.filter((a) => a.image).map((a) => a.image);

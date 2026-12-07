@@ -262,3 +262,38 @@ test('continuation recipe: prev video first, tail second, anchor third; restrict
   assert.equal(refineCalls, 0, '用户自写提示词不润色');
   assert.ok(done.sentPrompt.includes('【参考说明】'), '发送记录可查参考说明原文');
 });
+
+test('reference roles by source: scene anchor, user upload, composition ref numbered in attach order', async () => {
+  assert.equal(
+    S.buildReferenceNote(['sceneAnchor', 'userRef']),
+    '【参考说明】附件1：场景参考图，场景布局、光影与氛围以此为准；附件2：用户上传参考图，画面内容以此为准。',
+  );
+  assert.equal(
+    S.buildReferenceNote(['anchor', 'compRef']),
+    '【参考说明】附件1：角色定妆图，人物长相与服装以此为准，不得改变；附件2：构图参考图，画面构图与主体位置以此为准。',
+  );
+  // 生图实证：场景锚点节点 + 用户上传上游 → 附件1 场景参考、附件2 用户上传参考，sentPrompt 可查原文
+  const canvas = { nodes: [
+    node('sc1', 'image', { title: '雨夜屋顶场景参考', prompt: '青瓦屋顶，雨幕，远处灯火', status: 'success', result: 'data:image/png;base64,SCENE' }),
+    node('up1', 'upload', { title: '我传的参考', status: 'success', result: 'data:image/png;base64,USERUP', content: JSON.stringify({ dataUrl: 'data:image/png;base64,USERUP' }) }),
+    node('im1', 'image', { prompt: '用户原话：照这个场景画一张，不要改', content: JSON.stringify({ platform: 'dola' }) }),
+  ], edges: [{ id: 'e1', source: 'up1', target: 'im1' }], groups: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {} };
+  const store = makeStore(canvas);
+  let sentBody = null;
+  const fetchImpl = async (url, options) => {
+    const body = options && options.body ? JSON.parse(options.body) : {};
+    if (url.includes('/v1/images/generations')) { sentBody = body; return { ok: true, status: 202, text: async () => JSON.stringify({ id: 'task7', status: 'running' }) }; }
+    if (url.includes('/v1/tasks/')) return { ok: true, status: 200, text: async () => JSON.stringify({ id: 'task7', status: 'success', file: 'x.bin', model: 'Seedream 4.5', media_count: 1 }) };
+    if (url.includes('/files/')) { const buf = Buffer.from('FAKE-IMG'); return { ok: true, status: 200, text: async () => '', arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) }; }
+    return { ok: false, status: 404, text: async () => JSON.stringify({ error: { message: 'unknown ' + url } }) };
+  };
+  const job = S.createJob(store, 'im1', null, null);
+  const done = await S.executeJob(store, job.id, {
+    fetchImpl, env: { DOLA_GATEWAY_URL: 'http://127.0.0.1:18080' }, accountGapMs: 0, sleep: async () => {}, pollMs: 1,
+  });
+  assert.equal(done.status, 'success', JSON.stringify(done));
+  assert.deepEqual(sentBody.ref_image_data_urls, ['data:image/png;base64,SCENE', 'data:image/png;base64,USERUP'], '附件顺序：场景锚点在前，用户上传在后');
+  assert.ok(sentBody.prompt.startsWith('【参考说明】附件1：场景参考图'), '编号与附件顺序一致');
+  assert.ok(sentBody.prompt.includes('附件2：用户上传参考图'));
+  assert.ok(done.sentPrompt.includes('【参考说明】附件1：场景参考图'), 'sentPrompt 可查参考说明原文');
+});
