@@ -324,3 +324,53 @@ test('qa criteria include style-drift check against reference images', async () 
   assert.equal(verdict.pass, false);
   assert.ok(verdict.issues[0].includes('画风漂移'), '画风漂移判不过并报告');
 });
+
+test('brain session: discussion reply lands in message stream without actions or generation', async () => {
+  const store = makeStore();
+  const counters = { qa: 0, decision: 0, image: 0 };
+  const fetchImpl = async (url, init) => {
+    const u = String(url);
+    if (u.includes('wb.test/chat/completions')) {
+      return chatReply(JSON.stringify({ reply: '我建议分三段：屋顶对峙、交手、收尾。每段十秒，切点落在动作转换处，脸最稳。你点头我再建节点。', actions: [] }));
+    }
+    if (u.includes('/images/generations')) { counters.image++; return jsonResponse(200, { data: [{ url: 'http://img.test/a.png' }] }); }
+    return jsonResponse(404, { error: { message: 'unknown ' + u } });
+  };
+  const wish = S.createWish(store, '这个雨夜打斗分几段好？先商量一下', 'auto', null);
+  const done = await S.planWish(store, wish.id, opts(fetchImpl));
+  assert.equal(done.status, 'completed', '纯讨论直接完成，不进循环');
+  assert.equal(counters.image, 0, '讨论不花生成额度');
+  assert.equal(S.loadCanvasOf(store).nodes.length, 0, '讨论不建节点');
+  const session = S.brainSessionOf(store, wish.projectId);
+  assert.equal(session.messages.length, 2, '会话流：用户消息+大脑回话');
+  assert.equal(session.messages[0].role, 'user');
+  assert.equal(session.messages[1].role, 'brain');
+  assert.equal(session.messages[1].kind, 'ack');
+  assert.ok(session.messages[1].text.includes('分三段'), '大脑在会话里讨论方案');
+  assert.ok(session.messages[1].planner, '回话记明大脑');
+  assert.equal(session.wishes.length, 1, '会话带许愿执行卡数据');
+  const other = S.brainSessionOf(store, 'p_nonexistent');
+  assert.equal(other.messages.length, 0, '会话按项目分开存');
+});
+
+test('brain session: agreed action lands on canvas and session keeps full history', async () => {
+  const store = makeStore();
+  const counters = { qa: 0, decision: 0, image: 0 };
+  const fetchImpl = mockFetch({
+    qa: [{ pass: true, issues: [], fixPrompt: '' }],
+    decisions: [{ done: true, summary: '完成', reply: '橘猫图好了。' }],
+  }, counters);
+  const wish = S.createWish(store, '做一张橘猫图', 'auto', null);
+  const done = await S.planWish(store, wish.id, opts(fetchImpl));
+  assert.equal(done.status, 'completed');
+  const node = S.loadCanvasOf(store).nodes.find((n) => n.nodeType === 'image');
+  assert.ok(node && node.status === 'success', '对话里定的事落到画布动作');
+  const session = S.brainSessionOf(store, wish.projectId);
+  const kinds = session.messages.filter((m) => m.role === 'brain').map((m) => m.kind);
+  assert.deepEqual(kinds, ['ack', 'summary'], '接单与总结回话都在会话历史里');
+  assert.equal(session.wishes[0].id, wish.id);
+  assert.ok(session.wishes[0].results.length > 0, '执行卡带动作日志');
+  // 历史可重读：再次取会话内容一致
+  const again = S.brainSessionOf(store, wish.projectId);
+  assert.deepEqual(again.messages.map((m) => m.id), session.messages.map((m) => m.id), '打开页面能看到历史');
+});

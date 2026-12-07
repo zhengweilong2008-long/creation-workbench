@@ -652,7 +652,7 @@ html[data-theme="paper"] .color-row .dot{border-color:rgba(43,38,32,.3)}
   </section>
 </main>
 <main class="tabpage" id="tab-chat">
-  <div class="chat-head"><h2>对话许愿</h2><span class="note" id="chatProjName" style="padding:0"></span></div>
+  <div class="chat-head"><h2>大脑会话</h2><span class="note" id="chatProjName" style="padding:0"></span></div>
   <div class="chat-list" id="chatList"></div>
   <div class="chat-inputbar">
     <div class="chat-opts">
@@ -660,7 +660,7 @@ html[data-theme="paper"] .color-row .dot{border-color:rgba(43,38,32,.3)}
       <div class="seg"><button data-chat-mode="auto">自动执行</button><button data-chat-mode="confirm">先确认</button></div>
     </div>
     <div class="chat-row">
-      <textarea class="chat-text" id="chatText" rows="1" placeholder="说一句想让画布做什么"></textarea>
+      <textarea class="chat-text" id="chatText" rows="1" placeholder="跟大脑说话：讨论方案，或让它动手"></textarea>
       <button class="send-btn" id="chatSend" aria-label="发送"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
     </div>
   </div>
@@ -1922,6 +1922,8 @@ function makeApi(ls, pid) {
     getJobs: function () { return apiFetch(ls, '/api/jobs'); },
     submitWish: function (text, mode) { return apiFetch(ls, '/api/wish', { method: 'POST', body: { text: text, mode: mode || 'confirm', projectId: pid } }); },
     getWishes: function () { return apiFetch(ls, '/api/wish'); },
+    getBrainSession: function () { return apiFetch(ls, '/api/brain/session?projectId=' + encodeURIComponent(pid)); },
+    sendBrainMessage: function (text, mode) { return apiFetch(ls, '/api/brain/message', { method: 'POST', body: { text: text, mode: mode || 'confirm', projectId: pid } }); },
     wishAction: function (wishId, action, body) { return apiFetch(ls, '/api/wish/' + encodeURIComponent(wishId) + '/' + action, { method: 'POST', body: body || {} }); },
     optimizePrompt: function (text, nodeType) { return apiFetch(ls, '/api/prompt/optimize', { method: 'POST', body: { text: text, nodeType: nodeType || 'text' } }); },
     upload: function (filename, dataUrl) { return apiFetch(ls, '/api/upload', { method: 'POST', body: { filename: filename, dataUrl: dataUrl } }); },
@@ -6538,13 +6540,13 @@ function renderChatHead() {
   });
   var pid = currentWishPid();
   var p = (DS.loadProjects(LS) || []).find(function (x) { return x.id === pid; });
-  $('chatProjName').textContent = p ? '许愿到：' + p.name + '（点此切换）' : '先建一个项目';
+  $('chatProjName').textContent = p ? '会话项目：' + p.name + '（点此切换）' : '先建一个项目';
 }
 $('chatProjName').addEventListener('click', function () {
   var ps = DS.loadProjects(LS) || [];
   if (!ps.length) { toast('还没有项目，先在首页建一个'); return; }
   var cur = currentWishPid();
-  openSheet('<h3>许愿到哪个项目</h3><div class="note">选好后，许愿只落到这个项目。</div>' +
+  openSheet('<h3>大脑会话在哪个项目</h3><div class="note">会话按项目分开存；选好后，对话和动作只落到这个项目（大脑按你话里的意思建/切项目时会跟过去）。</div>' +
     ps.map(function (p) { return '<button class="menu-item" data-wish-pid="' + esc(p.id) + '">' + ic('grid') + esc(p.name) + (p.id === cur ? '<span class="tail">当前</span>' : '') + '</button>'; }).join(''));
   document.querySelectorAll('[data-wish-pid]').forEach(function (b) {
     b.onclick = function () { setWishPid(b.dataset.wishPid); closeSheet(); renderChatHead(); pollWishes(true); toast('许愿项目已切换'); };
@@ -6574,43 +6576,50 @@ $('brainPill').addEventListener('click', function () {
 function wishStatusText(w) {
   return { thinking: '思考中', awaitingPlan: '等待大脑接单', awaitingConfirm: '待你确认', executing: '执行中', needsUser: '等你裁决', completed: '已完成', failed: '失败', stopped: '已停止' }[w.status] || w.status;
 }
-function renderWishes(wishes) {
+function wishCardHtml(w) {
+  var logs = [];
+  (w.plannerLog || []).forEach(function (l) {
+    logs.push('<div class="li">' + ic(l.event === 'failed' ? 'x' : 'brain') + '<span>' + esc((l.label ? l.label + '：' : '') + (l.detail || '')) + '</span></div>');
+  });
+  (w.results || []).forEach(function (r) {
+    var icon = r.outcome === 'done' || r.outcome === 'success' ? 'check' : (r.outcome === 'skipped' ? 'chevD' : 'x');
+    var cls = r.outcome === 'done' || r.outcome === 'success' ? 'ok-ic' : (r.outcome === 'skipped' ? 'skip-ic' : 'bad-ic');
+    logs.push('<div class="li"><span class="' + cls + '">' + ic(icon) + '</span><span>' + esc(r.description || r.actionType || '') + (r.reason ? '（' + esc(r.reason) + '）' : '') + '</span></div>');
+  });
+  if (w.error) logs.push('<div class="li"><span class="bad-ic">' + ic('x') + '</span><span>' + esc(w.error) + '</span></div>');
+  var actions = '';
+  if (w.status === 'awaitingConfirm') actions = '<div class="wish-actions"><button class="btn primary" data-wish-confirm="' + w.id + '">执行</button><button class="btn" data-wish-stop="' + w.id + '">取消</button></div>';
+  if (w.status === 'completed' && w.hasSnapshot) actions = '<div class="wish-actions"><button class="btn" data-wish-undo="' + w.id + '">' + ic('undo') + '撤销本次</button></div>';
+  if (w.status === 'thinking' || w.status === 'executing') actions = '<div class="wish-actions"><button class="btn" data-wish-stop="' + w.id + '">停止</button></div>';
+  if (w.status === 'needsUser') actions = '<div class="wish-question">' + esc(w.question || '大脑卡住了，需要你裁决') + '</div><div class="wish-answer"><input class="wish-answer-input" data-wish-answer-input="' + w.id + '" placeholder="回复大脑，回复后它接着做"><button class="btn primary" data-wish-answer="' + w.id + '">回复并继续</button><button class="btn" data-wish-stop="' + w.id + '">停止</button></div>';
+  var proj = (DS.loadProjects(LS) || []).find(function (x) { return x.id === w.projectId; });
+  return '<div class="msg-ai"><div class="wish-card">' +
+    '<div class="brain-line">' + ic('brain') + '<span>' + esc(w.plannerUsed ? '由 ' + w.plannerUsed + ' 规划' : '等待大脑接单') + ' · ' + esc(w.mode === 'auto' ? '自动执行' : '先确认') + (proj ? ' · 项目「' + esc(proj.name) + '」' : '') + '</span></div>' +
+    '<div class="wish-log">' + logs.join('') + '</div>' + actions +
+    '<div class="wish-status">' + esc(wishStatusText(w)) + '</div></div></div>';
+}
+function renderBrainSession(session) {
   var list = $('chatList');
-  if (!wishes.length) {
-    list.innerHTML = '<div class="empty-note">对画布许个愿吧。比如「做三个赛博朋克分镜并生成视频」「把画布整理一下」。</div>';
+  var messages = (session && session.messages) || [];
+  var wishes = {};
+  ((session && session.wishes) || []).forEach(function (w) { wishes[w.id] = w; });
+  if (!messages.length) {
+    list.innerHTML = '<div class="empty-note">跟大脑聊聊吧。可以讨论方案（「这个剧分几段好？」），也可以让它动手（「新建项目做三段雨夜打斗」）。生成只认你的明确指令。</div>';
     return;
   }
-  list.innerHTML = wishes.slice().map(function (w) {
-    var logs = [];
-    (w.plannerLog || []).forEach(function (l) {
-      logs.push('<div class="li">' + ic(l.event === 'failed' ? 'x' : 'brain') + '<span>' + esc((l.label ? l.label + '：' : '') + (l.detail || '')) + '</span></div>');
-    });
-    (w.results || []).forEach(function (r) {
-      var icon = r.outcome === 'done' || r.outcome === 'success' ? 'check' : (r.outcome === 'skipped' ? 'chevD' : 'x');
-      var cls = r.outcome === 'done' || r.outcome === 'success' ? 'ok-ic' : (r.outcome === 'skipped' ? 'skip-ic' : 'bad-ic');
-      logs.push('<div class="li"><span class="' + cls + '">' + ic(icon) + '</span><span>' + esc(r.description || r.actionType || '') + (r.reason ? '（' + esc(r.reason) + '）' : '') + '</span></div>');
-    });
-    if (w.error) logs.push('<div class="li"><span class="bad-ic">' + ic('x') + '</span><span>' + esc(w.error) + '</span></div>');
-    var actions = '';
-    if (w.status === 'awaitingConfirm') actions = '<div class="wish-actions"><button class="btn primary" data-wish-confirm="' + w.id + '">执行</button><button class="btn" data-wish-stop="' + w.id + '">取消</button></div>';
-    if (w.status === 'completed' && w.hasSnapshot) actions = '<div class="wish-actions"><button class="btn" data-wish-undo="' + w.id + '">' + ic('undo') + '撤销本次</button></div>';
-    if (w.status === 'thinking' || w.status === 'executing') actions = '<div class="wish-actions"><button class="btn" data-wish-stop="' + w.id + '">停止</button></div>';
-    if (w.status === 'needsUser') actions = '<div class="wish-question">' + esc(w.question || '大脑卡住了，需要你裁决') + '</div><div class="wish-answer"><input class="wish-answer-input" data-wish-answer-input="' + w.id + '" placeholder="回复大脑，回复后它接着做"><button class="btn primary" data-wish-answer="' + w.id + '">回复并继续</button><button class="btn" data-wish-stop="' + w.id + '">停止</button></div>';
-    var kindLabel = { ack: '大脑回话', progress: '进展', ask: '大脑提问', summary: '总结' };
-    /* 会话流：用户话 → 大脑回话气泡 → 用户回复气泡（跟在对应提问后），动作日志收在最后 */
-    var answers = (w.userAnswers || []).slice();
-    var stream = '<div class="msg-user">' + esc(w.text) + '</div>';
-    (w.replies || []).forEach(function (r) {
-      stream += '<div class="msg-ai"><div class="brain-bubble ' + esc(r.kind || '') + '"><div class="rk">' + ic('brain') + esc(kindLabel[r.kind] || '回话') + (r.planner ? ' · ' + esc(r.planner) : '') + '</div>' + esc(r.text || '') + '</div></div>';
-      if (r.kind === 'ask' && answers.length) stream += '<div class="msg-user">' + esc(answers.shift()) + '</div>';
-    });
-    answers.forEach(function (a) { stream += '<div class="msg-user">' + esc(a) + '</div>'; });
-    var proj = (DS.loadProjects(LS) || []).find(function (x) { return x.id === w.projectId; });
-    return stream + '<div class="msg-ai"><div class="wish-card">' +
-      '<div class="brain-line">' + ic('brain') + '<span>' + esc(w.plannerUsed ? '由 ' + w.plannerUsed + ' 规划' : '等待大脑接单') + ' · ' + esc(w.mode === 'auto' ? '自动执行' : '先确认') + (proj ? ' · 项目「' + esc(proj.name) + '」' : '') + '</span></div>' +
-      '<div class="wish-log">' + logs.join('') + '</div>' + actions +
-      '<div class="wish-status">' + esc(wishStatusText(w)) + '</div></div></div>';
-  }).join('');
+  var kindLabel = { ack: '大脑回话', progress: '进展', ask: '大脑提问', summary: '总结' };
+  var cardShown = {};
+  /* 许愿执行卡并入会话流：跟在该许愿最后一条消息之后 */
+  var lastIdx = {};
+  messages.forEach(function (m, i) { if (m.wishId) lastIdx[m.wishId] = i; });
+  var parts = [];
+  messages.forEach(function (m, i) {
+    if (m.role === 'user') parts.push('<div class="msg-user">' + esc(m.text || '') + '</div>');
+    else parts.push('<div class="msg-ai"><div class="brain-bubble ' + esc(m.kind || '') + '"><div class="rk">' + ic('brain') + esc(kindLabel[m.kind] || '回话') + (m.planner ? ' · ' + esc(m.planner) : '') + '</div>' + esc(m.text || '') + '</div></div>');
+    if (m.wishId && lastIdx[m.wishId] === i && wishes[m.wishId] && !cardShown[m.wishId]) { parts.push(wishCardHtml(wishes[m.wishId])); cardShown[m.wishId] = true; }
+  });
+  Object.keys(wishes).forEach(function (id) { if (!cardShown[id]) parts.push(wishCardHtml(wishes[id])); });
+  list.innerHTML = parts.join('');
   list.querySelectorAll('[data-wish-confirm]').forEach(function (b) {
     b.onclick = function () { S.api.wishAction(b.dataset.wishConfirm, 'confirm').then(function () { pollWishes(true); }).catch(errToast); };
   });
@@ -6637,19 +6646,19 @@ function renderWishes(wishes) {
 function pollWishes(force) {
   var pid = currentWishPid();
   if (!pid) return;
-  makeApi(LS, pid).getWishes().then(function (r) {
-    var all = r.wishes || [];
+  makeApi(LS, pid).getBrainSession().then(function (r) {
+    var wishes = r.wishes || [];
     /* 大脑自主切了项目：跟过去，不许愿望被当前项目过滤掉 */
-    var moved = all.find(function (w) { return sessionWishIds[w.id] && w.projectId && w.projectId !== pid && ['executing', 'completed', 'awaitingConfirm'].indexOf(w.status) >= 0; });
+    var moved = wishes.find(function (w) { return sessionWishIds[w.id] && w.projectId && w.projectId !== pid && ['executing', 'completed', 'awaitingConfirm'].indexOf(w.status) >= 0; });
     if (moved) {
       setWishPid(moved.projectId);
-      pid = moved.projectId;
       renderChatHead();
       DS.refreshProjects(LS).then(function () { renderHome(true); renderChatHead(); }).catch(function () {});
-      toast('许愿已落到项目「' + ((DS.loadProjects(LS) || []).find(function (x) { return x.id === pid; }) || {}).name + '」');
+      toast('会话已落到项目「' + ((DS.loadProjects(LS) || []).find(function (x) { return x.id === moved.projectId; }) || {}).name + '」');
+      pollWishes(true);
+      return;
     }
-    var wishes = all.filter(function (w) { return w.projectId === pid || sessionWishIds[w.id]; });
-    renderWishes(wishes);
+    renderBrainSession(r);
     var active = wishes.some(function (w) { return ['thinking', 'awaitingPlan', 'executing'].indexOf(w.status) >= 0; });
     if (active) { clearTimeout(wishPoll); wishPoll = setTimeout(function () { pollWishes(); }, 900); }
     else {
@@ -6665,7 +6674,7 @@ $('chatSend').addEventListener('click', function () {
   var pid = currentWishPid();
   if (!pid) { toast('先建一个项目'); return; }
   $('chatText').value = '';
-  makeApi(LS, pid).submitWish(text, chatMode).then(function (r) { if (r && r.wish && r.wish.id) sessionWishIds[r.wish.id] = true; pollWishes(true); }).catch(function (e) { toast(e.message); });
+  makeApi(LS, pid).sendBrainMessage(text, chatMode).then(function (r) { if (r && r.wishId) sessionWishIds[r.wishId] = true; if (r && r.session) renderBrainSession(r.session); pollWishes(true); }).catch(function (e) { toast(e.message); });
 });
 $('chatText').addEventListener('keydown', function (e) {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('chatSend').click(); }

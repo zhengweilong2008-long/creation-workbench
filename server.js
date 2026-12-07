@@ -5467,7 +5467,8 @@ function appendBrainMessage(store, projectId, msg) {
   return entry;
 }
 function brainSessionOf(store, projectId) {
-  const pid = resolveProjectId(store, projectId);
+  let pid;
+  try { pid = resolveProjectId(store, projectId); } catch (e) { return { projectId: projectId || null, messages: [], wishes: [] }; }
   const data = store.load('brain', seedBrain());
   const messages = (data.sessions && data.sessions[pid]) || [];
   const wishIds = new Set(messages.map((m) => m.wishId).filter(Boolean));
@@ -6404,6 +6405,7 @@ function handleWish(req, res, id, action) {
       wish.status = 'executing';
       wish.updatedAt = nowIso();
       store.save('jobs', data);
+      appendBrainMessage(store, wish.projectId, { role: 'user', text, wishId: wish.id });
       sendJson(res, 200, { ok: true, wish: publicWish(wish) });
       setImmediate(() => {
         executeWish(store, id, { resume: true }).catch((e) => {
