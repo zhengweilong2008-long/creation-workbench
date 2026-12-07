@@ -709,7 +709,7 @@ function sanitizeNode(raw, canvasData, idMap, usedIds) {
     prompt: asStr(raw && raw.prompt, 20000),
     content,
     ratio: NODE_RATIOS.includes(raw && raw.ratio) ? raw.ratio : null,
-    durationSec: raw && Number.isFinite(raw.durationSec) ? clampNum(raw.durationSec, 0.5, 3600, null) : null,
+    durationSec: raw && Number.isFinite(raw.durationSec) && raw.durationSec > 0 ? clampNum(raw.durationSec, 0.5, 3600, null) : null,
     modelId: raw && raw.modelId ? asStr(raw.modelId, 100) : null,
     status: NODE_STATUSES.includes(raw && raw.status) ? raw.status : 'idle',
     generatedAt: raw && raw.generatedAt ? asStr(raw.generatedAt, 64) : null,
@@ -2355,11 +2355,19 @@ function chainDownstream(store, job, accountId, opts) {
 function defaultSleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 async function httpJson(fetchImpl, url, options) {
+  const o = Object.assign({}, options || {});
+  const timeoutMs = o.timeoutMs || 60000;
+  delete o.timeoutMs;
+  // 出站请求一律带超时：隧道半开/上游不回包时不无限挂起（文本默认 60s，调用方可调）
+  if (!o.signal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    o.signal = AbortSignal.timeout(timeoutMs);
+  }
   let res;
   try {
-    res = await fetchImpl(url, options);
+    res = await fetchImpl(url, o);
   } catch (e) {
-    throw new ProviderError('网络请求失败：' + e.message, 0, 'transient');
+    const timedOut = e && (e.name === 'TimeoutError' || e.name === 'AbortError');
+    throw new ProviderError(timedOut ? '网络请求超时（' + Math.round(timeoutMs / 1000) + ' 秒无响应）' : '网络请求失败：' + e.message, 0, 'transient');
   }
   const text = await res.text();
   let json = null;
@@ -2488,7 +2496,8 @@ async function dolaGenerate(kind, opts) {
   if (opts.sessionKey) body.session_key = String(opts.sessionKey);
   if (opts.modelName) body.model = String(opts.modelName);
   if (opts.idempotencyKey) body.idempotency_key = String(opts.idempotencyKey);
-  if (kind === 'image' && opts.ratio) body.ratio = opts.ratio;
+  if (opts.ratio) body.ratio = opts.ratio;
+  if (kind === 'video' && opts.durationSeconds) body.duration = opts.durationSeconds;
   if (opts.referenceImage) {
     if (String(opts.referenceImage).startsWith('data:image')) body.ref_image_data_url = opts.referenceImage;
     else if (/^https?:\/\//.test(String(opts.referenceImage))) body.ref_image_url = opts.referenceImage;
@@ -2499,7 +2508,7 @@ async function dolaGenerate(kind, opts) {
   let submit;
   try {
     submit = await httpJson(fetchImpl, gateway + (kind === 'image' ? '/v1/images/generations' : '/v1/videos/generations'), {
-      method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, gwHeaders), body: JSON.stringify(body),
+      method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, gwHeaders), body: JSON.stringify(body), timeoutMs: 30000,
     });
   } catch (e) {
     // 提交请求本身失败：网关可能已收到（连接在响应前断开），标记 ambiguous 防换号重提重复烧额度。
@@ -2521,7 +2530,7 @@ async function dolaGenerate(kind, opts) {
     if (opts.onProgress) opts.onProgress(Math.min(90, Math.floor((elapsed / deadlineMs) * 90)));
     let task;
     try {
-      task = await httpJson(fetchImpl, gateway + '/v1/tasks/' + encodeURIComponent(taskId), { method: 'GET', headers: gwHeaders });
+      task = await httpJson(fetchImpl, gateway + '/v1/tasks/' + encodeURIComponent(taskId), { method: 'GET', headers: gwHeaders, timeoutMs: 15000 });
       pollFails = 0;
     } catch (e) {
       // 轮询瞬时失败不判任务失败（任务可能仍在生成），连续失败 5 次才放弃；放弃也不重提
@@ -2971,7 +2980,7 @@ function planGeneration(store, node, kind, projectId) {
     // 续接分支：上游有已生成视频时，取其尾帧作参考（executeJob 里抽帧）
     const cont = upstreamVideoNode(canvas, node.id);
     if (cont) plan.continuationFrom = { nodeId: cont.id, source: cont.result };
-    plan.durationSeconds = node.durationSec || upstreamStoryboardDuration(canvas, node.id) || content.durationSeconds || null;
+    plan.durationSeconds = (node.durationSec > 0.5 ? node.durationSec : null) || upstreamStoryboardDuration(canvas, node.id) || content.durationSeconds || node.durationSec || null;
   } else if (kind === 'audio') {
     // 音频平台白名单归一化：运行时兜底平台（edge）绝不能写回后当作调度平台（曾致二次生成必失败）
     plan.platform = content.platform === 'zhipu' ? 'zhipu' : 'zhipu';
@@ -3397,13 +3406,19 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
     if (plan.platform === 'dola') {
       const refined = await refineDolaPrompt('video', plan, opts);
       const prompt = (plan.anchorPrefix ? plan.anchorPrefix + '\n' : '') + refined;
-      return dolaVideo({
+      const result = await dolaVideo({
         fetchImpl, gatewayUrl: apiKey, prompt, sessionKey: plan.sessionKey, modelName: model.modelName,
         idempotencyKey: plan.idempotencyKey, onMeta: (m) => { plan.gatewayMeta = m; },
-        referenceImage: plan.referenceImage, durationSeconds: plan.durationSeconds,
+        referenceImage: plan.referenceImage, durationSeconds: plan.durationSeconds, ratio: plan.ratio,
         outputsDir: opts.outputsDir,
         pollMs: opts.pollMs, deadlineMs: opts.deadlineMs, sleep: opts.sleep, onProgress,
       });
+      // 实际时长以产物探针为准（请求时长只是请求，Dola 可能不完全照办）
+      try {
+        const fname = String(result).split('/').pop();
+        plan.actualDurationSec = await probeAudioDuration(fname, opts, null);
+      } catch (e) { plan.actualDurationSec = null; }
+      return result;
     }
     throw new ProviderError('视频只走 Dola Seedance，该平台不生成视频', 0, 'provider');
   }
@@ -3498,6 +3513,8 @@ function succeedJob(store, job, plan, result, accountId, opts) {
     modelUsed: plan.model ? (plan.model.modelName || null) : null,
     modelLabel, gatewayTaskId: meta.gatewayTaskId || null, quotaUnits,
     sessionKey: plan.sessionKey || null,
+    refinedPrompt: plan.refinedPrompt || null,
+    sentPrompt: plan.platform === 'dola' ? ((plan.anchorPrefix ? plan.anchorPrefix + '\n' : '') + (plan.refinedPrompt || plan.prompt || '')).slice(0, 4000) : null,
   });
   // Dola 账本按实际消耗记 + 链钉住实际成功账号（后续段沿用，保上下文）
   if (plan.platform === 'dola' && accountId && quotaUnits > 0) {
@@ -3535,8 +3552,10 @@ function succeedJob(store, job, plan, result, accountId, opts) {
       if (freshJob && freshJob.attempts > 1) c.accountNotice = '已自动切换账号重试成功';
       else delete c.accountNotice;
       if (plan.continuationFrom) c.continuedFrom = plan.continuationFrom.nodeId;
+      if (plan.actualDurationSec) c.actualDurationSec = plan.actualDurationSec;
       n.content = serializeContent(c);
-      if (plan.durationSeconds) n.durationSec = plan.durationSeconds;
+      if (plan.actualDurationSec) n.durationSec = plan.actualDurationSec;
+      else if (plan.durationSeconds) n.durationSec = plan.durationSeconds;
     }
     if (plan.kind === 'audio') {
       const c = parseContent(n);
@@ -3802,8 +3821,13 @@ async function executeJobInner(store, jobId, opts) {
     }
   }
 
-  // 参考图解析：本地 outputs 转公网地址或 data URL，供应商才取得到
-  if (plan.referenceImage) plan.referenceImage = resolveProviderImageUrl(plan.referenceImage, o);
+  // 参考图解析：本地 outputs 转公网地址或 data URL，供应商才取得到。
+  // 参考图存在但解析失败（文件不存在/超过 8MB）时明确失败，绝不静默变文生图烧额度产错图。
+  if (plan.referenceImage) {
+    const resolved = resolveProviderImageUrl(plan.referenceImage, o);
+    if (!resolved) return failJob(store, job, '参考图读取失败（文件不存在或超过 8MB），已中止生成未消耗额度：请重新上传参考图后再生成');
+    plan.referenceImage = resolved;
+  }
   if (plan.visionImage) plan.visionImage = resolveProviderImageUrl(plan.visionImage, o);
 
   // 音频兜底：智谱无密钥时切 Edge TTS（非官方接口），不走账号调度
@@ -5277,8 +5301,8 @@ async function executeWish(store, wishId, opts) {
         if (action.nodeType === 'storyboard' && action.storyboard) Object.assign(content, action.storyboard);
         if (action.nodeType === 'account') content.accountId = action.accountId || '';
         if (action.nodeType === 'model') content.modelId = action.modelId || '';
-        if (action.nodeType === 'video') content.platform = action.platform || 'zhipu';
-        if (action.nodeType === 'image') content.platform = action.platform || 'zhipu';
+        if (action.nodeType === 'video') content.platform = action.platform || 'dola';
+        if (action.nodeType === 'image') content.platform = action.platform || 'dola';
         if (action.nodeType === 'audio') { content.platform = action.platform || 'zhipu'; if (action.voice) content.voice = action.voice; }
         if (action.nodeType === 'compose') content.segmentOrder = (action.segmentOrder || []).map((x) => refMap[x] || x);
         if (action.nodeType === 'compress') content.compressionLevel = 'standard';
@@ -5325,6 +5349,18 @@ async function executeWish(store, wishId, opts) {
         if (idx < 0) { pushResult('deleteNode', null, 'skipped', '目标节点不存在', action.description); continue; }
         canvas.nodes.splice(idx, 1);
         canvas.edges = canvas.edges.filter((e) => e.source !== id && e.target !== id);
+        // 同步清理悬空引用：分组 memberIds 与合成 segmentOrder
+        for (const g of canvas.groups || []) {
+          if (Array.isArray(g.memberIds)) g.memberIds = g.memberIds.filter((mid) => mid !== id);
+        }
+        for (const n of canvas.nodes) {
+          if (n.nodeType !== 'compose') continue;
+          const c = parseContent(n);
+          if (Array.isArray(c.segmentOrder) && c.segmentOrder.includes(id)) {
+            c.segmentOrder = c.segmentOrder.filter((sid) => sid !== id);
+            n.content = serializeContent(c);
+          }
+        }
         pushResult('deleteNode', id, 'success', '', action.description);
       } else if (action.type === 'deleteEdge') {
         const source = action.sourceId || (action.sourceRef ? refMap[action.sourceRef] : null);
@@ -5345,7 +5381,20 @@ async function executeWish(store, wishId, opts) {
     const count = autoLayoutCanvas(canvas);
     pushResult('autoLayout', null, 'success', '已排布 ' + count + ' 个节点', '自动整理画布布局');
   }
-  saveCanvasOf(store, pid, canvas);
+  // 第二遍统一解析 compose 的 segmentOrder（compose 可能建在视频节点之前，第一遍 refMap 还没全）
+  for (const n of canvas.nodes) {
+    if (n.nodeType !== 'compose') continue;
+    const c = parseContent(n);
+    if (Array.isArray(c.segmentOrder)) {
+      c.segmentOrder = c.segmentOrder.map((x) => refMap[x] || x)
+        .filter((x, i, arr) => canvas.nodes.some((m) => m.id === x) && arr.indexOf(x) === i);
+      n.content = serializeContent(c);
+    }
+  }
+  // 落盘前过一遍 sanitize 清洗悬空引用（分组/边/segmentOrder），保留既有 counters
+  const cleaned = sanitizeCanvas(canvas, canvas).canvas;
+  cleaned.counters = canvas.counters || cleaned.counters;
+  saveCanvasOf(store, pid, cleaned);
   updateWish(store, wishId, { results });
 
   // 生成动作：拓扑序执行，下游等上游完成；循环依赖直接判失败
@@ -5825,7 +5874,7 @@ function routeRequest(req, res) {
   // __ROUTES_DISPATCH__
   res.writeHead(404);
   res.end('Not found');
-});
+}
 
 // 启动恢复：服务重启（guava 深睡/保活重启）后，在途 running 任务永远不会回来——标失败并置节点失败，
 // 让用户能重跑失败段，而不是节点永远转圈。queued 的 GPU 桩任务保持排队。
