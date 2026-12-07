@@ -220,3 +220,45 @@ test('chain model pin: same chain keeps model, explicit node choice updates pin'
   S.setChainModel(store, pid, 'chain-x', 'm_seed_dola_image_45');
   assert.equal(S.getChainModel(store, pid, 'chain-x'), 'm_seed_dola_image_45');
 });
+
+test('continuation recipe: prev video first, tail second, anchor third; restriction first, user prompt verbatim', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { execFileSync } = require('node:child_process');
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cont-test-'));
+  execFileSync('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'color=c=blue:s=64x64:d=1:r=5', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', path.join(outDir, 'prev.mp4')], { stdio: 'ignore' });
+  const canvas = { nodes: [
+    node('a1', 'image', { title: '蓝衣少女定妆', prompt: '黑长直发，蓝衣金纹', content: JSON.stringify({ role: 'anchor' }), status: 'success', result: 'data:image/png;base64,iVBORw0KGgo=' }),
+    node('v1', 'video', { prompt: '第一段', status: 'success', result: '/api/outputs/prev.mp4', content: JSON.stringify({ platform: 'dola' }) }),
+    node('v2', 'video', { prompt: '用户原话：蓝衣少女拔剑回身，雨夜屋顶，不要改我的话', content: JSON.stringify({ platform: 'dola' }) }),
+  ], edges: [{ id: 'e1', source: 'v1', target: 'v2' }], groups: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 }, counters: {} };
+  const store = makeStore(canvas);
+  let sentBody = null;
+  let refineCalls = 0;
+  const fetchImpl = async (url, options) => {
+    const body = options && options.body ? JSON.parse(options.body) : {};
+    if (url.includes('/v1/videos/generations')) { sentBody = body; return { ok: true, status: 202, text: async () => JSON.stringify({ id: 'task9', status: 'running' }) }; }
+    if (url.includes('/v1/tasks/')) return { ok: true, status: 200, text: async () => JSON.stringify({ id: 'task9', status: 'success', file: 'x.bin', model: 'Seedance 2.0 Fast', media_count: 1 }) };
+    if (url.includes('/files/')) { const buf = Buffer.from('FAKE-VIDEO'); return { ok: true, status: 200, text: async () => '', arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) }; }
+    if (url.includes('/chat/completions')) { refineCalls++; return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: '不该出现的润色' } }] }) }; }
+    return { ok: false, status: 404, text: async () => JSON.stringify({ error: { message: 'unknown ' + url } }) };
+  };
+  const job = S.createJob(store, 'v2', null, null);
+  const done = await S.executeJob(store, job.id, {
+    fetchImpl, env: { DOLA_GATEWAY_URL: 'http://127.0.0.1:18080', WORKBUDDY_GATEWAY_URL: 'https://wb.example', WORKBUDDY_API_KEY: 'k' },
+    accountGapMs: 0, sleep: async () => {}, outputsDir: outDir, pollMs: 1,
+  });
+  assert.equal(done.status, 'success', JSON.stringify(done));
+  assert.ok(sentBody, '已提交 Dola 网关');
+  assert.ok(String(sentBody.ref_video_data_url || '').startsWith('data:video/mp4'), '上一段视频文件作第一附件');
+  assert.equal(sentBody.ref_image_data_urls.length, 2, '尾帧+定妆两张图');
+  assert.ok(sentBody.ref_image_data_urls[0].startsWith('data:image/jpeg'), '附件2 是尾帧（jpeg）');
+  assert.ok(sentBody.prompt.startsWith('【参考说明】附件1：上一段视频'), '参考说明在前且编号对应');
+  assert.ok(sentBody.prompt.includes('附件2：上一段尾帧'));
+  assert.ok(sentBody.prompt.includes('附件3：角色定妆图'));
+  assert.ok(sentBody.prompt.includes('【续接限制】人物长相、服装、场景与上一段保持一致'));
+  assert.ok(sentBody.prompt.endsWith('用户原话：蓝衣少女拔剑回身，雨夜屋顶，不要改我的话'), '作者原提示词逐字在后');
+  assert.equal(refineCalls, 0, '用户自写提示词不润色');
+  assert.ok(done.sentPrompt.includes('【参考说明】'), '发送记录可查参考说明原文');
+});

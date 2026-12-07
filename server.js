@@ -1827,6 +1827,13 @@ function handleCanvasState(req, res, url) {
         const pid = resolveProjectId(store, (body && body.projectId) || queryProjectId);
         const existing = loadCanvasOf(store, pid);
         const { canvas, idMap, droppedEdges, illegalEdges } = sanitizeCanvas(body, existing);
+        // 用户在画布手改提示词：标记 promptOrigin=user，生成时逐字不动、不润色
+        const oldPrompts = new Map((existing.nodes || []).map((n) => [n.id, n.prompt]));
+        for (const n of canvas.nodes || []) {
+          if (oldPrompts.has(n.id) && oldPrompts.get(n.id) !== n.prompt) {
+            const nc = parseContent(n); nc.promptOrigin = 'user'; n.content = serializeContent(nc);
+          }
+        }
         saveCanvasOf(store, pid, canvas);
         sendJson(res, 200, { ok: true, projectId: pid, idMap, droppedEdges, illegalEdges, state: publicCanvas(canvas, pid) });
       } catch (e) {
@@ -2545,11 +2552,45 @@ async function zhipuVideo(opts) {
 
 // Dola 提示词优化层：生成前用文本模型把用户的话整理成结构化生成提示词（主体/动作/镜头/光影/风格），
 // 让 Dola 照着画而不是猜。规则：带参考图的节点不优化（用户图文原样送的铁律）；优化失败/无密钥时原样用原提示词，绝不阻断生成。
+// 参考说明：附件编号与实际挂载顺序一一对应，模型一看就知道每个附件是干什么的
+const REF_ROLE_TEXT = {
+  prevVideo: '上一段视频，动作与场景连续性以此为准',
+  tail: '上一段尾帧，本段从这一帧的姿态开始',
+  anchor: '角色定妆图，人物长相与服装以此为准，不得改变',
+  keyframe: '本镜关键帧，画面构图与起始姿态以此为准',
+  refImage: '参考图，画面内容与构图以此为准',
+};
+function buildReferenceNote(roles) {
+  const list = (roles || []).filter((r) => REF_ROLE_TEXT[r]);
+  if (!list.length) return '';
+  return '【参考说明】' + list.map((r, i) => '附件' + (i + 1) + '：' + REF_ROLE_TEXT[r]).join('；') + '。';
+}
+const CONTINUATION_RESTRICTION = '【续接限制】人物长相、服装、场景与上一段保持一致，不得改变；从上一段尾帧的姿态继续，动作衔接自然；镜头保持同侧、视线方向连续；避开大转头与长特写；画面无文字、无水印。';
+const ANCHOR_RESTRICTION = '【生成限制】人物长相与服装严格按定妆图，不得改变；画面无文字、无水印。';
+
+// 上一段视频文件作参考：物化到临时文件后转 data URL（超上限返回 null，调用方降级尾帧+锚点并记日志）
+async function referenceVideoDataUrl(source, opts) {
+  const o = opts || {};
+  const maxBytes = o.maxRefVideoBytes || 25 * 1024 * 1024;
+  const tmp = path.join(outputsDirOf(o), '.refv_' + randSuffix() + '.mp4');
+  try {
+    await materializeMedia(source, tmp, o);
+    const st = fs.statSync(tmp);
+    if (st.size > maxBytes) return null;
+    return 'data:video/mp4;base64,' + fs.readFileSync(tmp).toString('base64');
+  } catch (e) {
+    return null;
+  } finally {
+    try { fs.unlinkSync(tmp); } catch (e) { /* 忽略 */ }
+  }
+}
+
 async function refineDolaPrompt(kind, plan, opts) {
   // 同一任务多次尝试复用同一改写结果：提示词逐字一致，网关去重才生效（防换号重试改写出新提示词重复烧额度）
   if (plan.refinedPrompt) return plan.refinedPrompt;
   const original = String(plan.prompt || '').trim();
   if (!original) return original;
+  if (plan.userWritten) return original; // 用户自写提示词逐字不动，润色不许改（润色加人物问题根治）
   if (plan.referenceImage) return original;
   const env = (opts && opts.env) || process.env;
   const fetchImpl = (opts && opts.fetchImpl) || fetch;
@@ -2596,6 +2637,7 @@ async function dolaGenerate(kind, opts) {
     if (String(refList[0]).startsWith('data:image')) body.ref_image_data_url = refList[0];
     else body.ref_image_url = refList[0];
   }
+  if (opts.referenceVideo && String(opts.referenceVideo).startsWith('data:video')) body.ref_video_data_url = opts.referenceVideo;
   // 网关对外（经隧道）时须带调用方令牌：DOLA_GATEWAY_TOKEN 环境变量，未设则不带头（本机回环旧行为）。
   const gwToken = String(opts.gatewayToken || process.env.DOLA_GATEWAY_TOKEN || '');
   const gwHeaders = gwToken ? { 'x-gateway-token': gwToken } : {};
@@ -3487,7 +3529,7 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
   if (plan.kind === 'image') {
     if (plan.platform === 'dola') {
       const refined = await refineDolaPrompt('image', plan, opts);
-      const prompt = (plan.anchorPrefix ? plan.anchorPrefix + '\n' : '') + refined;
+      const prompt = [plan.refNote, plan.restriction, plan.anchorPrefix, refined].filter(Boolean).join('\n');
       plan.sentPrompt = prompt;
       return dolaImage({
         fetchImpl, gatewayUrl: apiKey, prompt, ratio: plan.ratio, sessionKey: plan.sessionKey, modelName: model.modelName,
@@ -3502,12 +3544,12 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
   if (plan.kind === 'video') {
     if (plan.platform === 'dola') {
       const refined = await refineDolaPrompt('video', plan, opts);
-      const prompt = (plan.anchorPrefix ? plan.anchorPrefix + '\n' : '') + refined;
+      const prompt = [plan.refNote, plan.restriction, plan.anchorPrefix, refined].filter(Boolean).join('\n');
       plan.sentPrompt = prompt;
       const result = await dolaVideo({
         fetchImpl, gatewayUrl: apiKey, prompt, sessionKey: plan.sessionKey, modelName: model.modelName,
         idempotencyKey: plan.idempotencyKey, onMeta: (m) => { plan.gatewayMeta = m; },
-        referenceImage: plan.referenceImage, referenceImages: plan.referenceImages || null, durationSeconds: plan.durationSeconds, ratio: plan.ratio,
+        referenceImage: plan.referenceImage, referenceImages: plan.referenceImages || null, referenceVideo: plan.referenceVideo || null, durationSeconds: plan.durationSeconds, ratio: plan.ratio,
         outputsDir: opts.outputsDir,
         pollMs: opts.pollMs, deadlineMs: opts.deadlineMs, sleep: opts.sleep, onProgress,
       });
@@ -3612,7 +3654,7 @@ function succeedJob(store, job, plan, result, accountId, opts) {
     modelLabel, gatewayTaskId: meta.gatewayTaskId || null, quotaUnits, modelSwitchMs: meta.modelSwitchMs ?? null,
     sessionKey: plan.sessionKey || null,
     refinedPrompt: plan.refinedPrompt || null,
-    sentPrompt: plan.platform === 'dola' ? ((plan.anchorPrefix ? plan.anchorPrefix + '\n' : '') + (plan.refinedPrompt || plan.prompt || '')).slice(0, 4000) : null,
+    sentPrompt: plan.platform === 'dola' ? ([plan.refNote, plan.restriction, plan.anchorPrefix, plan.refinedPrompt || plan.prompt || ''].filter(Boolean).join('\n')).slice(0, 4000) : null,
   });
   // Dola 账本按实际消耗记 + 链钉住实际成功账号（后续段沿用，保上下文）
   if (plan.platform === 'dola' && accountId && quotaUnits > 0) {
@@ -3863,6 +3905,8 @@ async function executeJobInner(store, jobId, opts) {
     const pack = buildAnchorPack(store, canvas, pid);
     plan.anchorPack = pack;
     plan.anchorPrefix = anchorPrefixOf(pack);
+    plan.upstreamImage = plan.referenceImage || null; // 上游关键帧/参考图（锚点兜底前先记下，附件排序要用）
+    plan.userWritten = parseContent(node).promptOrigin !== 'wish'; // 用户自写提示词逐字不动；大脑写的才许润色（且不许新增主体）
     if (!plan.referenceImage && pack.refUrls.length) plan.referenceImage = pack.refUrls[0];
     // 链模型钉住：同链不换模型；节点明确选了模型则以明确选择为准并更新钉住
     const explicitModelId = node.modelId || parseContent(node).modelId || parseContent(node).videoModelId || null;
@@ -3926,21 +3970,22 @@ async function executeJobInner(store, jobId, opts) {
     }
   }
 
-  // 续接分支：抽上游视频尾帧作参考图（抽不到则仅用提示词，并在日志注明）
-  if (plan.kind === 'video' && plan.continuationFrom && !plan.referenceImage) {
-    const tail = await extractTailFrame(plan.continuationFrom.source, o);
-    if (tail) {
-      plan.referenceImage = tail;
-      plan.prompt = '（同一对话续接上一段视频：人物长相、服装、场景与上一段保持一致，参考图为上一段尾帧，从这一帧的姿态继续）\n' + plan.prompt;
-    } else {
+  // 续接分支（用户配方）：上一段视频文件作第一参考附件 + 尾帧图作姿态锚点 + 锚点角色图随后；
+  // 视频文件取不到/超上限时降级尾帧+锚点并记日志，尾帧抽不到也记日志（都不静默）
+  if (plan.kind === 'video' && plan.continuationFrom) {
+    const logSkip = (name, reason) => {
       const d = store.load('jobs', seedJobs());
       const j = d.jobs.find((x) => x.id === job.id);
       if (j) {
-        j.attemptLog.push({ accountId: null, accountName: '续接尾帧', outcome: 'skipped', reason: '未能抽取上游视频尾帧（ffmpeg 不可用或下载失败），仅用提示词续接' });
+        j.attemptLog.push({ accountId: null, accountName: name, outcome: 'skipped', reason });
         d.jobs[d.jobs.findIndex((x) => x.id === job.id)] = j;
         store.save('jobs', d);
       }
-    }
+    };
+    plan.referenceVideo = await referenceVideoDataUrl(plan.continuationFrom.source, o);
+    if (!plan.referenceVideo) logSkip('续接参考视频', '上一段视频文件读取失败或超过 25MB，已降级为尾帧+锚点续接');
+    plan.tailFrame = await extractTailFrame(plan.continuationFrom.source, o);
+    if (!plan.tailFrame) logSkip('续接尾帧', '未能抽取上游视频尾帧（ffmpeg 不可用或下载失败），续接姿态锚点缺失');
   }
 
   // 参考图解析：本地 outputs 转公网地址或 data URL，供应商才取得到。
@@ -3969,13 +4014,32 @@ async function executeJobInner(store, jobId, opts) {
         return failJob(store, job, '音频生成失败（智谱未配置密钥，已尝试 Edge TTS 兜底）：' + e.message);
       }
     }
-  }  // 多参考图：上游关键帧/尾帧排第一，锚点角色图随后（最多 3 张），一起送到账号页面附件
+  }  // 附件组装（顺序即参考说明编号）：续接=上一段视频→尾帧→定妆图；首段视频=定妆图→本镜关键帧；生图=定妆图→参考图。总附件（含视频）最多 4 个
   if (plan.platform === 'dola' && (plan.kind === 'image' || plan.kind === 'video')) {
-    const refs = [];
-    const pushRef = (r) => { if (r && !refs.includes(r) && refs.length < 3) refs.push(r); };
-    pushRef(plan.referenceImage);
-    for (const u of ((plan.anchorPack && plan.anchorPack.refUrls) || [])) pushRef(resolveProviderImageUrl(u, o));
-    plan.referenceImages = refs;
+    const anchors = (((plan.anchorPack && plan.anchorPack.refUrls) || []).map((u) => resolveProviderImageUrl(u, o))).filter(Boolean);
+    const upstream = plan.upstreamImage ? resolveProviderImageUrl(plan.upstreamImage, o) : null;
+    const attachments = []; // {role, image?}
+    const pushAtt = (role, image) => { if (image && !attachments.some((a) => a.image === image) && attachments.length < 4) attachments.push({ role, image }); };
+    if (plan.kind === 'video' && plan.continuationFrom) {
+      if (plan.referenceVideo) attachments.push({ role: 'prevVideo', video: true });
+      pushAtt('tail', plan.tailFrame ? resolveProviderImageUrl(plan.tailFrame, o) : null);
+      for (const a of anchors) pushAtt('anchor', a);
+      plan.restriction = CONTINUATION_RESTRICTION;
+    } else if (plan.kind === 'video') {
+      if (anchors.length) pushAtt('anchor', anchors[0]);
+      pushAtt('keyframe', upstream);
+      for (const a of anchors.slice(1)) pushAtt('anchor', a);
+      if (anchors.length) plan.restriction = ANCHOR_RESTRICTION;
+    } else {
+      for (const a of anchors) pushAtt('anchor', a);
+      pushAtt('refImage', upstream);
+      if (anchors.length) plan.restriction = ANCHOR_RESTRICTION;
+    }
+    plan.referenceRoles = attachments.map((a) => a.role);
+    plan.referenceImages = attachments.filter((a) => a.image).map((a) => a.image);
+    if (!plan.referenceVideo) plan.referenceVideo = null;
+    plan.refNote = buildReferenceNote(plan.referenceRoles);
+    if (plan.referenceImages.length) plan.referenceImage = plan.referenceImages[0];
   }
 
 
@@ -5531,6 +5595,7 @@ async function executeWishRound(store, wishId, actions, opts) {
         if (action.nodeType === 'audio') { content.platform = action.platform || 'zhipu'; if (action.voice) content.voice = action.voice; }
         if (action.nodeType === 'compose') content.segmentOrder = (action.segmentOrder || []).map((x) => refMap[x] || x);
         if (action.nodeType === 'compress') content.compressionLevel = 'standard';
+        content.promptOrigin = 'wish'; // 大脑写的提示词（生成时可润色但不许新增主体）；用户手改后由画布保存翻回 user
         if (action.accountId && action.nodeType !== 'account') content.pinnedAccountId = action.accountId;
         // 许愿大脑的 prompt 清洗：去掉元前缀与末尾拼的比例数字，比例改走 ratio 字段（大脑常写 9:16 又拼 , 4:3 打架）
         let wishPrompt = String(action.prompt || '');
@@ -5556,7 +5621,7 @@ async function executeWishRound(store, wishId, actions, opts) {
         const node = id ? findNode(canvas, id) : null;
         if (!node) { pushResult(action.type, null, 'skipped', '目标节点不存在', action.description); continue; }
         if (action.type === 'setNodeTitle') node.title = action.title;
-        else node.prompt = action.prompt;
+        else { node.prompt = action.prompt; const nc = parseContent(node); nc.promptOrigin = 'wish'; node.content = serializeContent(nc); }
         pushResult(action.type, id, 'success', '', action.description);
       } else if (action.type === 'connectNodes') {
         const source = action.sourceId || (action.sourceRef ? refMap[action.sourceRef] : null);
@@ -6491,7 +6556,7 @@ module.exports = {
   ProviderError, classifyError, cooldownUntilFor, regionOk, accountUsable,
   withAccountLock, accountGapMs, ROUTES, routeChainFor, planForPlatform, downstreamNodes, upstreamReady, chainDownstream, accountLocks, dispatchProject,
   quotaExhausted, quotaResetPassed, dolaLimits, dolaLedgerOf, dolaQuotaExhausted, recordDolaQuota, markDolaQuotaExhausted, dolaQuotaSummary,
-  dolaDisabled, dolaPrecheck, chainKeyForNode, getChainPin, setChainPin, getChainModel, setChainModel, buildAnchorPack, anchorPrefixOf,
+  buildReferenceNote, referenceVideoDataUrl, dolaDisabled, dolaPrecheck, chainKeyForNode, getChainPin, setChainPin, getChainModel, setChainModel, buildAnchorPack, anchorPrefixOf,
   jobIdempotencyKey, MAX_MANUAL_RETRIES, recoverInterruptedJobs, waitForJobTerminal, executingJobs,
   selectCandidates, pinnedCheck, recordAttempt, resolveKey,
   chatCompletion, zhipuImage, zhipuVideo, dolaImage, dolaVideo, dolaGenerate, refineDolaPrompt, ensureDolaSeeds, planGeneration, jobKindForNode,

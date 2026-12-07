@@ -149,3 +149,40 @@ test('dolaGenerate: multiple reference images are sent to gateway as arrays (max
   assert.deepEqual(sentBody.ref_image_urls, ['https://example.com/anchor.png']);
   assert.equal(sentBody.ref_image_data_url, 'data:image/png;base64,AAA', '旧字段保留第一张兼容旧网关');
 });
+
+test('reference note: numbered roles match attach order', () => {
+  assert.equal(
+    S.buildReferenceNote(['prevVideo', 'tail', 'anchor']),
+    '【参考说明】附件1：上一段视频，动作与场景连续性以此为准；附件2：上一段尾帧，本段从这一帧的姿态开始；附件3：角色定妆图，人物长相与服装以此为准，不得改变。',
+  );
+  assert.equal(
+    S.buildReferenceNote(['anchor', 'keyframe']),
+    '【参考说明】附件1：角色定妆图，人物长相与服装以此为准，不得改变；附件2：本镜关键帧，画面构图与起始姿态以此为准。',
+  );
+  assert.equal(S.buildReferenceNote([]), '');
+});
+
+test('refine: user-written prompt is never rewritten', async () => {
+  let calls = 0;
+  const fetchImpl = async () => { calls++; return jsonResponse(200, { choices: [{ message: { content: '被改写的提示词不该出现' } }] }); };
+  const plan = { prompt: '用户原话：雨夜屋顶对峙，不要改', userWritten: true };
+  const out = await S.refineDolaPrompt('image', plan, { fetchImpl, env: ENV });
+  assert.equal(out, '用户原话：雨夜屋顶对峙，不要改');
+  assert.equal(calls, 0, '自写提示词不调用润色模型');
+});
+
+test('dolaGenerate: reference video sent to gateway as ref_video_data_url', async () => {
+  let sentBody = null;
+  const fetchImpl = async (url, options) => {
+    if (url.includes('/v1/videos/generations')) { sentBody = JSON.parse(options.body); return jsonResponse(202, { id: 'task42', status: 'running' }); }
+    if (url.includes('/v1/tasks/')) return jsonResponse(200, { id: 'task42', status: 'success', file: 'x.bin', model: 'Seedance 2.0 Fast' });
+    if (url.includes('/files/')) return bytesResponse(Buffer.from('FAKE-VIDEO-BYTES'));
+    return jsonResponse(404, { error: { message: 'unknown' } });
+  };
+  await S.dolaVideo({
+    fetchImpl, gatewayUrl: 'http://127.0.0.1:18080', prompt: '续接打斗', outputsDir: OUTDIR, sleep: async () => {}, pollMs: 1,
+    referenceVideo: 'data:video/mp4;base64,AAAA', referenceImages: ['data:image/jpeg;base64,BBB'],
+  });
+  assert.equal(sentBody.ref_video_data_url, 'data:video/mp4;base64,AAAA');
+  assert.deepEqual(sentBody.ref_image_data_urls, ['data:image/jpeg;base64,BBB']);
+});
