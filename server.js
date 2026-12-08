@@ -1156,6 +1156,13 @@ function sanitizeSchedulerRules(raw, existing) {
 // ---------------------------------------------------------------------------
 function sendJson(res, code, obj) {
   const body = JSON.stringify(obj);
+  const req = res.req;
+  if (body.length > 4096 && req && req.headers && /gzip/.test(String(req.headers['accept-encoding'] || ''))) {
+    const gz = zlib.gzipSync(body);
+    res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip' });
+    res.end(gz);
+    return;
+  }
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(body);
 }
