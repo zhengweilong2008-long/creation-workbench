@@ -23,6 +23,7 @@ const FILES = {
   jobs: process.env.JOBS_DATA_FILE || path.join(DATA_DIR, 'jobs.json'),
   projects: process.env.PROJECTS_DATA_FILE || path.join(DATA_DIR, 'projects.json'),
   assets: process.env.ASSETS_DATA_FILE || path.join(DATA_DIR, 'assets.json'),
+  brain: process.env.BRAIN_DATA_FILE || path.join(DATA_DIR, 'brain.json'),
 };
 // 多项目画布：canvases/<projectId>.json；合成/音频产物：outputs/
 const CANVASES_DIR = process.env.CANVASES_DIR || path.join(DATA_DIR, 'canvases');
@@ -297,7 +298,7 @@ function seedAssets() {
   return { assets: [], folders: [], tags: [], historyStars: {}, historyDeleted: {}, counters: {} };
 }
 
-const SEEDS = { accounts: seedAccounts, models: seedModels, jobs: seedJobs, assets: seedAssets };
+const SEEDS = { accounts: seedAccounts, models: seedModels, jobs: seedJobs, assets: seedAssets, brain: () => ({ sessions: {} }) };
 
 function ensureDataFiles(store) {
   for (const name of Object.keys(SEEDS)) {
@@ -6941,6 +6942,18 @@ if (require.main === module) {
   process.on('uncaughtException', (e) => console.error('[uncaughtException]', e && e.stack || e));
   const recovered = recoverInterruptedJobs(store);
   if (recovered) console.error('[boot-recovery] 已标记 ' + recovered + ' 个中断任务为失败');
+  // 许愿卡在 thinking（规划没跑起来就中断）→ 启动时重新规划，别让消息石沉大海
+  try {
+    const stuck = store.load('jobs', seedJobs()).wishes.filter((w) => w.status === 'thinking');
+    for (const w of stuck) {
+      setImmediate(() => {
+        planWish(store, w.id).catch((e) => {
+          try { updateWish(store, w.id, { status: 'failed', error: '规划失败：' + e.message }); } catch (e2) { /* 忽略 */ }
+        });
+      });
+    }
+    if (stuck.length) console.error('[boot-recovery] 重新规划 ' + stuck.length + ' 条卡住的许愿');
+  } catch (e) { console.error('[boot-recovery] 许愿恢复失败: ' + e.message); }
   server.listen(PORT, HOST, () => {
     console.log('创作工作台已启动: http://' + HOST + ':' + PORT + ' (视频 ' + FILES.video + ' / 生图 ' + FILES.image + ' / 画布 ' + FILES.canvas + ')');
   });
