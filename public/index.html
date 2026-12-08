@@ -1882,6 +1882,16 @@ function apiFetch(ls, path, opts) {
       opts._retried = true;
       return attempt();
     }
+    // 网络层失败（NetworkError/Failed to fetch）：GET 自动重试 2 次，手机弱网下不直接报错
+    var isNet = err && (err.name === 'TypeError' || /NetworkError|Failed to fetch|network/i.test(String(err.message || '')));
+    if (isNet && (!opts.method || opts.method === 'GET')) {
+      var n = opts._netRetry || 0;
+      if (n < 2) {
+        opts._netRetry = n + 1;
+        return new Promise(function (res) { setTimeout(res, 800 * (n + 1)); }).then(function () { return apiFetch(ls, path, opts); });
+      }
+      throw new Error('网络不通，请检查网络后重试');
+    }
     throw err;
   });
 }

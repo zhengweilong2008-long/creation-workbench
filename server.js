@@ -3165,6 +3165,10 @@ function planGeneration(store, node, kind, projectId) {
     }
     plan.prompt = node.prompt || upstreamText(canvas, node.id);
     plan.referenceImage = upstreamImage(canvas, node.id);
+    // 只连了参考图、没写提示词时给默认续接指令，不再直接报"提示词为空"失败
+    if (!plan.prompt && (plan.referenceImage || (Array.isArray(content.referenceImages) && content.referenceImages.length))) {
+      plan.prompt = '根据参考图生成一张新图片：人物长相、服装、发型与场景与参考图保持一致，画面自然清晰';
+    }
   } else if (kind === 'video') {
     // 视频只走 Dola Seedance（用户定）：不选智谱、不降级；Dola 不可用时明确报错
     plan.platform = 'dola';
@@ -3177,6 +3181,10 @@ function planGeneration(store, node, kind, projectId) {
     // 续接分支：上游有已生成视频时，取其尾帧作参考（executeJob 里抽帧）
     const cont = upstreamVideoNode(canvas, node.id);
     if (cont) plan.continuationFrom = { nodeId: cont.id, source: cont.result };
+    // 只连了参考图/上一段视频、没写提示词时给默认续接指令，不再直接报"提示词为空"失败
+    if (!plan.prompt && (plan.referenceImage || plan.continuationFrom || (Array.isArray(content.referenceImages) && content.referenceImages.length))) {
+      plan.prompt = '根据参考图生成视频：人物长相、服装与场景与参考图保持一致，动作自然连贯，镜头平稳';
+    }
     plan.durationSeconds = (node.durationSec > 0.5 ? node.durationSec : null) || upstreamStoryboardDuration(canvas, node.id) || content.durationSeconds || node.durationSec || null;
   } else if (kind === 'audio') {
     // 音频平台白名单归一化：运行时兜底平台（edge）绝不能写回后当作调度平台（曾致二次生成必失败）
@@ -3692,6 +3700,11 @@ async function runAdapter(plan, apiKey, opts, onProgress) {
       });
     }
     if (plan.platform !== 'zhipu') throw new ProviderError('该平台生图暂未接入真实生成', 0, 'provider');
+    // 智谱 CogView 是纯文生图、不吃参考图：带参考图时绝不静默忽略参考图出无关图，
+    // 直接报错停下（不烧额度），让用户换 Dola 账号或去掉参考图。
+    if ((plan.referenceImages && plan.referenceImages.length) || plan.referenceImage) {
+      throw new ProviderError('该节点带参考图，智谱 CogView 不支持参考图生图，已停止生成避免出无关图。请把账号节点换成 Dola，或去掉参考图后再生成。', 400, 'provider');
+    }
     return zhipuImage({ fetchImpl, baseUrl: model.baseUrl, modelName: model.modelName, apiKey, prompt: plan.prompt, outputsDir: opts.outputsDir });
   }
   if (plan.kind === 'video') {
