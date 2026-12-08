@@ -8,6 +8,7 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { execFile } = require('child_process');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
@@ -1159,11 +1160,29 @@ function sendJson(res, code, obj) {
   res.end(body);
 }
 
+const _fileCache = new Map(); // path -> {mtimeMs, data, gz, etag}
 function serveFile(res, filePath, contentType, headers) {
-  fs.readFile(filePath, (err, data) => {
-    if (err) { res.writeHead(404); res.end('Not found'); return; }
-    res.writeHead(200, Object.assign({ 'Content-Type': contentType }, headers || {}));
-    res.end(data);
+  fs.stat(filePath, (serr, st) => {
+    if (serr) { res.writeHead(404); res.end('Not found'); return; }
+    const etag = '"' + st.size + '-' + Math.round(st.mtimeMs) + '"';
+    const req = res.req;
+    if (req && req.headers && req.headers['if-none-match'] === etag) {
+      res.writeHead(304, { ETag: etag }); res.end(); return;
+    }
+    const hit = _fileCache.get(filePath);
+    const send = (entry) => {
+      const acceptGz = req && req.headers && /gzip/.test(String(req.headers['accept-encoding'] || ''));
+      const h = Object.assign({ 'Content-Type': contentType, ETag: etag }, headers || {});
+      if (acceptGz && entry.gz) { h['Content-Encoding'] = 'gzip'; res.writeHead(200, h); res.end(entry.gz); }
+      else { res.writeHead(200, h); res.end(entry.data); }
+    };
+    if (hit && hit.mtimeMs === st.mtimeMs) return send(hit);
+    fs.readFile(filePath, (err, data) => {
+      if (err) { res.writeHead(404); res.end('Not found'); return; }
+      const entry = { mtimeMs: st.mtimeMs, data, gz: data.length > 4096 ? zlib.gzipSync(data) : null };
+      _fileCache.set(filePath, entry);
+      send(entry);
+    });
   });
 }
 
@@ -5599,11 +5618,16 @@ function brainSessionOf(store, projectId) {
   return { projectId: pid, messages, wishes };
 }
 
-function createWish(store, text, mode, projectId) {
+function createWish(store, text, mode, projectId, clientMsgId) {
   const settings = store.load('models', seedModels()).agentSettings;
   const data = store.load('jobs', seedJobs());
+  // 前端网络重试去重：同一 clientMsgId 只建一条许愿
+  if (clientMsgId) {
+    const dup = data.wishes.find((w) => w.clientMsgId === clientMsgId);
+    if (dup) { dup._dup = true; return dup; }
+  }
   const wish = {
-    id: nextId(data, 'w'), text: asStr(text, 4000),
+    id: nextId(data, 'w'), text: asStr(text, 4000), clientMsgId: clientMsgId || null,
     projectId: resolveProjectId(store, projectId),
     mode: mode === 'auto' || mode === 'confirm' ? mode : settings.defaultMode,
     status: 'thinking', plan: [], results: [], replies: [], error: null, question: null, userAnswers: [],
@@ -6787,6 +6811,7 @@ const server = http.createServer((req, res) => {
     try { sendJson(res, 500, { ok: false, error: '服务内部错误' }); } catch (e2) { /* 响应已发出 */ }
   }
 });
+server.on('connection', (s) => { try { s.setNoDelay(true); } catch (e) {} });
 
 function routeRequest(req, res) {
   const url = new URL(req.url, 'http://' + (req.headers.host || 'localhost'));
@@ -6862,13 +6887,15 @@ function routeRequest(req, res) {
     return readBody(req, res, (body) => {
       const text = asStr(body.text, 4000).trim();
       if (!text) return sendJson(res, 400, { ok: false, error: '消息不能为空' });
-      const wish = createWish(store, text, body.mode, body.projectId || null);
+      const wish = createWish(store, text, body.mode, body.projectId || null, asStr(body.clientMsgId, 80) || null);
       sendJson(res, 200, { ok: true, wishId: wish.id, session: brainSessionOf(store, wish.projectId) });
-      setImmediate(() => {
-        planWish(store, wish.id).catch((e) => {
-          try { updateWish(store, wish.id, { status: 'failed', error: '规划失败：' + e.message }); } catch (e2) { /* 忽略 */ }
+      if (!wish._dup) {
+        setImmediate(() => {
+          planWish(store, wish.id).catch((e) => {
+            try { updateWish(store, wish.id, { status: 'failed', error: '规划失败：' + e.message }); } catch (e2) { /* 忽略 */ }
+          });
         });
-      });
+      }
     });
   }
   if (pathname === '/api/wish') return handleWish(req, res, null, null);

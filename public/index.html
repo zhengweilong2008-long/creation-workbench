@@ -1882,9 +1882,9 @@ function apiFetch(ls, path, opts) {
       opts._retried = true;
       return attempt();
     }
-    // 网络层失败（NetworkError/Failed to fetch）：GET 自动重试 2 次，手机弱网下不直接报错
+    // 网络层失败（NetworkError/Failed to fetch）：GET 或带幂等键的 POST 自动重试 2 次，手机弱网下不直接报错
     var isNet = err && (err.name === 'TypeError' || /NetworkError|Failed to fetch|network/i.test(String(err.message || '')));
-    if (isNet && (!opts.method || opts.method === 'GET')) {
+    if (isNet && (!opts.method || opts.method === 'GET' || opts.retryNet)) {
       var n = opts._netRetry || 0;
       if (n < 2) {
         opts._netRetry = n + 1;
@@ -1936,7 +1936,7 @@ function makeApi(ls, pid) {
     submitWish: function (text, mode) { return apiFetch(ls, '/api/wish', { method: 'POST', body: { text: text, mode: mode || 'confirm', projectId: pid } }); },
     getWishes: function () { return apiFetch(ls, '/api/wish'); },
     getBrainSession: function () { return apiFetch(ls, '/api/brain/session?projectId=' + encodeURIComponent(pid)); },
-    sendBrainMessage: function (text, mode) { return apiFetch(ls, '/api/brain/message', { method: 'POST', body: { text: text, mode: mode || 'confirm', projectId: pid } }); },
+    sendBrainMessage: function (text, mode) { var cmid = 'cm' + Date.now() + Math.random().toString(36).slice(2, 8); return apiFetch(ls, '/api/brain/message', { method: 'POST', retryNet: true, body: { text: text, mode: mode || 'confirm', projectId: pid, clientMsgId: cmid } }); },
     wishAction: function (wishId, action, body) { return apiFetch(ls, '/api/wish/' + encodeURIComponent(wishId) + '/' + action, { method: 'POST', body: body || {} }); },
     optimizePrompt: function (text, nodeType) { return apiFetch(ls, '/api/prompt/optimize', { method: 'POST', body: { text: text, nodeType: nodeType || 'text' } }); },
     upload: function (filename, dataUrl) { return apiFetch(ls, '/api/upload', { method: 'POST', body: { filename: filename, dataUrl: dataUrl } }); },
@@ -2244,17 +2244,32 @@ function applyDoc(state, doc) {
   state._localSeq = (state._localSeq || 0) + 1;
   var seq = state._localSeq;
   var payload = serializeDoc(state, doc);
-  function run() {
-    return state.api.saveCanvas(payload).then(function (res) {
-      return handleSaveResponse(state, res, seq);
-    }).catch(function (err) {
-      err._cwSaveError = true;
-      try { window.dispatchEvent(new CustomEvent('cw-save-error', { detail: err.message || String(err) })); } catch (e) {}
-      return reloadCanvas(state).then(function () { throw err; }, function () { throw err; });
-    });
-  }
-  state._saveChain = (state._saveChain || Promise.resolve()).then(run, run);
-  return state._saveChain;
+  // 保存合并：慢链路上连续编辑只发最新一份，不排队逐份发（排队是"越用越卡"的主因）
+  return new Promise(function (resolve, reject) {
+    var waiter = { seq: seq, resolve: resolve, reject: reject };
+    if (state._saveInFlight) {
+      state._savePending = { payload: payload, waiters: (state._savePending ? state._savePending.waiters : []).concat([waiter]) };
+      return;
+    }
+    state._saveInFlight = true;
+    var runSave = function (pl, waiters) {
+      state.api.saveCanvas(pl).then(function (res) {
+        waiters.forEach(function (w) { try { w.resolve(handleSaveResponse(state, res, w.seq)); } catch (e) { w.resolve(res); } });
+      }).catch(function (err) {
+        err._cwSaveError = true;
+        try { window.dispatchEvent(new CustomEvent('cw-save-error', { detail: err.message || String(err) })); } catch (e) {}
+        reloadCanvas(state).then(function () { waiters.forEach(function (w) { w.reject(err); }); }, function () { waiters.forEach(function (w) { w.reject(err); }); });
+      }).then(function () {
+        if (state._savePending) {
+          var p = state._savePending; state._savePending = null;
+          runSave(p.payload, p.waiters);
+        } else {
+          state._saveInFlight = false;
+        }
+      });
+    };
+    runSave(payload, [waiter]);
+  });
 }
 function openProject(ls, pid) {
   var st = {
@@ -5727,13 +5742,13 @@ function compressImageFile(file) {
     img.onload = function () {
       URL.revokeObjectURL(url);
       try {
-        var scale = Math.min(1, 2048 / Math.max(img.naturalWidth, img.naturalHeight));
+        var scale = Math.min(1, 1536 / Math.max(img.naturalWidth, img.naturalHeight));
         var w = Math.max(1, Math.round(img.naturalWidth * scale));
         var h = Math.max(1, Math.round(img.naturalHeight * scale));
         var cv = document.createElement('canvas');
         cv.width = w; cv.height = h;
         cv.getContext('2d').drawImage(img, 0, 0, w, h);
-        resolve(cv.toDataURL('image/jpeg', 0.85));
+        resolve(cv.toDataURL('image/jpeg', 0.8));
       } catch (e) { reject(e); }
     };
     img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('decode-failed')); };
@@ -5755,7 +5770,7 @@ function readPickedFile(file, done) {
       });
     }).catch(errToast);
   };
-  if (kind === 'image' && (file.size > 1.5 * 1024 * 1024 || isHeic || !file.type)) {
+  if (kind === 'image' && (file.size > 800 * 1024 || isHeic || !file.type)) {
     compressImageFile(file).then(function (dataUrl) {
       upload(dataUrl, file.name.replace(/\.[^.]+$/, '') + '.jpg');
     }).catch(function () {
@@ -6791,6 +6806,8 @@ function renderBrainSession(session) {
 function pollWishes(force) {
   var pid = currentWishPid();
   if (!pid) return;
+  if (pollWishes._busy && !force) return;
+  pollWishes._busy = true;
   makeApi(LS, pid).getBrainSession().then(function (r) {
     var wishes = r.wishes || [];
     /* 大脑自主切了项目：跟过去，不许愿望被当前项目过滤掉 */
@@ -6805,13 +6822,14 @@ function pollWishes(force) {
     }
     renderBrainSession(r);
     var active = wishes.some(function (w) { return ['thinking', 'awaitingPlan', 'executing'].indexOf(w.status) >= 0; });
-    if (active) { clearTimeout(wishPoll); wishPoll = setTimeout(function () { pollWishes(); }, 900); }
+    pollWishes._busy = false;
+    if (active) { clearTimeout(wishPoll); wishPoll = setTimeout(function () { pollWishes(); }, 2500); }
     else {
       DS.reloadCanvas(S).then(function () { renderCanvas(); }).catch(function () {});
       DS.refreshProjects(LS).then(function () { renderHome(true); }).catch(function () {});
       DS.refreshHistory(LS).catch(function () {});
     }
-  }).catch(function () {});
+  }).catch(function () { pollWishes._busy = false; });
 }
 $('chatSend').addEventListener('click', function () {
   var text = $('chatText').value.trim();
