@@ -1847,9 +1847,29 @@ function setAccessToken(ls, token) {
 }
 function clearAccessToken(ls) { setAccessToken(ls, ''); }
 function promptAccessToken(ls) {
-  var token = '';
-  try { token = window.prompt('服务端开启了访问令牌，请输入令牌（只存在本机浏览器里）：') || ''; } catch (e) {}
-  if (token) setAccessToken(ls, token.trim());
+  // 页面内输入框（不用原生 prompt：自动化浏览器和部分手机浏览器会直接吞掉原生弹窗）
+  try {
+    var old = document.getElementById('cwTokenModal');
+    if (old) old.remove();
+    var wrap = document.createElement('div');
+    wrap.id = 'cwTokenModal';
+    wrap.setAttribute('style', 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:20px');
+    wrap.innerHTML = '<div style="background:#fff;color:#111;border-radius:16px;padding:20px;max-width:420px;width:100%">' +
+      '<div style="font-size:16px;font-weight:600;margin-bottom:8px">输入访问令牌</div>' +
+      '<div style="font-size:13px;color:#666;margin-bottom:12px">服务端开启了访问令牌。令牌只存在本机浏览器里，不会上传到别处。</div>' +
+      '<input id="cwTokenInput" type="text" autocomplete="off" placeholder="粘贴令牌" style="width:100%;box-sizing:border-box;padding:12px;border:1px solid #ddd;border-radius:10px;font-size:15px">' +
+      '<div style="display:flex;gap:10px;margin-top:14px"><button id="cwTokenSave" style="flex:1;padding:12px;border:0;border-radius:10px;background:#111;color:#fff;font-size:15px">保存</button>' +
+      '<button id="cwTokenCancel" style="flex:1;padding:12px;border:1px solid #ddd;border-radius:10px;background:#fff;font-size:15px">取消</button></div></div>';
+    document.body.appendChild(wrap);
+    var input = document.getElementById('cwTokenInput');
+    input.focus();
+    document.getElementById('cwTokenSave').onclick = function () {
+      var t = (input.value || '').trim();
+      if (t) { setAccessToken(ls, t); wrap.remove(); location.reload(); }
+    };
+    document.getElementById('cwTokenCancel').onclick = function () { wrap.remove(); };
+    input.addEventListener('keydown', function (e) { if (e.key === 'Enter') document.getElementById('cwTokenSave').click(); });
+  } catch (e) {}
   return getToken(ls);
 }
 function apiFetch(ls, path, opts) {
