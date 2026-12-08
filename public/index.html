@@ -3930,7 +3930,7 @@ return {
   TITLE_H: TITLE_H, PORT_OFFSET: PORT_OFFSET, UISIZE: UISIZE, API_BASE: API_BASE, nodeSize: nodeSize, clone: clone,
   mediaUrl: mediaUrl, canonicalUrl: canonicalUrl,
   hasAccessToken: hasAccessToken, setAccessToken: setAccessToken, clearAccessToken: clearAccessToken, promptAccessToken: promptAccessToken,
-  makeApi: makeApi, globalApi: globalApi,
+  makeApi: makeApi, globalApi: globalApi, apiFetch: apiFetch,
   refreshProjects: refreshProjects, loadProjects: loadProjects, saveProjects: saveProjects, ensureProjects: ensureProjects,
   createProject: createProject, renameProject: renameProject, deleteProject: deleteProject, deleteProjects: deleteProjects, touchProject: touchProject,
   projectCanvas: projectCanvas, projectProgress: projectProgress, projectThumb: projectThumb,
@@ -4463,7 +4463,7 @@ function renderMoreMenu() {
     '<button class="more-item danger" id="mClear">' + ic('trash') + '清空画布</button>';
   $('mRunAll').onclick = function () {
     closeMore();
-    apiFetch(ls, '/api/projects/run', { method: 'POST', body: { projectId: pid } }).then(function (r) {
+    DS.apiFetch(ls, '/api/projects/run', { method: 'POST', body: { projectId: pid } }).then(function (r) {
       toast(r && r.count ? ('已调度 ' + r.count + ' 个镜头并行开工') : '没有可运行的镜头（上游未就绪或已在跑）');
       DS.reloadCanvas(S).then(function () { renderCanvas(); });
     }).catch(function (e) { toast('调度失败：' + e.message); });
@@ -6812,7 +6812,7 @@ function pollWishes(force) {
   if (!pid) return;
   if (pollWishes._busy && !force) return;
   pollWishes._busy = true;
-  makeApi(LS, pid).getBrainSession().then(function (r) {
+  DS.makeApi(LS, pid).getBrainSession().then(function (r) {
     var wishes = r.wishes || [];
     /* 大脑自主切了项目：跟过去，不许愿望被当前项目过滤掉 */
     var moved = wishes.find(function (w) { return sessionWishIds[w.id] && w.projectId && w.projectId !== pid && ['executing', 'completed', 'awaitingConfirm'].indexOf(w.status) >= 0; });
@@ -6855,7 +6855,7 @@ $('chatSend').addEventListener('click', function () {
   bubble.innerHTML = esc(text) + '<div class="msg-state">发送中…</div>';
   list.appendChild(bubble);
   list.scrollTop = list.scrollHeight;
-  makeApi(LS, pid).sendBrainMessage(text, chatMode).then(function (r) { if (r && r.wishId) sessionWishIds[r.wishId] = true; if (r && r.session) renderBrainSession(r.session); pollWishes(true); }).catch(function (e) {
+  DS.makeApi(LS, pid).sendBrainMessage(text, chatMode).then(function (r) { if (r && r.wishId) sessionWishIds[r.wishId] = true; if (r && r.session) renderBrainSession(r.session); pollWishes(true); }).catch(function (e) {
     bubble.innerHTML = esc(text) + '<div class="msg-state" style="color:#e5484d">发送失败，点这里重发</div>';
     bubble.style.cursor = 'pointer';
     bubble.onclick = function () { $('chatText').value = text; $('chatSend').click(); };
