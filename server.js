@@ -24,6 +24,7 @@ const FILES = {
   projects: process.env.PROJECTS_DATA_FILE || path.join(DATA_DIR, 'projects.json'),
   assets: process.env.ASSETS_DATA_FILE || path.join(DATA_DIR, 'assets.json'),
   brain: process.env.BRAIN_DATA_FILE || path.join(DATA_DIR, 'brain.json'),
+  relay: process.env.RELAY_DATA_FILE || path.join(DATA_DIR, 'relay.json'),
 };
 // 多项目画布：canvases/<projectId>.json；合成/音频产物：outputs/
 const CANVASES_DIR = process.env.CANVASES_DIR || path.join(DATA_DIR, 'canvases');
@@ -130,6 +131,7 @@ function createFileStore(files) {
       if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error('非法项目 id');
       return path.join(CANVASES_DIR, id + '.json');
     }
+    if (!files[name]) throw new Error('存储未注册: ' + name + '（先在 FILES 里登记，禁止静默丢数据）');
     return files[name];
   }
   return {
@@ -298,7 +300,7 @@ function seedAssets() {
   return { assets: [], folders: [], tags: [], historyStars: {}, historyDeleted: {}, counters: {} };
 }
 
-const SEEDS = { accounts: seedAccounts, models: seedModels, jobs: seedJobs, assets: seedAssets, brain: () => ({ sessions: {} }) };
+const SEEDS = { accounts: seedAccounts, models: seedModels, jobs: seedJobs, assets: seedAssets, brain: () => ({ sessions: {} }), relay: () => ({ primed: {} }) };
 
 function ensureDataFiles(store) {
   for (const name of Object.keys(SEEDS)) {
@@ -306,7 +308,21 @@ function ensureDataFiles(store) {
   }
   ensureDolaSeeds(store);
   ensureProjects(store);
+  // 启动自检：每个注册存储做一次读→写回往返，坏了立刻在日志和 /api/health 里喊出来，不许带病运行
+  STORE_HEALTH.checkedAt = nowIso();
+  STORE_HEALTH.bad = [];
+  for (const name of Object.keys(FILES)) {
+    try {
+      const data = store.load(name, SEEDS[name] ? SEEDS[name]() : {});
+      store.save(name, data);
+    } catch (e) {
+      STORE_HEALTH.bad.push(name + ': ' + e.message);
+      console.error('[store-health] ' + name + ' 自检失败: ' + e.message);
+    }
+  }
 }
+
+const STORE_HEALTH = { checkedAt: null, bad: [] };
 
 // 旧数据迁移：补 Dola 池账号与 Seedream/Seedance 模型种子（已存在则不动）
 function ensureDolaSeeds(store) {
@@ -6842,7 +6858,7 @@ function routeRequest(req, res) {
     return serveFile(res, path.join(PUBLIC_DIR, 'icons', m[1] + '.png'), 'image/png', { 'Cache-Control': 'public, max-age=86400' });
   }
   if (req.method === 'GET' && pathname === '/api/health') {
-    return sendJson(res, 200, { ok: true, time: new Date().toISOString() });
+    return sendJson(res, 200, { ok: STORE_HEALTH.bad.length === 0, time: new Date().toISOString(), storeHealth: STORE_HEALTH });
   }
   if (pathname === '/api/video/state') return handleState(req, res, 'video');
   if (pathname === '/api/image/state') return handleState(req, res, 'image');

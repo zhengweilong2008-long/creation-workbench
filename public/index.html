@@ -6837,7 +6837,20 @@ $('chatSend').addEventListener('click', function () {
   var pid = currentWishPid();
   if (!pid) { toast('先建一个项目'); return; }
   $('chatText').value = '';
-  makeApi(LS, pid).sendBrainMessage(text, chatMode).then(function (r) { if (r && r.wishId) sessionWishIds[r.wishId] = true; if (r && r.session) renderBrainSession(r.session); pollWishes(true); }).catch(function (e) { toast(e.message); });
+  // 先本地上屏：发出去的消息立刻可见，失败标红可重发，绝不无声消失
+  var list = $('chatList');
+  var empty = list.querySelector('.empty-note'); if (empty) empty.remove();
+  var bubble = document.createElement('div');
+  bubble.className = 'msg-user';
+  bubble.innerHTML = esc(text) + '<div class="msg-state">发送中…</div>';
+  list.appendChild(bubble);
+  list.scrollTop = list.scrollHeight;
+  makeApi(LS, pid).sendBrainMessage(text, chatMode).then(function (r) { if (r && r.wishId) sessionWishIds[r.wishId] = true; if (r && r.session) renderBrainSession(r.session); pollWishes(true); }).catch(function (e) {
+    bubble.innerHTML = esc(text) + '<div class="msg-state" style="color:#e5484d">发送失败，点这里重发</div>';
+    bubble.style.cursor = 'pointer';
+    bubble.onclick = function () { $('chatText').value = text; $('chatSend').click(); };
+    toast(e.message);
+  });
 });
 $('chatText').addEventListener('keydown', function (e) {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('chatSend').click(); }
