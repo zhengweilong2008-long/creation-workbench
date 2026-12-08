@@ -7783,7 +7783,7 @@ function renderMine() {
       accounts.map(function (a) { return '<option value="' + a.id + '"' + (rules && rules.preferredAccountId === a.id ? ' selected' : '') + '>' + esc(a.name) + '（' + esc(a.platform) + '）</option>'; }).join('') +
       '</select></div></div></div>' +
       '<div class="mine-sec"><h3>访问令牌</h3><div class="list-card"><div class="list-row"><div class="grow"><div class="t1">' + (DS.hasAccessToken(LS) ? '已保存令牌' : '未保存令牌') + '</div><div class="t2">服务端开启 ACCESS_TOKEN 时，写操作需要令牌；令牌只存在本机浏览器，不回显</div></div></div>' +
-      '<div style="display:flex;gap:8px;padding-bottom:12px"><button class="btn" id="setTokenBtn" style="flex:1">设置令牌</button><button class="btn" id="clearTokenBtn" style="flex:1">清除令牌</button></div></div></div>' +
+      '<div style="display:flex;gap:8px;padding-bottom:12px"><button class="btn" id="setTokenBtn" style="flex:1">设置令牌</button><button class="btn" id="clearTokenBtn" style="flex:1">清除令牌</button></div><div class="t2" style="padding-bottom:12px">页面版本 20261208-0110（看不到这行说明还是旧版，关掉页面重开）</div></div></div>' +
       '<div class="mine-sec"><h3>旧版追踪</h3><div class="list-card">' +
       '<button class="menu-item" id="openVideoTracking">' + ic('video') + '视频追踪</button>' +
       '<button class="menu-item" id="openImageTracking">' + ic('image') + '图片追踪</button>' +
@@ -8319,7 +8319,7 @@ boot();
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () {
-    navigator.serviceWorker.register('sw.js').catch(function () { /* PWA 注册失败不影响网页使用 */ });
+    navigator.serviceWorker.register('sw.js').then(function (reg) { reg.update().catch(function () {}); }).catch(function () { /* PWA 注册失败不影响网页使用 */ });
   });
 }
 </script>

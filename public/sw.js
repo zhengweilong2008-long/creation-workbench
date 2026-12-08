@@ -1,4 +1,4 @@
-const CACHE = 'creation-workbench-shell-v1';
+const CACHE = 'creation-workbench-shell-v2';
 const SHELL = [
   './',
   './manifest.webmanifest',
@@ -29,7 +29,7 @@ self.addEventListener('fetch', (event) => {
 
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req)
+      fetch(req, { cache: 'no-store' })
         .then((res) => {
           const copy = res.clone();
           caches.open(CACHE).then((cache) => cache.put('./', copy));
