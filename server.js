@@ -2610,7 +2610,7 @@ async function zhipuVideo(opts) {
   });
   const taskId = submit && (submit.id || (submit.data && submit.data.id));
   if (!taskId) throw new ProviderError('智谱视频提交未返回任务 id', 200, 'provider');
-  const pollMs = opts.pollMs || 5000;
+  const pollMs = opts.pollMs || 2000;
   const deadlineMs = opts.deadlineMs || 5 * 60 * 1000;
   const sleep = opts.sleep || defaultSleep;
   const started = Date.now();
@@ -2740,7 +2740,7 @@ async function dolaGenerate(kind, opts) {
   const taskId = submit && submit.id;
   if (!taskId) throw new ProviderError('Dola 网关未返回任务 id', 200, 'provider');
   if (opts.onMeta) opts.onMeta({ gatewayTaskId: taskId, dedup: !!(submit && submit.dedup) });
-  const pollMs = opts.pollMs || 4000;
+  const pollMs = opts.pollMs || 2000;
   const deadlineMs = opts.deadlineMs || (kind === 'video' ? 17 * 60 * 1000 : 6 * 60 * 1000);
   const sleep = opts.sleep || defaultSleep;
   const started = Date.now();
